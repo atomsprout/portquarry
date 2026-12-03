@@ -167,6 +167,7 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
                 let height = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
                 let channels = match data[9] {
                     2 => 3,
+                    3 if imported && !cgbi => return indexed_bitmap(image, width, height),
                     6 => 4,
                     _ => return None,
                 };
@@ -183,7 +184,7 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
     }
     let (width, height, channels) = dimensions?;
     let stock = (width, height) == (WIDTH, HEIGHT);
-    let square_icon = imported && width == height && matches!(width, 57 | 114 | 120);
+    let square_icon = imported && is_square_icon(width, height);
     if !end || !stock && !square_icon || cgbi && channels != 4 || !imported && !cgbi {
         return None;
     }
@@ -209,19 +210,7 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
     if source.read(&mut [0]).ok()? != 0 {
         return None;
     }
-    let mut pixels = vec![0; OFFSET + STRIDE * HEIGHT];
-    let words = [
-        OFFSET as u32,
-        WIDTH as u32,
-        HEIGHT as u32,
-        STRIDE as u32,
-        8,
-        32,
-        FORMAT,
-    ];
-    for (word, position) in words.into_iter().zip(pixels.chunks_exact_mut(4)) {
-        position.copy_from_slice(&word.to_le_bytes());
-    }
+    let mut pixels = empty_cache_bitmap();
     if stock && cgbi {
         for (output, row) in pixels[OFFSET..]
             .chunks_exact_mut(STRIDE)
@@ -239,6 +228,54 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
         );
     }
     Some(pixels)
+}
+
+fn indexed_bitmap(image: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    let square = is_square_icon(width, height);
+    if !square && (width, height) != (WIDTH, HEIGHT) {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(io::Cursor::new(image));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    decoder.set_limits(png::Limits {
+        bytes: MAX_IMAGE as usize,
+    });
+    let mut reader = decoder.read_info().ok()?;
+    let mut source = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut source).ok()?;
+    reader.finish().ok()?;
+    if (frame.width as usize, frame.height as usize) != (width, height) {
+        return None;
+    }
+    let channels = match frame.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        _ => return None,
+    };
+    let mut pixels = empty_cache_bitmap();
+    draw_icon(&mut pixels, &source, (width, height, channels), false, square);
+    Some(pixels)
+}
+
+fn is_square_icon(width: usize, height: usize) -> bool {
+    width == height && matches!(width, 57 | 114 | 120)
+}
+
+fn empty_cache_bitmap() -> Vec<u8> {
+    let mut pixels = vec![0; OFFSET + STRIDE * HEIGHT];
+    let words = [
+        OFFSET as u32,
+        WIDTH as u32,
+        HEIGHT as u32,
+        STRIDE as u32,
+        8,
+        32,
+        FORMAT,
+    ];
+    for (word, position) in words.into_iter().zip(pixels.chunks_exact_mut(4)) {
+        position.copy_from_slice(&word.to_le_bytes());
+    }
+    pixels
 }
 
 fn draw_icon(
@@ -328,5 +365,35 @@ fn paeth(left: u8, above: u8, corner: u8) -> u8 {
         above
     } else {
         corner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_indexed_app_icon_keeps_its_palette_and_alpha_in_the_cache() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 57, 57);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_palette(vec![240, 84, 18, 30, 60, 180]);
+        encoder.set_trns(vec![128]);
+        let mut indices = vec![0; 57 * 57];
+        indices[28 * 57 + 29] = 1;
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&indices)
+            .unwrap();
+
+        let cache = bitmap(&png, true).unwrap();
+        let pixel = |x, y| {
+            let start = OFFSET + y * STRIDE + x * PIXEL_SIZE;
+            &cache[start..start + PIXEL_SIZE]
+        };
+        assert_eq!(pixel(58, 57), &[9, 42, 120, 128]);
+        assert_eq!(pixel(60, 57), &[180, 60, 30, 255]);
+        assert_eq!(pixel(2, 1), &[0; 4]);
     }
 }
