@@ -9,6 +9,7 @@ use crate::openal::OpenAl;
 use crate::pattern_tiles::PatternTiles;
 use crate::process_info::ProcessInfo;
 use crate::semaphore;
+use crate::springboard_uninstall::SpringBoardUninstall;
 use crate::threads::{Action, Scheduler};
 use crate::vm::Vm;
 use crate::wallpaper::{self, WallpaperUpdates};
@@ -20,7 +21,7 @@ use pqcpu::{state_reg_write, REG_PC_INTERWORK};
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const STACK_TOP: u32 = 0x2fd00000;
@@ -217,6 +218,12 @@ pub struct Process {
     gles: Gles,
     gles_overlay: Option<DisplayFrame>,
     openal: Option<OpenAl>,
+    #[cfg(target_vendor = "apple")]
+    audio_queues: Option<crate::audio_queue::AudioQueues>,
+    #[cfg(target_vendor = "apple")]
+    can_forward_audio_queues: bool,
+    #[cfg(target_vendor = "apple")]
+    fmod_output: Option<crate::fmod_output::FmodOutput>,
     sound_enabled: bool,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
@@ -228,6 +235,7 @@ pub struct Process {
     uikit_observer: Option<UIKitObserver>,
     input: Input,
     workspace_snapshot: Option<WorkspaceSnapshot>,
+    springboard_uninstall: Option<SpringBoardUninstall>,
     wallpaper: Option<WallpaperUpdates>,
     workspace_launch: Option<WorkspaceLaunch>,
     next_workspace_pid: u32,
@@ -323,6 +331,11 @@ impl Process {
             .as_ref()
             .filter(|firmware| firmware.commpage == 0xffff1000 && firmware.file_mappings().is_some())
             .and_then(|_| photos::client(args[0], image.bytes()));
+        let vm = Vm::default();
+        #[cfg(target_vendor = "apple")]
+        let mut vm = vm;
+        #[cfg(target_vendor = "apple")]
+        let mut fmod_output = None;
         if let Some(firmware) = &firmware {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
             if firmware.commpage == 0xffff1000 {
@@ -365,6 +378,16 @@ impl Process {
             if firmware.commpage == 0xffff1000 {
                 mach.install_web_bookmarks()
                     .ok_or_else(|| io::Error::other("cannot register the WebBookmarks service"))?;
+                if !mach.service_is_active(b"com.apple.audio.AudioSession")
+                    && crate::system_sound::install_fmod_fallback(&mut cpu.mem, image)
+                {
+                    #[cfg(target_vendor = "apple")]
+                    {
+                        fmod_output = crate::fmod_output::FmodOutput::install(
+                            &mut cpu, &mut vm, image, true,
+                        );
+                    }
+                }
             }
         }
         let mut files = Files::for_firmware(firmware.as_ref(), pid);
@@ -417,17 +440,24 @@ impl Process {
             gles: Gles::default(),
             gles_overlay: None,
             openal: None,
+            #[cfg(target_vendor = "apple")]
+            audio_queues: None,
+            #[cfg(target_vendor = "apple")]
+            can_forward_audio_queues: crate::audio_queue::AudioQueues::supports(image),
+            #[cfg(target_vendor = "apple")]
+            fmod_output,
             sound_enabled: true,
             firmware,
             cache: None,
             scheduler,
-            vm: Vm::default(),
+            vm,
             info: ProcessInfo::new(pid, args[0]),
             signals: [[0, 0, 0, 2]; 32], // Default handler, trampoline, mask, and SA_RESTART.
             window_server_started: false,
             uikit_observer: None,
             input: Input::default(),
             workspace_snapshot: workspace.then(WorkspaceSnapshot::default),
+            springboard_uninstall: None,
             wallpaper,
             workspace_launch: None,
             next_workspace_pid: PID + 1,
@@ -526,6 +556,10 @@ impl Process {
 
     pub fn workspace_application_active(&self) -> bool {
         self.mach.workspace_application_active()
+    }
+
+    pub fn take_application_removal(&mut self) -> Option<PathBuf> {
+        self.springboard_uninstall.as_mut()?.take_request()
     }
 
     pub fn uikit_blocks_interaction(&self) -> bool {
@@ -1004,6 +1038,14 @@ impl Process {
         if let Some(openal) = &mut self.openal {
             openal.set_enabled(enabled);
         }
+        #[cfg(target_vendor = "apple")]
+        if let Some(queues) = &mut self.audio_queues {
+            queues.set_enabled(enabled);
+        }
+        #[cfg(target_vendor = "apple")]
+        if let Some(output) = &mut self.fmod_output {
+            output.set_enabled(enabled);
+        }
     }
 
     pub fn start_ios6_openal(
@@ -1053,6 +1095,9 @@ impl Process {
         firmware.validate_ios6_window_server_cache()?;
         if let Some(snapshot) = &mut self.workspace_snapshot {
             snapshot.install(&mut self.cpu, &mut self.vm)?;
+            if firmware.has_managed_applications() {
+                self.springboard_uninstall = Some(SpringBoardUninstall::install(&mut self.cpu, &mut self.vm)?);
+            }
         }
         self.mach.declare_service(WINDOW_SERVER.to_vec());
         self.mach.declare_service(b"PurpleSystemAppPort".to_vec());
@@ -1095,6 +1140,15 @@ impl Process {
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         crate::system_sound::install(&mut self.cpu);
         self.install_openal();
+        #[cfg(target_vendor = "apple")]
+        if self.can_forward_audio_queues
+            && !self.mach.service_is_listening(b"com.apple.audio.AudioQueueServer")
+        {
+            self.audio_queues = Some(crate::audio_queue::AudioQueues::install(
+                &mut self.cpu,
+                self.sound_enabled,
+            ));
+        }
         Gles::install(&mut self.cpu);
         if self
             .photo_session
@@ -1288,6 +1342,11 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if let (Some(uninstall), Some(firmware)) = (&mut self.springboard_uninstall, &self.firmware) {
+                    if uninstall.on_break(&mut self.cpu, firmware, self.scheduler.current.id) {
+                        continue;
+                    }
+                }
                 if let Some(observer) = self.uikit_observer.as_ref().filter(|observer| {
                     self.capture_all_windows()
                         && address == observer.address + crate::uikit::FIRST_WINDOW
@@ -1369,6 +1428,63 @@ impl Process {
                     self.return_from_break(result);
                     continue;
                 }
+                #[cfg(target_vendor = "apple")]
+                if let Some(queues) = &mut self.audio_queues {
+                    if address == queues.worker {
+                        if let Some((callback, arguments)) = queues.take_callback() {
+                            self.cpu.st.r[..3].copy_from_slice(&arguments);
+                            self.cpu.st.r[14] = address | 1;
+                            state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(callback));
+                        } else {
+                            let interval = Duration::from_millis(if queues.has_queues() { 12 } else { 100 });
+                            let action = Action::SleepUntil(Instant::now() + interval);
+                            if !self.switch_thread(action, boundary, stderr, trace)? {
+                                return Err(io::Error::other("no runnable guest thread after audio wait"));
+                            }
+                        }
+                        continue;
+                    }
+                    if crate::audio_queue::AudioQueues::is_new_output(address)
+                        && !queues.worker_started
+                    {
+                        if let Ok(entry) = queues.prepare_worker(&mut self.cpu, &mut self.vm) {
+                            queues.worker_started = self
+                                .scheduler
+                                .create_thread(
+                                    &mut self.cpu,
+                                    &mut self.vm,
+                                    &mut self.mach,
+                                    [entry, 0, 512 * 1024, 0, 0],
+                                )
+                                .is_ok();
+                        }
+                        if !queues.worker_started {
+                            self.return_from_break((-108i32) as u32);
+                            continue;
+                        }
+                    }
+                    if let Some(result) = queues.invoke(&mut self.cpu, &mut self.vm) {
+                        if trace {
+                            writeln!(
+                                stderr,
+                                "[guest] AudioQueue at {address:#010x} returned {result:#x}"
+                            )?;
+                        }
+                        self.return_from_break(result);
+                        continue;
+                    }
+                }
+                #[cfg(target_vendor = "apple")]
+                if let Some(stop) = self.fmod_output.as_mut()
+                    .and_then(|output| output.invoke(&mut self.cpu, address))
+                {
+                    use crate::fmod_output::FmodOutputStop;
+                    match stop {
+                        FmodOutputStop::PassThrough => self.cpu.skip_break = true,
+                        FmodOutputStop::Return(result) => self.return_from_break(result),
+                    }
+                    continue;
+                }
                 if let Some(tiles) = &mut self.pattern_tiles {
                     if tiles.on_break(&mut self.cpu, self.scheduler.current.id)? {
                         continue;
@@ -1389,6 +1505,7 @@ impl Process {
                         continue;
                     }
                 }
+                let arguments = <[u32; 4]>::try_from(&self.cpu.st.r[..4]).unwrap();
                 let result = self.gles.invoke(
                     &mut self.cpu,
                     &mut self.vm,
@@ -1397,12 +1514,12 @@ impl Process {
                 if trace {
                     writeln!(
                         stderr,
-                        "[guest] OpenGL at {address:#010x} returned {result:?}"
+                        "[guest] OpenGL at {address:#010x} {arguments:x?} returned {result:?}"
                     )?;
                 }
                 if let Some(result) = result {
                     self.return_from_break(result);
-                } else {
+                } else if self.cpu.st.r[15] == address {
                     self.cpu.skip_break = true;
                 }
                 continue;
@@ -1623,12 +1740,14 @@ impl Process {
                     args[..6].try_into().unwrap(),
                     true,
                 ),
+                30 | 404 => self.files.reject_socket_listener(args[0]),
                 31 | 32 => self.files.socket_name(
                     &mut self.cpu.mem,
                     args[..3].try_into().unwrap(),
                     number == 31,
                 ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                35 => self.files.fchflags(args[0], args[1]),
                 41 => self.files.duplicate(args[0], 0, false),
                 42 => self.files.pipe().map(|[read, write]| {
                     self.cpu.st.r[1] = write;
@@ -1659,6 +1778,7 @@ impl Process {
                         Err(EINVAL)
                     }
                 }
+                89 => Ok(bsd::getdtablesize()),
                 92 | 406 => self
                     .files
                     .fcntl(&mut self.cpu.mem, args[0], args[1], args[2]),
@@ -1705,8 +1825,10 @@ impl Process {
                     args[..5].try_into().unwrap(),
                     number == 118,
                 ),
+                106 => self.files.reject_socket_listener(args[0]),
                 116 => self.gettimeofday(args[0], args[1]),
                 117 => bsd::getrusage(&mut self.cpu.mem, args[0], args[1]),
+                123 => self.files.fchown(args[0], args[1], args[2]),
                 124 => self.files.fchmod(args[0], args[1]),
                 128 => bsd::rename(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 131 => self.files.flock(args[0], args[1]).map(|ticket| {
@@ -1729,6 +1851,7 @@ impl Process {
                     .mkdir(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 137 => bsd::rmdir(&self.cpu.mem, self.firmware.as_ref(), args[0]),
                 138 => bsd::utimes(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                139 => self.files.futimes(&self.cpu.mem, args[0], args[1]),
                 142 => bsd::gethostuuid(&mut self.cpu.mem, args[0], args[1]),
                 153 | 154 | 414 | 415 => self.files.positioned_io(
                     &mut self.cpu.mem,
@@ -1779,6 +1902,7 @@ impl Process {
                     self.firmware.as_ref(),
                     args[..5].try_into().unwrap(),
                 ),
+                221 => Err(bsd::ENOTSUP), // Virtual volumes do not support setting attribute lists.
                 234..=241 => self.files.extended_attribute(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
@@ -1794,6 +1918,7 @@ impl Process {
                             .map_err(bsd::errno)
                     })
                     .and(Err(ENOTSUP)), // The virtual volumes do not support HFS control commands.
+                283 => self.files.fchmod_extended(args[..5].try_into().unwrap()),
                 286 => Err(3), // ESRCH: this thread has no identity override.
                 266 => self.files.shm_open(&self.cpu.mem, args[0], args[1]),
                 267 => bsd::guest_path(&self.cpu.mem, args[0])
@@ -1850,26 +1975,24 @@ impl Process {
                     ),
                     Err(_) => Err(EINVAL),
                 },
-                188 | 190 | 338 | 340 => bsd::stat_path(
+                188 | 190 | 338 | 340..=342 => bsd::stat_path(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
                     args[0],
                     args[1],
-                    matches!(number, 188 | 338),
+                    matches!(number, 188 | 338 | 341),
                     number < 338,
-                ),
+                )
+                .and_then(|status| match number {
+                    341 | 342 => bsd::empty_acl(&mut self.cpu.mem, args[2], args[3]),
+                    _ => Ok(status),
+                }),
                 339 | 343 => self
                     .files
                     .stat64(&mut self.cpu.mem, args[0], args[1])
-                    .and_then(|status| {
-                        // The virtual volumes contain no ACL records for fstat64_extended.
-                        if number == 343
-                            && args[2] != 0
-                            && !self.cpu.mem.write_raw(args[3], &[0; 4])
-                        {
-                            return Err(EFAULT);
-                        }
-                        Ok(status)
+                    .and_then(|status| match number {
+                        343 => bsd::empty_acl(&mut self.cpu.mem, args[2], args[3]),
+                        _ => Ok(status),
                     }),
                 345 => bsd::statfs64(&mut self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 346 => self.files.statfs64(&mut self.cpu.mem, args[0], args[1]),
@@ -1879,15 +2002,13 @@ impl Process {
                     args[..3].try_into().unwrap(),
                 ),
                 357 => bsd::get_audit_address(&mut self.cpu.mem, args[0], args[1]),
-                360 => self
-                    .scheduler
-                    .create_thread(
-                        &mut self.cpu,
-                        &mut self.vm,
-                        &mut self.mach,
-                        args[..5].try_into().unwrap(),
-                    )
-                    .inspect(|_| action = Action::Yield),
+                // Queue the new thread without preempting the caller's current timeslice.
+                360 => self.scheduler.create_thread(
+                    &mut self.cpu,
+                    &mut self.vm,
+                    &mut self.mach,
+                    args[..5].try_into().unwrap(),
+                ),
                 361 => self
                     .terminate_thread(args[..4].try_into().unwrap())
                     .inspect(|_| action = Action::Terminate),

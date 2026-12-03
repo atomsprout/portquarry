@@ -546,3 +546,145 @@ impl Drop for Host {
         }
     }
 }
+
+#[cfg(target_vendor = "apple")]
+pub(crate) struct PcmStream {
+    enabled: bool,
+    tried_open: bool,
+    output: Option<PcmOutput>,
+}
+
+#[cfg(target_vendor = "apple")]
+impl PcmStream {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            tried_open: false,
+            output: None,
+        }
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if let Some(output) = &self.output {
+            if let Some(_active) = output.host.activate() {
+                output.host.set_enabled(enabled);
+            }
+        }
+    }
+
+    pub(crate) fn submit(&mut self, samples: &[u8], sample_rate: u32, channels: u32) -> bool {
+        if !matches!(channels, 1 | 2)
+            || !(8_000..=96_000).contains(&sample_rate)
+            || samples.is_empty()
+            || samples.len() > MAX_BUFFER_BYTES
+            || !samples.len().is_multiple_of(channels as usize * 2)
+        {
+            return false;
+        }
+        if let Some(output) = &self.output {
+            if output.sample_rate != sample_rate || output.channels != channels {
+                self.output = None;
+                self.tried_open = false;
+            }
+        }
+        if !self.tried_open {
+            self.tried_open = true;
+            self.output = PcmOutput::open(self.enabled, sample_rate, channels);
+        }
+        self.output
+            .as_mut()
+            .is_some_and(|output| output.queue(samples))
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+struct PcmOutput {
+    host: Host,
+    source: u32,
+    available: Vec<u32>,
+    sample_rate: u32,
+    channels: u32,
+}
+
+#[cfg(target_vendor = "apple")]
+impl PcmOutput {
+    const BUFFER_COUNT: usize = 8;
+    const SOURCE_STATE: i32 = 0x1010;
+    const PLAYING: i32 = 0x1012;
+    const BUFFERS_PROCESSED: i32 = 0x1016;
+
+    fn open(enabled: bool, sample_rate: u32, channels: u32) -> Option<Self> {
+        let mut host = Host::open().ok()?;
+        if !host.create() {
+            return None;
+        }
+        let mut source = 0;
+        let mut available = vec![0; Self::BUFFER_COUNT];
+        {
+            let _active = host.activate()?;
+            unsafe {
+                (host.alGenSources)(1, &mut source);
+                (host.alGenBuffers)(available.len() as i32, available.as_mut_ptr());
+            }
+            host.error().ok()?;
+            host.set_enabled(enabled);
+        }
+        Some(Self {
+            host,
+            source,
+            available,
+            sample_rate,
+            channels,
+        })
+    }
+
+    fn queue(&mut self, samples: &[u8]) -> bool {
+        let Some(_active) = self.host.activate() else {
+            return false;
+        };
+        let host = &self.host;
+        let mut processed = 0;
+        let mut reclaimed = [0; Self::BUFFER_COUNT];
+        unsafe {
+            (host.alGetSourcei)(self.source, Self::BUFFERS_PROCESSED, &mut processed);
+            if (1..=Self::BUFFER_COUNT as i32).contains(&processed) {
+                (host.alSourceUnqueueBuffers)(self.source, processed, reclaimed.as_mut_ptr());
+                if host.error().is_err() {
+                    return false;
+                }
+                self.available
+                    .extend_from_slice(&reclaimed[..processed as usize]);
+            }
+            let Some(buffer) = self.available.pop() else {
+                return false;
+            };
+            let format = if self.channels == 1 { 0x1101 } else { 0x1103 };
+            (host.alBufferData)(
+                buffer,
+                format,
+                samples.as_ptr().cast(),
+                samples.len() as i32,
+                self.sample_rate as i32,
+            );
+            if host.error().is_err() {
+                self.available.push(buffer);
+                return false;
+            }
+            (host.alSourceQueueBuffers)(self.source, 1, &buffer);
+            if host.error().is_err() {
+                self.available.push(buffer);
+                return false;
+            }
+            // Preserve a small amount of headroom before restarting a starved stream.
+            if self.available.len() <= Self::BUFFER_COUNT - 2 {
+                let mut state = 0;
+                (host.alGetSourcei)(self.source, Self::SOURCE_STATE, &mut state);
+                if state != Self::PLAYING {
+                    (host.alSourcePlay)(self.source);
+                }
+            }
+        }
+        host.error().is_ok()
+    }
+}

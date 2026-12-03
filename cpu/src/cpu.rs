@@ -1190,6 +1190,12 @@ impl Cpu {
     #[inline(never)]
     fn execute_rare(&mut self, i: &Inst) -> Result<(), Trap> {
         match i.op {
+            Op::Swp => {
+                let address = self.reg(i.rn);
+                let value = self.reg(i.rm);
+                let previous = self.mem.swap(address, i.a == LS_BYTE, value)?;
+                self.st.r[i.rd as usize] = previous;
+            }
             Op::Ldrex => {
                 let address = self.reg(i.rn).wrapping_add(i.imm);
                 let value = match i.a {

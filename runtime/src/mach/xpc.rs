@@ -13,6 +13,7 @@ pub(super) const NULL: u32 = 0x1000;
 pub(super) const BOOL: u32 = 0x2000;
 pub(super) const INTEGER: u32 = 0x3000;
 pub(super) const STRING: u32 = 0x9000;
+pub(super) const MACH_SEND_RIGHT: u32 = 0xd000;
 
 pub(super) struct Dictionary<'a>(BTreeMap<&'a [u8], &'a [u8]>);
 
@@ -72,7 +73,7 @@ impl<'a> Dictionary<'a> {
 fn cell_length(bytes: &[u8]) -> Option<usize> {
     let kind = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
     Some(match kind {
-        NULL => 4,
+        NULL | MACH_SEND_RIGHT => 4,
         BOOL => 8,
         INTEGER | 0x4000 | 0x5000 | 0x6000 => 12,
         0xa000 => 20,

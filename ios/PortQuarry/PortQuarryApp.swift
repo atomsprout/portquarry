@@ -57,13 +57,29 @@ struct ContentView: View {
                 }
             }
         }
-        .alert("Couldn’t open app", isPresented: Binding(
-            get: { session.shortcutError != nil },
-            set: { if !$0 { session.shortcutError = nil } }
+        .alert(session.removalError == nil ? "Couldn’t open app" : "Couldn’t remove app", isPresented: Binding(
+            get: { session.shortcutError != nil || session.removalError != nil },
+            set: {
+                if !$0 {
+                    session.shortcutError = nil
+                    session.removalError = nil
+                }
+            }
         )) {
-            Button("OK", role: .cancel) { session.shortcutError = nil }
+            Button("OK", role: .cancel) {}
         } message: {
-            Text(session.shortcutError ?? "")
+            Text(session.removalError ?? session.shortcutError ?? "")
+        }
+        .alert("Remove app?", isPresented: Binding(
+            get: { session.requestedRemoval != nil },
+            set: { if !$0 { session.cancelApplicationRemoval() } }
+        ), presenting: session.requestedRemoval) { application in
+            Button("Remove", role: .destructive) {
+                session.confirmApplicationRemoval(application, network: network, sound: sound)
+            }
+            Button("Cancel", role: .cancel) { session.cancelApplicationRemoval() }
+        } message: { application in
+            Text("Remove \(application.deletingPathExtension().lastPathComponent) from the iOS 6 Home Screen?")
         }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
@@ -97,7 +113,7 @@ struct ContentView: View {
                     }
                 }
                 autorunDone = true
-                if let script = environment["PQ_SCRIPT"] { session.runScript(script) }
+                if let script = environment["PQ_SCRIPT"] { session.runScript(script, network: network, sound: sound) }
                 switch environment["PQ_AUTORUN"] {
                 case "home": session.runHome(network: network, sound: sound)
                 case "settings": session.runSettings(network: network)

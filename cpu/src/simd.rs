@@ -694,6 +694,43 @@ fn float_lanes(a: u128, b: u128, count: u32, f: impl Fn(f32, f32) -> f32) -> u12
     build(32, count, |i| op32(el(a, 32, i) as u32, el(b, 32, i) as u32, NEON_MODE, &f) as u64)
 }
 
+fn reciprocal_estimate(scaled: u32) -> u32 {
+    // The nine-bit input represents a bin in [0.5, 1). Take the reciprocal of its
+    // midpoint and round in units of 1/256, using integer arithmetic for exactness.
+    let denominator = 2 * scaled + 1;
+    ((1 << 18) + scaled) / denominator
+}
+
+fn reciprocal_estimate_f32(raw: u32, fpscr: &mut u32) -> u32 {
+    let sign = raw & 0x8000_0000;
+    let exponent = (raw >> 23) & 0xff;
+    let fraction = raw & 0x007f_ffff;
+    match exponent {
+        0 => {
+            *fpscr |= 1 << 1; // Divide by zero.
+            if fraction != 0 {
+                *fpscr |= 1 << 7; // NEON flushes denormal inputs.
+            }
+            sign | 0x7f80_0000
+        }
+        255 if fraction == 0 => sign,
+        255 => {
+            if fraction & 0x0040_0000 == 0 {
+                *fpscr |= 1; // Signaling NaN.
+            }
+            0x7fc0_0000
+        }
+        253..=254 => {
+            *fpscr |= 1 << 3; // Underflow to signed zero.
+            sign
+        }
+        _ => {
+            let significand = reciprocal_estimate(256 | (fraction >> 15));
+            sign | ((253 - exponent) << 23) | ((significand - 256) << 15)
+        }
+    }
+}
+
 fn float_compare(a: u128, b: u128, count: u32, f: impl Fn(f32, f32) -> bool) -> u128 {
     build(32, count, |i| {
         let x = in32(el(a, 32, i) as u32, NEON_MODE);
@@ -1402,6 +1439,22 @@ fn two_misc(cpu: &mut Cpu, w: u32, d: u32, m: u32, quad: bool) -> R {
             let widened = build(2 * bits, 64 / bits, |i| el(source, bits, i) << bits);
             wq(&mut cpu.st, d, true, widened);
             return Ok(());
+        }
+        (3, 8 | 10) => {
+            if bits != 32 || quad && (d | m) & 1 != 0 {
+                return Err(Trap::Undefined);
+            }
+            build(32, count, |i| {
+                let raw = el(vm, 32, i) as u32;
+                let estimate = if b == 10 {
+                    reciprocal_estimate_f32(raw, &mut cpu.st.fpscr)
+                } else if raw < 0x8000_0000 {
+                    u32::MAX
+                } else {
+                    reciprocal_estimate(raw >> 23) << 23
+                };
+                u64::from(estimate)
+            })
         }
         (3, 12..=15) => {
             if bits != 32 {

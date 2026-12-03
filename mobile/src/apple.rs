@@ -193,6 +193,7 @@ unsafe extern "C" fn pq_guest_open_home(
     root: *const c_char,
     data: *const c_char,
     scratch: *const c_char,
+    documents: *const c_char,
     applications: *const u8,
     length: usize,
     network: bool,
@@ -209,12 +210,13 @@ unsafe extern "C" fn pq_guest_open_home(
         let paths: Vec<String> = plist::from_bytes(slice::from_raw_parts(applications, length))
             .map_err(io::Error::other)?;
         let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
-        GuestSession::open_home(
+        GuestSession::open_home_with_documents(
             &path_from_c(root)?,
             &path_from_c(data)?,
             &path_from_c(scratch)?,
             &paths,
             network,
+            Some(&path_from_c(documents)?),
         )
     })();
     open_session(result, error, capacity)
@@ -427,6 +429,26 @@ extern "C" fn pq_guest_return_home() -> bool {
                     false
                 }
             })
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_guest_take_application_removal(path: *mut c_char, capacity: usize) -> bool {
+    if path.is_null() || capacity == 0 {
+        return false;
+    }
+    SESSION.with(|session| {
+        let Some(source) = session.borrow_mut().as_mut().and_then(GuestSession::take_application_removal)
+        else {
+            return false;
+        };
+        let bytes = source.as_os_str().as_bytes();
+        if bytes.len() >= capacity {
+            return false;
+        }
+        ptr::copy_nonoverlapping(bytes.as_ptr(), path.cast(), bytes.len());
+        path.add(bytes.len()).write(0);
+        true
     })
 }
 

@@ -39,6 +39,34 @@ fn arm_loop_counts_down_through_memory() {
 }
 
 #[test]
+fn arm_swap_supports_legacy_word_and_byte_locks() {
+    // swp r0,r2,[r1]; swpb r3,r3,[r4]; swpeq r5,r2,[r1]; svc 0x80
+    let mut cpu = machine(&words(&[0xe101_0092, 0xe144_3093, 0x0101_5092, 0xef00_0080]), false);
+    cpu.st.r[1] = DATA;
+    cpu.st.r[2] = 0xaabb_ccdd;
+    cpu.st.r[3] = 0x1234_5678;
+    cpu.st.r[4] = DATA + 1;
+    cpu.st.r[5] = 1;
+    cpu.mem.write32(DATA, 0x1112_1314).unwrap();
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    assert_eq!(cpu.st.r[0], 0x1112_1314);
+    assert_eq!(cpu.st.r[3], 0xcc);
+    assert_eq!(cpu.st.r[5], 1);
+    assert_eq!(cpu.mem.read32(DATA).unwrap(), 0xaabb_78dd);
+}
+
+#[test]
+fn unaligned_arm_word_swap_faults_before_writing() {
+    let mut cpu = machine(&words(&[0xe101_0092]), false);
+    cpu.st.r[1] = DATA + 1;
+    cpu.st.r[2] = u32::MAX;
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Fault);
+    assert_eq!(cpu.last_fault.address, DATA + 1);
+    assert_eq!(cpu.st.r[15], CODE);
+    assert_eq!(cpu.mem.read64(DATA).unwrap(), 0);
+}
+
+#[test]
 fn thumb_it_block_selects_one_arm() {
     // cmp r0,#5; ite eq; moveq r1,#1; movne r1,#2; adds r2,r1,#3; svc 0
     let code = halves(&[0x2805, 0xbf0c, 0x2101, 0x2102, 0x1cca, 0xdf00]);
@@ -83,6 +111,23 @@ fn vfp_and_neon_arithmetic() {
     assert_eq!(f32::from_bits(cpu.st.d[3] as u32), 1.5);
     assert_eq!(cpu.st.d[16], 0x0000_0022_0000_0011);
     assert_eq!(cpu.st.d[17], 0x0000_0003_0000_0033);
+}
+
+#[test]
+fn neon_reciprocal_estimates_cover_floating_point_and_integer_lanes() {
+    // vrecpe.f32 d2,d0; vrecpe.f32 q5,q7; vrecpe.u32 d3,d7; svc 0x80
+    let code = words(&[0xf3bb_2500, 0xf3bb_a54e, 0xf3bb_3407, 0xef00_0080]);
+    let mut cpu = machine(&code, false);
+    cpu.st.d[0] = 0xc000_0000_3f80_0000; // -2.0, 1.0.
+    cpu.st.d[7] = 0x8000_0000_7fff_ffff;
+    cpu.st.d[14] = 0x7f80_0001_8000_0001; // Signaling NaN, negative denormal.
+    cpu.st.d[15] = 0xff80_0000_7e80_0000; // Negative infinity, underflow threshold.
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    assert_eq!(cpu.st.d[2], 0xbeff_8000_3f7f_8000);
+    assert_eq!(cpu.st.d[3], 0xff80_0000_ffff_ffff);
+    assert_eq!(cpu.st.d[10], 0x7fc0_0000_ff80_0000);
+    assert_eq!(cpu.st.d[11], 0x8000_0000_0000_0000);
+    assert_eq!(cpu.st.fpscr, 0x8b);
 }
 
 #[test]

@@ -22,6 +22,8 @@ final class GuestSession: ObservableObject {
     @Published private(set) var framesPerSecond = 0
     @Published private(set) var firmware: URL?
     @Published var shortcutError: String?
+    @Published var requestedRemoval: URL?
+    @Published var removalError: String?
 
     private var started = false
     private var rustGuest: RustGuest?
@@ -144,6 +146,7 @@ final class GuestSession: ObservableObject {
                                          "token": token, "rust": self.rustGuest != nil, "frame_saved": savedFrame,
                                          "script_done": self.completedScript, "script_error": self.scriptError ?? "",
                                          "script_timings_ms": self.scriptTimings,
+                                         "removal_requested": self.requestedRemoval?.lastPathComponent ?? "",
                                          "camera_frames": self.rustGuest?.cameraFrames ?? 0,
                                          "new_jpegs": photos.filter(Self.isCompleteJPEG).count]
             if let data = try? JSONSerialization.data(withJSONObject: status) {
@@ -192,7 +195,7 @@ final class GuestSession: ObservableObject {
     }
 
     /// Plays scripted input such as "wait:8;tap:87,366;home", for automated checks.
-    func runScript(_ script: String) {
+    func runScript(_ script: String, network: Bool, sound: Bool) {
         DispatchQueue.global(qos: .userInitiated).async {
             var marked = ProcessInfo.processInfo.systemUptime
             let touch = { (phase: String, x: Int, y: Int) in
@@ -257,6 +260,39 @@ final class GuestSession: ObservableObject {
                         DispatchQueue.main.async { self.scriptError = "The guest did not draw its first frame." }
                         return
                     }
+                case "uninstall":
+                    // Exercise the same confirmation actions against the explicitly selected QA app.
+                    let values = (parts.last ?? "").split(separator: ",")
+                    guard values.count == 2, values[1] == "cancel" || values[1] == "remove" else { continue }
+                    let name = String(values[0])
+                    let remove = values[1] == "remove"
+                    let deadline = ProcessInfo.processInfo.systemUptime + 20
+                    var verified = false
+                    while ProcessInfo.processInfo.systemUptime < deadline {
+                        let outcome: Bool? = DispatchQueue.main.sync {
+                            guard self.captureTimer != nil, let fixture = self.automationApplication,
+                                  let application = self.requestedRemoval, application.lastPathComponent == name,
+                                  application.resolvingSymlinksInPath() == fixture.resolvingSymlinksInPath()
+                            else { return nil }
+                            if remove {
+                                self.confirmApplicationRemoval(application, network: network, sound: sound)
+                            } else {
+                                self.cancelApplicationRemoval()
+                            }
+                            return FileManager.default.fileExists(atPath: application.path) != remove
+                        }
+                        if let outcome { verified = outcome; break }
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
+                    guard verified else {
+                        DispatchQueue.main.async {
+                            self.scriptError = "Could not verify \(remove ? "removal" : "cancellation") for \(name)."
+                            self.completedScript = true
+                        }
+                        return
+                    }
+                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - marked) * 1000)
+                    DispatchQueue.main.sync { self.scriptTimings[remove ? "uninstall-removed" : "uninstall-cancelled"] = elapsed }
                 case "capture":
                     let label = parts.last ?? ""
                     guard !label.isEmpty, label.utf8.count <= 32, label.utf8.allSatisfy({
@@ -347,11 +383,15 @@ final class GuestSession: ObservableObject {
         return items.filter { ["tar", "gz", "tgz", "zst", "xz"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
     }
 
+    private var automationApplication: URL? {
+        guard let path = ProcessInfo.processInfo.environment["PQ_APP"] else { return nil }
+        return path.hasPrefix("/") ? URL(fileURLWithPath: path) : documents.appendingPathComponent(path)
+    }
+
     var applications: [URL] {
         var found: [URL] = []
-        // For automated checks: an absolute path, or one relative to Documents, goes first.
-        if let path = ProcessInfo.processInfo.environment["PQ_APP"] {
-            found.append(path.hasPrefix("/") ? URL(fileURLWithPath: path) : documents.appendingPathComponent(path))
+        if let application = automationApplication, FileManager.default.fileExists(atPath: application.path) {
+            found.append(application)
         }
         for directory in [documents, documents.appendingPathComponent("Apps")] {
             let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -374,7 +414,8 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = true
-        runRustGuest(firmware, source: .home(applications, network: network), title: "iOS 6", sound: sound)
+        runRustGuest(firmware, source: .home(applications, documents: documents, network: network),
+                     title: "iOS 6", sound: sound)
     }
 
     func runSettings(network: Bool) {
@@ -414,13 +455,18 @@ final class GuestSession: ObservableObject {
     }
 
     private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String, sound: Bool = false) {
+        requestedRemoval = nil
         let guest = RustGuest(sound: sound) { [weak self] pixels, width, height, owner in
             guard let self else { pq_guest_release_frame(owner); return }
             self.receiveRustFrame(pixels, width: width, height: height, owner: owner)
         }
         rustGuest = guest
         phase = .running(title)
-        guest.start(firmware: firmware, data: rustDataDirectory, legacyData: legacyDataDirectory, source: source) { [weak self] error in
+        guest.start(firmware: firmware, data: rustDataDirectory, legacyData: legacyDataDirectory, source: source) {
+            [weak self, weak guest] application in
+            guard let self, let guest, self.rustGuest === guest, self.isRemovableApplication(application) else { return }
+            self.requestedRemoval = application
+        } finished: { [weak self] error in
             guard let self else { return }
             self.rustGuest = nil
             let start = self.pendingStart
@@ -451,10 +497,34 @@ final class GuestSession: ObservableObject {
         objectWillChange.send()
     }
 
-    func removeApplication(_ application: URL) {
-        guard application.path.hasPrefix(documents.path) else { return }
-        try? FileManager.default.removeItem(at: application)
+    func isRemovableApplication(_ application: URL) -> Bool {
+        let parent = application.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let root = documents.resolvingSymlinksInPath().path
+        return application.isFileURL
+            && ["ipa", "app"].contains(application.pathExtension.lowercased())
+            && (parent == root || parent == root + "/Apps")
+    }
+
+    func removeApplication(_ application: URL, network: Bool, sound: Bool) throws {
+        guard isRemovableApplication(application) else { throw CocoaError(.fileWriteNoPermission) }
+        try FileManager.default.removeItem(at: application)
         objectWillChange.send()
+        if runsHome {
+            switchTo { [weak self] in self?.runHome(network: network, sound: sound) }
+        }
+    }
+
+    func confirmApplicationRemoval(_ application: URL, network: Bool, sound: Bool) {
+        cancelApplicationRemoval()
+        do {
+            try removeApplication(application, network: network, sound: sound)
+        } catch {
+            removalError = error.localizedDescription
+        }
+    }
+
+    func cancelApplicationRemoval() {
+        requestedRemoval = nil
     }
 
     private func releaseArchive() {

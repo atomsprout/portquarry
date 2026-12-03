@@ -1,3 +1,5 @@
+#[cfg(target_vendor = "apple")]
+mod audio_queue;
 mod brightness;
 mod bsd;
 mod camera;
@@ -7,6 +9,8 @@ mod dns;
 mod events;
 mod file_lock;
 mod firmware;
+#[cfg(target_vendor = "apple")]
+mod fmod_output;
 mod gles;
 mod guest_call;
 mod icons;
@@ -28,6 +32,7 @@ mod record_lock;
 mod route_interfaces;
 mod semaphore;
 mod shared_memory;
+mod springboard_uninstall;
 mod system_sound;
 mod threads;
 mod uikit;

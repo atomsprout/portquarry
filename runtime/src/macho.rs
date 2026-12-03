@@ -28,10 +28,17 @@ pub struct Segment {
 pub struct Image {
     bytes: Vec<u8>,
     slice: Range<usize>,
+    symbols: Option<SymbolTable>,
     pub file_type: FileType,
     pub segments: Vec<Segment>,
     pub entry: Option<u32>,
     pub interpreter: Option<String>,
+}
+
+#[derive(Debug)]
+struct SymbolTable {
+    entries: Range<usize>,
+    strings: Range<usize>,
 }
 
 pub(crate) fn word(bytes: &[u8], offset: usize) -> u32 {
@@ -106,6 +113,7 @@ impl Image {
         let mut entry = None;
         let mut interpreter = None;
         let mut main_offset = None;
+        let mut symbols = None;
         for _ in 0..count {
             if commands.len() < 8 {
                 return Err(invalid("truncated load command"));
@@ -121,6 +129,22 @@ impl Image {
                 1 => {
                     if let Some(segment) = parse_segment(command, data.len())? {
                         segments.push(segment);
+                    }
+                }
+                2 if size >= 24 => {
+                    let entries = word(command, 8) as usize;
+                    let count = word(command, 12) as usize;
+                    let strings = word(command, 16) as usize;
+                    let length = word(command, 20) as usize;
+                    if entries <= data.len()
+                        && count <= (data.len() - entries) / 12
+                        && strings <= data.len()
+                        && length <= data.len() - strings
+                    {
+                        symbols = Some(SymbolTable {
+                            entries: entries..entries + count * 12,
+                            strings: strings..strings + length,
+                        });
                     }
                 }
                 5 if size >= 84 && word(command, 8) == 1 && word(command, 12) == 17 => {
@@ -167,6 +191,7 @@ impl Image {
         Ok(Self {
             bytes,
             slice,
+            symbols,
             file_type,
             segments,
             entry,
@@ -184,6 +209,57 @@ impl Image {
 
     pub(crate) fn segment_bytes(&self, segment: &Segment) -> &[u8] {
         &self.bytes[self.slice.start + segment.file.start..self.slice.start + segment.file.end]
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn imported_symbols(&self) -> impl Iterator<Item = &[u8]> {
+        let data = &self.bytes[self.slice.clone()];
+        self.symbols.iter().flat_map(move |table| {
+            let strings = &data[table.strings.clone()];
+            data[table.entries.clone()]
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .filter(|entry| entry[4] & 0xef == 1 && word(*entry, 8) == 0)
+                .filter_map(move |entry| {
+                    std::ffi::CStr::from_bytes_until_nul(strings.get(word(entry, 0) as usize..)?)
+                        .ok()
+                        .map(std::ffi::CStr::to_bytes)
+                })
+        })
+    }
+
+    pub(crate) fn arm_text_symbol(&self, name: &[u8]) -> Option<u32> {
+        let table = self.symbols.as_ref()?;
+        let data = &self.bytes[self.slice.clone()];
+        let strings = &data[table.strings.clone()];
+        for entry in data[table.entries.clone()].as_chunks::<12>().0 {
+            // Require a section definition without debug or Thumb flags.
+            if entry[4] & 0xee != 0x0e || entry[5] == 0 || entry[6] & 8 != 0 {
+                continue;
+            }
+            let Some(symbol) = strings.get(word(entry, 0) as usize..) else {
+                continue;
+            };
+            if symbol
+                .strip_prefix(name)
+                .is_none_or(|end| end.first() != Some(&0))
+            {
+                continue;
+            }
+            let address = word(entry, 8);
+            if address.is_multiple_of(4)
+                && self.segments.iter().any(|segment| {
+                    segment.protection & 4 != 0
+                        && address
+                            .checked_sub(segment.address)
+                            .is_some_and(|offset| (offset as usize) < segment.file.len())
+                })
+            {
+                return Some(address);
+            }
+        }
+        None
     }
 }
 

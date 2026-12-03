@@ -40,6 +40,7 @@ const ENOTDIR: u32 = 20;
 const ENODEV: u32 = 19;
 const ENOTSOCK: u32 = 38;
 const ENOPROTOOPT: u32 = 42;
+const EOPNOTSUPP: u32 = 102;
 pub(crate) const MOBILE_ID: u32 = 501;
 // UUIDv5 of the guest's device model in the URL namespace. Matches the original PortQuarry device.
 const PLATFORM_UUID: [u8; 16] = [
@@ -692,6 +693,19 @@ impl Files {
             .bind(&socket_address(memory, address, size)?)
     }
 
+    pub(crate) fn reject_socket_listener(&self, descriptor: u32) -> BsdResult {
+        if self.local_sockets.contains_key(&descriptor)
+            || self.network_sockets.contains_key(&descriptor)
+        {
+            // Guest sockets cannot become host listeners.
+            Err(EOPNOTSUPP)
+        } else if self.has_descriptor(descriptor) {
+            Err(ENOTSOCK)
+        } else {
+            Err(EBADF)
+        }
+    }
+
     pub(crate) fn socket_name(
         &self,
         memory: &mut Memory,
@@ -1336,15 +1350,61 @@ impl Files {
         Ok(0)
     }
 
-    pub(crate) fn fchmod(&self, descriptor: u32, mode: u32) -> BsdResult {
+    fn writable_file(&self, descriptor: u32) -> Result<&File, u32> {
         let open = self.descriptors.get(&descriptor).ok_or(EBADF)?;
         if !open.writable_volume {
             return Err(EROFS);
         }
-        open.file
+        Ok(&open.file)
+    }
+
+    pub(crate) fn fchmod(&self, descriptor: u32, mode: u32) -> BsdResult {
+        self.writable_file(descriptor)?
             .set_permissions(fs::Permissions::from_mode(mode & 0o777))
             .map(|()| 0)
             .map_err(errno)
+    }
+
+    pub(crate) fn fchown(&self, descriptor: u32, user: u32, group: u32) -> BsdResult {
+        self.writable_file(descriptor)?;
+        // Guest files on writable volumes always belong to mobile. Never change host ownership.
+        if !matches!(user, MOBILE_ID | u32::MAX) || !matches!(group, MOBILE_ID | u32::MAX) {
+            return Err(EPERM);
+        }
+        Ok(0)
+    }
+
+    pub(crate) fn fchflags(&self, descriptor: u32, flags: u32) -> BsdResult {
+        self.writable_file(descriptor)?;
+        // The guest volumes have no BSD file flags. Clearing them is already satisfied.
+        if flags != 0 {
+            return Err(ENOTSUP);
+        }
+        Ok(0)
+    }
+
+    pub(crate) fn futimes(&self, memory: &Memory, descriptor: u32, time_pointer: u32) -> BsdResult {
+        let file = self.writable_file(descriptor)?;
+        let times = file_times(memory, time_pointer)?;
+        let times = times.as_ref().map_or(std::ptr::null(), |times| times.as_ptr());
+        if unsafe { libc::futimens(file.as_raw_fd(), times) } != 0 {
+            return Err(errno(io::Error::last_os_error()));
+        }
+        Ok(0)
+    }
+
+    pub(crate) fn fchmod_extended(
+        &self,
+        [descriptor, user, group, mode, security]: [u32; 5],
+    ) -> BsdResult {
+        self.fchown(descriptor, user, group)?;
+        if !matches!(security, 0 | u32::MAX) {
+            return Err(ENOTSUP);
+        }
+        if mode != u32::MAX {
+            return self.fchmod(descriptor, mode);
+        }
+        Ok(0)
     }
 
     pub(crate) fn mmap_file(
@@ -1730,31 +1790,35 @@ pub(crate) fn utimes(
         .writable(&path, true)
         .map_err(errno)?;
     let path = CString::new(host.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
-    let mut times = [libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    }; 2];
-    let times = if time_pointer == 0 {
-        std::ptr::null()
-    } else {
-        let mut bytes = [0; 16];
-        if !memory.read_raw(time_pointer, &mut bytes) {
-            return Err(EFAULT);
-        }
-        for (time, raw) in times.iter_mut().zip(bytes.as_chunks::<8>().0) {
-            let fraction = word(raw, 4);
-            if fraction >= 1_000_000 {
-                return Err(EINVAL);
-            }
-            time.tv_sec = (word(raw, 0) as i32).into();
-            time.tv_nsec = (fraction * 1000).into();
-        }
-        times.as_ptr()
-    };
+    let times = file_times(memory, time_pointer)?;
+    let times = times.as_ref().map_or(std::ptr::null(), |times| times.as_ptr());
     if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times, 0) } != 0 {
         return Err(errno(io::Error::last_os_error()));
     }
     Ok(0)
+}
+
+fn file_times(memory: &Memory, pointer: u32) -> Result<Option<[libc::timespec; 2]>, u32> {
+    if pointer == 0 {
+        return Ok(None);
+    }
+    let mut bytes = [0; 16];
+    if !memory.read_raw(pointer, &mut bytes) {
+        return Err(EFAULT);
+    }
+    let mut times = [libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    }; 2];
+    for (time, raw) in times.iter_mut().zip(bytes.as_chunks::<8>().0) {
+        let fraction = word(raw, 4);
+        if fraction >= 1_000_000 {
+            return Err(EINVAL);
+        }
+        time.tv_sec = (word(raw, 0) as i32).into();
+        time.tv_nsec = (fraction * 1000).into();
+    }
+    Ok(Some(times))
 }
 
 pub(crate) fn chown(
@@ -1853,6 +1917,10 @@ pub(crate) fn getrusage(memory: &mut Memory, who: u32, output: u32) -> BsdResult
     memory.write_raw(output, &record).then_some(0).ok_or(EFAULT)
 }
 
+pub(crate) fn getdtablesize() -> u32 {
+    FD_LIMIT
+}
+
 pub(crate) fn getrlimit(
     memory: &mut Memory,
     resource: u32,
@@ -1896,6 +1964,14 @@ pub(crate) fn stat_path(
     } else {
         write_stat64(memory, output, &info, owner)
     }
+}
+
+pub(crate) fn empty_acl(memory: &mut Memory, address: u32, length: u32) -> BsdResult {
+    // Virtual volumes have no ACL records. Darwin leaves the buffer untouched and returns zero size.
+    if address != 0 && !memory.write_raw(length, &[0; 4]) {
+        return Err(EFAULT);
+    }
+    Ok(0)
 }
 
 pub(crate) fn readlink(
@@ -2465,6 +2541,28 @@ mod tests {
     }
 
     #[test]
+    fn absent_acl_leaves_the_buffer_untouched() {
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, u64::from(PAGE_SIZE), 3));
+        memory.write32(0x1000, 0xaabbccdd).unwrap();
+        memory.write32(0x1004, 128).unwrap();
+        assert_eq!(empty_acl(&mut memory, 0x1000, 0x1004), Ok(0));
+        assert_eq!(memory.read32(0x1000).unwrap(), 0xaabbccdd);
+        assert_eq!(memory.read32(0x1004).unwrap(), 0);
+        assert_eq!(empty_acl(&mut memory, 0, 0), Ok(0));
+        assert_eq!(empty_acl(&mut memory, 0x1000, 0), Err(EFAULT));
+    }
+
+    #[test]
+    fn socket_listener_errors_distinguish_invalid_handles() {
+        let mut files = Files::default();
+        let socket = files.socket(1, 1, 0, false).unwrap();
+        assert_eq!(files.reject_socket_listener(u32::MAX), Err(EBADF));
+        assert_eq!(files.reject_socket_listener(1), Err(ENOTSOCK));
+        assert_eq!(files.reject_socket_listener(socket), Err(EOPNOTSUPP));
+    }
+
+    #[test]
     fn writes_persist_only_in_the_mounted_guest_data_volume() -> io::Result<()> {
         let workspace = tempfile::tempdir()?;
         let system = workspace.path().join("firmware");
@@ -2511,6 +2609,19 @@ mod tests {
         let descriptor = files
             .open(&memory, Some(&firmware), 0x1000, O_CREAT | 2, 0o644)
             .unwrap();
+        assert_eq!(files.fchown(descriptor, 0, 0), Err(EPERM));
+        assert_eq!(
+            files.fchmod_extended([descriptor, MOBILE_ID, u32::MAX, 0o600, 0]),
+            Ok(0)
+        );
+        assert_eq!(fs::metadata(data.join("tmp/file"))?.mode() & 0o777, 0o600);
+        assert_eq!(files.fchflags(descriptor, 0), Ok(0));
+        assert_eq!(files.fchflags(descriptor, 2), Err(ENOTSUP));
+        let times = [31_i32, 1000, 32, 2000].map(i32::to_le_bytes).concat();
+        assert!(memory.write_raw(0x1700, &times));
+        assert_eq!(files.futimes(&memory, descriptor, 0x1700), Ok(0));
+        let metadata = fs::metadata(data.join("tmp/file"))?;
+        assert_eq!((metadata.mtime(), metadata.mtime_nsec()), (32, 2_000_000));
         assert_eq!(access(&memory, Some(&firmware), 0x1000, 2), Ok(0));
         assert_eq!(
             files.positioned_io(&mut memory, [descriptor, 0x1500, 2, 1, 0], true),

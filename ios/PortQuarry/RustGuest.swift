@@ -3,7 +3,7 @@ import Foundation
 /// A dedicated worker owns the Rust interpreter and feeds it the host's input events.
 final class RustGuest {
     enum Source {
-        case home([URL], network: Bool)
+        case home([URL], documents: URL, network: Bool)
         case executable(String, network: Bool)
         case systemApp(String, network: Bool, url: String?)
         case application(URL, network: Bool, autoplay: Bool, continuous: Bool)
@@ -38,9 +38,11 @@ final class RustGuest {
         self.frame = frame
     }
 
-    func start(firmware: URL, data: URL, legacyData: URL, source: Source, finished: @escaping (String?) -> Void) {
+    func start(firmware: URL, data: URL, legacyData: URL, source: Source,
+               removalRequested: @escaping (URL) -> Void, finished: @escaping (String?) -> Void) {
         let thread = Thread { [self] in
-            let error = run(firmware: firmware, data: data, legacyData: legacyData, source: source)
+            let error = run(firmware: firmware, data: data, legacyData: legacyData, source: source,
+                            removalRequested: removalRequested)
             DispatchQueue.main.async { finished(error) }
         }
         thread.name = "PortQuarry Rust guest"
@@ -100,7 +102,8 @@ final class RustGuest {
         return liveCameraFrames
     }
 
-    private func run(firmware: URL, data: URL, legacyData: URL, source: Source) -> String? {
+    private func run(firmware: URL, data: URL, legacyData: URL, source: Source,
+                     removalRequested: @escaping (URL) -> Void) -> String? {
         var error = [CChar](repeating: 0, count: 512)
         let files = FileManager.default
         if !files.fileExists(atPath: data.path), files.fileExists(atPath: legacyData.path) {
@@ -111,12 +114,13 @@ final class RustGuest {
         let opened: Bool
         let continuous: Bool
         switch source {
-        case .home(let applications, let network):
+        case .home(let applications, let documents, let network):
             guard let list = try? PropertyListSerialization.data(fromPropertyList: applications.map(\.path), format: .binary, options: 0) else {
                 return "Could not prepare the list of imported apps."
             }
             opened = list.withUnsafeBytes { bytes in
-                pq_guest_open_home(firmware.path, data.path, NSTemporaryDirectory(), bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, network, &error, error.count)
+                pq_guest_open_home(firmware.path, data.path, NSTemporaryDirectory(), documents.path,
+                                   bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, network, &error, error.count)
             }
             continuous = false
         case .executable(let executable, let network):
@@ -144,6 +148,7 @@ final class RustGuest {
         var playingSound: Bool?
         var cameraPixels: [UInt8] = []
         var nextCameraFrame = TimeInterval.zero
+        var removalPath = [CChar](repeating: 0, count: Int(PATH_MAX))
         defer {
             if !cameraPixels.isEmpty { CameraFeed.shared.stop() }
         }
@@ -209,6 +214,10 @@ final class RustGuest {
             let started = ProcessInfo.processInfo.systemUptime
             let result = autoreleasepool { pq_guest_render(20, draw, context, &error, error.count) }
             if result < 0 { return String(cString: error) }
+            if pq_guest_take_application_removal(&removalPath, removalPath.count) {
+                let url = URL(fileURLWithPath: String(cString: removalPath))
+                DispatchQueue.main.async { removalRequested(url) }
+            }
             if firstFrame {
                 firstFrame = result == 0
                 firstFrameTimeRemaining -= ProcessInfo.processInfo.systemUptime - started

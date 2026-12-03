@@ -131,9 +131,15 @@ impl Mach {
             );
             return Ok(());
         }
-        if (bits, local, id) != (0x13, 0, xpc::MESSAGE) {
-            return Err(SEND_INVALID_DATA);
-        }
+        let (null_send_right, data) = match (bits, local, id) {
+            (0x13, 0, xpc::MESSAGE) => (false, data),
+            (0x80000013, 0, xpc::MESSAGE)
+                if data.starts_with(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 0]) =>
+            {
+                (true, &data[16..])
+            }
+            _ => return Err(SEND_INVALID_DATA),
+        };
         let mut fields = xpc::Dictionary::from_message(data)?.fields();
         let operation = fields.remove(&b"message"[..]).ok_or(SEND_INVALID_DATA)?;
         if operation.len() != 12 || word(operation, 0) != xpc::INTEGER {
@@ -147,6 +153,19 @@ impl Mach {
             .clients
             .get_mut(&destination)
             .unwrap();
+        if null_send_right {
+            // SpringBoard clears its alert application's port when it opens a local alert.
+            if operation != 5 || !client.registered || fields.len() != 1 {
+                return Err(SEND_INVALID_DATA);
+            }
+            let send_right = object(field(&fields, b"sendRight"), b"BKSMachSendRight")?;
+            if send_right.len() == 2
+                && field(&send_right, b"BKSMachSendRight_port") == xpc::MACH_SEND_RIGHT.to_le_bytes()
+            {
+                return Ok(());
+            }
+            return Err(SEND_INVALID_DATA);
+        }
         if operation == 16
             && fields.len() == 1
             && field(&fields, b"bundleIdentifier") == xpc::string(SPRINGBOARD)
@@ -535,5 +554,42 @@ fn optional_object<'a>(data: &'a [u8], class: &[u8]) -> Result<Option<Fields<'a>
         Ok(None)
     } else {
         object(data, class).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_accepts_an_empty_local_alert_port() {
+        let mut mach = Mach::new(true);
+        mach.install_workspace().unwrap();
+        let channel = mach.allocate_receive().unwrap();
+        let receiver = mach.allocate_receive().unwrap();
+        mach.issue_send(channel);
+        mach.workspace.as_mut().unwrap().clients.insert(
+            channel,
+            Client {
+                receiver,
+                registered: true,
+                ..Client::default()
+            },
+        );
+        let send_right = xpc::dictionary(&[
+            (b"BKSMachSendRight_port", &xpc::MACH_SEND_RIGHT.to_le_bytes()),
+            (b"encodedObjectClassName", &xpc::string(b"BKSMachSendRight")),
+        ]);
+        let body = xpc::message(&[(b"message", &xpc::integer(5)), (b"sendRight", &send_right)]);
+        let mut data = vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 0];
+        data.extend(body);
+        let mut packet = xpc::packet(0, xpc::MESSAGE, 0, true, &data);
+        packet[..4].copy_from_slice(&0x80000013u32.to_le_bytes());
+        packet[8..12].copy_from_slice(&channel.to_le_bytes());
+        assert_eq!(mach.workspace_message(channel, &packet), Ok(()));
+
+        // A live right transfer needs an actual owner and cannot use this compatibility path.
+        packet[HEADER_SIZE + 4..HEADER_SIZE + 8].copy_from_slice(&receiver.to_le_bytes());
+        assert_eq!(mach.workspace_message(channel, &packet), Err(SEND_INVALID_DATA));
     }
 }

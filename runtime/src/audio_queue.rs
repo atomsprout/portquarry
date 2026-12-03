@@ -1,0 +1,784 @@
+use crate::{
+    macho::Image,
+    vm::{range_allows, Vm},
+};
+use pqcpu::cpu::Cpu;
+use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::Mutex;
+
+const BAD_PARAMETER: i32 = -50;
+const NO_MEMORY: i32 = -108;
+const INVALID_PROPERTY: i32 = 0x70726f70; // 'prop'
+const MAGIC_COOKIE: u32 = u32::from_be_bytes(*b"aqmc");
+const IS_RUNNING: u32 = u32::from_be_bytes(*b"aqrn");
+const VOLUME: u32 = 1;
+const MAX_QUEUES: usize = 32;
+const MAX_BUFFERS: usize = 32;
+const MAX_BYTES: u32 = 1024 * 1024;
+const MAX_BUFFER_BYTES: u32 = 32 * 1024 * 1024;
+const BUFFER_HEADER: u32 = 32;
+
+// AudioToolbox exports from the verified iPhone3,1 10A403 shared cache.
+const NEW_OUTPUT: u32 = 0x376cfa84;
+const HOOKS: &[(u32, Call, &[u8])] = &[
+    (NEW_OUTPUT, Call::NewOutput, b"NewOutput"),
+    (
+        0x376d0840,
+        Call::AddPropertyListener,
+        b"AddPropertyListener",
+    ),
+    (0x376d7218, Call::AllocateBuffer, b"AllocateBuffer"),
+    (0x376d9a08, Call::GetProperty, b"GetProperty"),
+    (0x376da3b8, Call::Reset, b"Reset"),
+    (0x376da878, Call::Enqueue, b"EnqueueBuffer"),
+    (
+        0x376da8a8,
+        Call::EnqueueWithParameters,
+        b"EnqueueBufferWithParameters",
+    ),
+    (0x376dc9b0, Call::SetProperty, b"SetProperty"),
+    (0x376ddf98, Call::SetParameter, b"SetParameter"),
+    (0x376de24c, Call::Start, b"Start"),
+    (0x376de598, Call::Stop, b"Stop"),
+    (0x376df75c, Call::GetCurrentTime, b"GetCurrentTime"),
+    (0x3772cea0, Call::Dispose, b"Dispose"),
+    (0x3772d33c, Call::FreeBuffer, b"FreeBuffer"),
+    (0x3772d668, Call::Prime, b"Prime"),
+    (0x3772d858, Call::Pause, b"Pause"),
+    (0x3772da34, Call::Flush, b"Flush"),
+    (0x3772e018, Call::CreateTimeline, b"CreateTimeline"),
+    (0x3772e214, Call::DisposeTimeline, b"DisposeTimeline"),
+];
+
+#[derive(Clone, Copy)]
+enum Call {
+    NewOutput,
+    AddPropertyListener,
+    AllocateBuffer,
+    GetProperty,
+    Reset,
+    Enqueue,
+    EnqueueWithParameters,
+    SetProperty,
+    SetParameter,
+    Start,
+    Stop,
+    GetCurrentTime,
+    Dispose,
+    FreeBuffer,
+    Prime,
+    Pause,
+    Flush,
+    CreateTimeline,
+    DisposeTimeline,
+}
+
+pub(crate) struct AudioQueues {
+    queues: HashMap<u32, Queue>,
+    next_queue: u32,
+    enabled: bool,
+    pub(crate) worker: u32,
+    pub(crate) worker_started: bool,
+}
+
+impl AudioQueues {
+    pub(crate) fn supports(image: &Image) -> bool {
+        supports_imports(image.imported_symbols())
+    }
+
+    pub(crate) fn install(cpu: &mut Cpu, enabled: bool) -> Self {
+        for &(address, _, _) in HOOKS {
+            cpu.breaks.insert(address);
+            cpu.mark(address);
+        }
+        Self {
+            queues: HashMap::new(),
+            next_queue: 1,
+            enabled,
+            worker: 0,
+            worker_started: false,
+        }
+    }
+
+    pub(crate) fn prepare_worker(&mut self, cpu: &mut Cpu, vm: &mut Vm) -> Result<u32, i32> {
+        if self.worker == 0 {
+            let address = vm
+                .allocate(&mut cpu.mem, PAGE_SIZE, (PROT_R | PROT_W) as u32)
+                .map_err(|_| NO_MEMORY)?;
+            if !cpu.mem.write_raw(address, &[0, 0xbf])
+                || !cpu.mem.protect(address, u64::from(PAGE_SIZE), 5)
+            {
+                return Err(NO_MEMORY);
+            }
+            cpu.breaks.insert(address);
+            cpu.mark(address);
+            self.worker = address;
+        }
+        Ok(self.worker | 1)
+    }
+
+    pub(crate) fn has_queues(&self) -> bool {
+        !self.queues.is_empty()
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        for queue in self.queues.values() {
+            unsafe {
+                AudioQueueSetParameter(queue.host, VOLUME, if enabled { queue.volume } else { 0.0 })
+            };
+        }
+    }
+
+    pub(crate) fn take_callback(&mut self) -> Option<(u32, [u32; 3])> {
+        for (&id, queue) in &mut self.queues {
+            if let Some((callback, context)) = queue.pending_listeners.pop_front() {
+                return Some((callback, [context, id, IS_RUNNING]));
+            }
+            let mut completed = queue.completed.lock().unwrap();
+            while let Some(event) = completed.pop_front() {
+                match event {
+                    Event::Buffer(host) => {
+                        if let Some((&address, buffer)) = queue
+                            .buffers
+                            .iter_mut()
+                            .find(|(_, buffer)| buffer.host as usize == host)
+                        {
+                            buffer.queued = false;
+                            return Some((queue.callback, [queue.context, id, address]));
+                        }
+                    }
+                    Event::RunningChanged => {
+                        queue
+                            .pending_listeners
+                            .extend(queue.running_listeners.iter().copied());
+                        if let Some((callback, context)) = queue.pending_listeners.pop_front() {
+                            return Some((callback, [context, id, IS_RUNNING]));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn is_new_output(address: u32) -> bool {
+        address == NEW_OUTPUT
+    }
+
+    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
+        let &(_, call, _) = HOOKS
+            .iter()
+            .find(|&&(address, _, _)| address == cpu.st.r[15])?;
+        Some(self.call(call, cpu, vm).err().unwrap_or(0) as u32)
+    }
+
+    fn call(&mut self, call: Call, cpu: &mut Cpu, vm: &mut Vm) -> Result<(), i32> {
+        let [id, second, third, fourth, ..] = cpu.st.r;
+        let stack = cpu.st.r[13];
+        let memory = &mut cpu.mem;
+        if matches!(call, Call::NewOutput) {
+            if self.queues.len() >= MAX_QUEUES || second == 0 {
+                return Err(BAD_PARAMETER);
+            }
+            let output = read_word(memory, stack.wrapping_add(8))?;
+            if !writable(memory, output, 4) {
+                return Err(BAD_PARAMETER);
+            }
+            // ARM iOS and the host both lay out ASBD as a double followed by eight UInt32s.
+            let format = read_record::<40>(memory, id)?;
+            let next = self.next_queue.checked_add(1).ok_or(NO_MEMORY)?;
+            let queue = Queue::open(&format, second, third)?;
+            if !self.enabled {
+                unsafe { AudioQueueSetParameter(queue.host, VOLUME, 0.0) };
+            }
+            write_word(memory, output, self.next_queue)?;
+            self.queues.insert(self.next_queue, queue);
+            self.next_queue = next;
+            return Ok(());
+        }
+
+        if matches!(call, Call::AllocateBuffer) {
+            let total: u32 = self
+                .queues
+                .values()
+                .flat_map(|queue| queue.buffers.values())
+                .map(|buffer| buffer.capacity)
+                .sum();
+            if second > MAX_BUFFER_BYTES.saturating_sub(total) {
+                return Err(NO_MEMORY);
+            }
+        }
+        let queue = self.queues.get_mut(&id).ok_or(BAD_PARAMETER)?;
+        match call {
+            Call::NewOutput => unreachable!(),
+            Call::AllocateBuffer => queue.allocate(memory, vm, second, third),
+            Call::GetProperty => {
+                if second != IS_RUNNING {
+                    return Err(INVALID_PROPERTY);
+                }
+                if !writable(memory, third, 4)
+                    || !writable(memory, fourth, 4)
+                    || read_word(memory, fourth)? < 4
+                {
+                    return Err(BAD_PARAMETER);
+                }
+                let mut running = 0;
+                let mut size = 4;
+                status(unsafe {
+                    AudioQueueGetProperty(queue.host, second, &mut running, &mut size)
+                })?;
+                write_word(memory, third, running)?;
+                write_word(memory, fourth, size)
+            }
+            Call::AddPropertyListener => queue.add_property_listener(second, third, fourth),
+            Call::FreeBuffer => queue.free(memory, vm, second),
+            Call::Dispose => {
+                // Closing from the process thread waits for host completion callbacks.
+                queue.close()?;
+                let queue = self.queues.remove(&id).unwrap();
+                for (address, buffer) in &queue.buffers {
+                    let _ = vm.deallocate(memory, *address, BUFFER_HEADER + buffer.capacity);
+                }
+                Ok(())
+            }
+            Call::Enqueue | Call::EnqueueWithParameters => {
+                let mut options = EnqueueOptions::default();
+                if matches!(call, Call::EnqueueWithParameters) {
+                    options.trim_start = read_word(memory, stack)?;
+                    options.trim_end = read_word(memory, stack.wrapping_add(4))?;
+                    let events = read_word(memory, stack.wrapping_add(8))?;
+                    let time = read_word(memory, stack.wrapping_add(16))?;
+                    options.timestamp_out = read_word(memory, stack.wrapping_add(20))?;
+                    if events != 0
+                        || options.timestamp_out != 0
+                            && !writable(memory, options.timestamp_out, 64)
+                    {
+                        return Err(BAD_PARAMETER);
+                    }
+                    options.timestamp = timestamp(memory, time)?;
+                }
+                queue.enqueue(memory, second, third, fourth, options)
+            }
+            Call::Start => {
+                let time = timestamp(memory, second)?;
+                status(unsafe { AudioQueueStart(queue.host, optional_ref(&time)) })
+            }
+            Call::Prime => {
+                if third != 0 && !writable(memory, third, 4) {
+                    return Err(BAD_PARAMETER);
+                }
+                let mut prepared = 0;
+                status(unsafe { AudioQueuePrime(queue.host, second, &mut prepared) })?;
+                if third != 0 {
+                    write_word(memory, third, prepared)?;
+                }
+                Ok(())
+            }
+            Call::Stop => status(unsafe { AudioQueueStop(queue.host, u8::from(second != 0)) }),
+            Call::Pause => status(unsafe { AudioQueuePause(queue.host) }),
+            Call::Reset => status(unsafe { AudioQueueReset(queue.host) }),
+            Call::Flush => status(unsafe { AudioQueueFlush(queue.host) }),
+            Call::SetParameter => {
+                let value = f32::from_bits(third);
+                if !value.is_finite() {
+                    return Err(BAD_PARAMETER);
+                }
+                let result = unsafe {
+                    AudioQueueSetParameter(
+                        queue.host,
+                        second,
+                        if second == VOLUME && !self.enabled {
+                            0.0
+                        } else {
+                            value
+                        },
+                    )
+                };
+                if result == 0 && second == VOLUME {
+                    queue.volume = value;
+                }
+                status(result)
+            }
+            Call::SetProperty => {
+                // The magic cookie is a byte string. CF objects and other pointer-bearing
+                // AudioToolbox properties require explicit translation before forwarding.
+                if second != MAGIC_COOKIE {
+                    return Err(INVALID_PROPERTY);
+                }
+                let cookie = read_bytes(memory, third, fourth)?;
+                status(unsafe {
+                    AudioQueueSetProperty(queue.host, second, cookie.as_ptr().cast(), fourth)
+                })
+            }
+            Call::CreateTimeline => {
+                if !writable(memory, second, 4) || queue.timelines.len() >= MAX_BUFFERS {
+                    return Err(BAD_PARAMETER);
+                }
+                let next = queue.next_timeline.checked_add(1).ok_or(NO_MEMORY)?;
+                let mut host = ptr::null_mut();
+                status(unsafe { AudioQueueCreateTimeline(queue.host, &mut host) })?;
+                write_word(memory, second, queue.next_timeline)?;
+                queue.timelines.insert(queue.next_timeline, host);
+                queue.next_timeline = next;
+                Ok(())
+            }
+            Call::DisposeTimeline => {
+                let &timeline = queue.timelines.get(&second).ok_or(BAD_PARAMETER)?;
+                status(unsafe { AudioQueueDisposeTimeline(queue.host, timeline) })?;
+                queue.timelines.remove(&second);
+                Ok(())
+            }
+            Call::GetCurrentTime => {
+                if !writable(memory, third, 64) || fourth != 0 && !writable(memory, fourth, 1) {
+                    return Err(BAD_PARAMETER);
+                }
+                let timeline = if second == 0 {
+                    ptr::null_mut()
+                } else {
+                    *queue.timelines.get(&second).ok_or(BAD_PARAMETER)?
+                };
+                let mut output = [0u64; 8];
+                let mut discontinuity = 0;
+                status(unsafe {
+                    AudioQueueGetCurrentTime(queue.host, timeline, &mut output, &mut discontinuity)
+                })?;
+                write_timestamp(memory, third, output)?;
+                if fourth != 0 {
+                    memory
+                        .write8(fourth, discontinuity)
+                        .map_err(|_| BAD_PARAMETER)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn supports_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) -> bool {
+    let mut opens_output = false;
+    for name in symbols.filter_map(|name| name.strip_prefix(b"_AudioQueue")) {
+        // A guest implementation cannot consume an opaque handle from a host queue.
+        if !HOOKS.iter().any(|&(_, _, supported)| name == supported) {
+            return false;
+        }
+        opens_output |= name == b"NewOutput";
+    }
+    opens_output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::supports_imports;
+
+    #[test]
+    fn routes_only_supported_output_queue_imports() {
+        let mut symbols = vec![
+            b"_AudioQueueNewOutput".as_slice(),
+            b"_AudioFileReadPacketData",
+            b"_AudioQueueAllocateBuffer",
+        ];
+        assert!(supports_imports(symbols.iter().copied()));
+        symbols.push(b"_AudioQueueOfflineRender");
+        assert!(!supports_imports(symbols.into_iter()));
+        assert!(!supports_imports(
+            [b"_AudioQueueStart".as_slice()].into_iter()
+        ));
+    }
+}
+
+struct Queue {
+    host: HostQueue,
+    callback: u32,
+    context: u32,
+    // A separate allocation keeps the callback context stable if its owner moves.
+    completed: Box<Mutex<VecDeque<Event>>>,
+    running_listeners: Vec<(u32, u32)>,
+    pending_listeners: VecDeque<(u32, u32)>,
+    buffers: HashMap<u32, Buffer>,
+    timelines: HashMap<u32, *mut c_void>,
+    next_timeline: u32,
+    volume: f32,
+}
+
+impl Queue {
+    fn open(format: &[u8; 40], callback: u32, context: u32) -> Result<Self, i32> {
+        let format = align_record(*format);
+        let mut queue = Self {
+            host: ptr::null_mut(),
+            callback,
+            context,
+            completed: Box::new(Mutex::new(VecDeque::with_capacity(MAX_BUFFERS))),
+            running_listeners: Vec::new(),
+            pending_listeners: VecDeque::new(),
+            buffers: HashMap::new(),
+            timelines: HashMap::new(),
+            next_timeline: 1,
+            volume: 1.0,
+        };
+        let data = (&mut *queue.completed as *mut Mutex<VecDeque<Event>>).cast();
+        status(unsafe {
+            AudioQueueNewOutput(
+                &format,
+                completed,
+                data,
+                ptr::null(),
+                ptr::null(),
+                0,
+                &mut queue.host,
+            )
+        })?;
+        Ok(queue)
+    }
+
+    fn add_property_listener(
+        &mut self,
+        property: u32,
+        callback: u32,
+        context: u32,
+    ) -> Result<(), i32> {
+        if property != IS_RUNNING {
+            return Err(INVALID_PROPERTY);
+        }
+        if callback == 0 || self.running_listeners.len() >= MAX_BUFFERS {
+            return Err(BAD_PARAMETER);
+        }
+        if self.running_listeners.is_empty() {
+            let data = (&mut *self.completed as *mut Mutex<VecDeque<Event>>).cast();
+            status(unsafe {
+                AudioQueueAddPropertyListener(self.host, property, running_changed, data)
+            })?;
+        }
+        if !self.running_listeners.contains(&(callback, context)) {
+            self.running_listeners.push((callback, context));
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), i32> {
+        if !self.host.is_null() {
+            status(unsafe { AudioQueueDispose(self.host, 1) })?;
+            self.host = ptr::null_mut();
+        }
+        Ok(())
+    }
+
+    fn allocate(
+        &mut self,
+        memory: &mut Memory,
+        vm: &mut Vm,
+        capacity: u32,
+        output: u32,
+    ) -> Result<(), i32> {
+        if capacity == 0
+            || capacity > MAX_BYTES
+            || self.buffers.len() >= MAX_BUFFERS
+            || !writable(memory, output, 4)
+        {
+            return Err(BAD_PARAMETER);
+        }
+        let length = BUFFER_HEADER + capacity;
+        let address = vm
+            .allocate(memory, length, (PROT_R | PROT_W) as u32)
+            .map_err(|_| NO_MEMORY)?;
+        let mut host = ptr::null_mut();
+        let result = status(unsafe { AudioQueueAllocateBuffer(self.host, capacity, &mut host) });
+        if let Err(error) = result {
+            let _ = vm.deallocate(memory, address, length);
+            return Err(error);
+        }
+        let mut header = [0; BUFFER_HEADER as usize];
+        header[..4].copy_from_slice(&capacity.to_le_bytes());
+        header[4..8].copy_from_slice(&(address + BUFFER_HEADER).to_le_bytes());
+        if !memory.write_raw(address, &header) || write_word(memory, output, address).is_err() {
+            unsafe { AudioQueueFreeBuffer(self.host, host) };
+            let _ = vm.deallocate(memory, address, length);
+            return Err(BAD_PARAMETER);
+        }
+        self.buffers.insert(
+            address,
+            Buffer {
+                host,
+                capacity,
+                queued: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn free(&mut self, memory: &mut Memory, vm: &mut Vm, address: u32) -> Result<(), i32> {
+        let buffer = self.buffers.get(&address).ok_or(BAD_PARAMETER)?;
+        status(unsafe { AudioQueueFreeBuffer(self.host, buffer.host) })?;
+        let host = buffer.host as usize;
+        self.completed
+            .lock()
+            .unwrap()
+            .retain(|event| !matches!(event, Event::Buffer(done) if *done == host));
+        let _ = vm.deallocate(memory, address, BUFFER_HEADER + buffer.capacity);
+        self.buffers.remove(&address);
+        Ok(())
+    }
+
+    fn enqueue(
+        &mut self,
+        memory: &mut Memory,
+        address: u32,
+        count: u32,
+        descriptions: u32,
+        options: EnqueueOptions,
+    ) -> Result<(), i32> {
+        let buffer = self.buffers.get_mut(&address).ok_or(BAD_PARAMETER)?;
+        let size = read_word(memory, address + 8)?;
+        if buffer.queued || size > buffer.capacity || count > MAX_BYTES / 16 {
+            return Err(BAD_PARAMETER);
+        }
+        let bytes = read_bytes(memory, address + BUFFER_HEADER, size)?;
+        let packets = if count != 0 {
+            let bytes = read_bytes(memory, descriptions, count * 16)?;
+            let packets: Vec<_> = bytes
+                .chunks_exact(16)
+                .map(|entry| Packet {
+                    offset: i64::from_le_bytes(entry[..8].try_into().unwrap()),
+                    frames: u32::from_le_bytes(entry[8..12].try_into().unwrap()),
+                    bytes: u32::from_le_bytes(entry[12..].try_into().unwrap()),
+                })
+                .collect();
+            if packets.iter().any(|packet| {
+                packet.offset < 0
+                    || packet.offset as u64 + u64::from(packet.bytes) > u64::from(size)
+            }) {
+                return Err(BAD_PARAMETER);
+            }
+            packets
+        } else {
+            Vec::new()
+        };
+        let mut actual = [0u64; 8];
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), (*buffer.host).data.cast(), bytes.len());
+            (*buffer.host).size = size;
+            status(AudioQueueEnqueueBufferWithParameters(
+                self.host,
+                buffer.host,
+                count,
+                if count == 0 {
+                    ptr::null()
+                } else {
+                    packets.as_ptr()
+                },
+                options.trim_start,
+                options.trim_end,
+                0,
+                ptr::null(),
+                optional_ref(&options.timestamp),
+                if options.timestamp_out == 0 {
+                    ptr::null_mut()
+                } else {
+                    &mut actual
+                },
+            ))?;
+        }
+        buffer.queued = true;
+        if options.timestamp_out != 0 {
+            write_timestamp(memory, options.timestamp_out, actual)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        if self.close().is_err() {
+            // The OS may still call our context if synchronous disposal failed.
+            let _ = Box::leak(std::mem::take(&mut self.completed));
+        }
+    }
+}
+
+struct Buffer {
+    host: HostBuffer,
+    capacity: u32,
+    queued: bool,
+}
+
+#[derive(Default)]
+struct EnqueueOptions {
+    trim_start: u32,
+    trim_end: u32,
+    timestamp: Option<[u64; 8]>,
+    timestamp_out: u32,
+}
+
+fn writable(memory: &Memory, address: u32, size: u64) -> bool {
+    address != 0 && range_allows(memory, address, size, PROT_W as u32)
+}
+
+fn read_word(memory: &mut Memory, address: u32) -> Result<u32, i32> {
+    memory.read32(address).map_err(|_| BAD_PARAMETER)
+}
+
+fn write_word(memory: &mut Memory, address: u32, value: u32) -> Result<(), i32> {
+    memory.write32(address, value).map_err(|_| BAD_PARAMETER)
+}
+
+fn read_bytes(memory: &Memory, address: u32, size: u32) -> Result<Vec<u8>, i32> {
+    if size > MAX_BYTES
+        || size != 0 && !range_allows(memory, address, u64::from(size), PROT_R as u32)
+    {
+        return Err(BAD_PARAMETER);
+    }
+    let mut bytes = vec![0; size as usize];
+    memory
+        .read_raw(address, &mut bytes)
+        .then_some(bytes)
+        .ok_or(BAD_PARAMETER)
+}
+
+fn read_record<const N: usize>(memory: &Memory, address: u32) -> Result<[u8; N], i32> {
+    let mut bytes = [0; N];
+    (range_allows(memory, address, N as u64, PROT_R as u32) && memory.read_raw(address, &mut bytes))
+        .then_some(bytes)
+        .ok_or(BAD_PARAMETER)
+}
+
+fn align_record<const N: usize, const WORDS: usize>(bytes: [u8; N]) -> [u64; WORDS] {
+    std::array::from_fn(|i| u64::from_le_bytes(bytes[i * 8..(i + 1) * 8].try_into().unwrap()))
+}
+
+fn timestamp(memory: &Memory, address: u32) -> Result<Option<[u64; 8]>, i32> {
+    if address == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(align_record(read_record::<64>(memory, address)?)))
+    }
+}
+
+fn write_timestamp(memory: &mut Memory, address: u32, value: [u64; 8]) -> Result<(), i32> {
+    let mut bytes = [0; 64];
+    for (target, word) in bytes.chunks_exact_mut(8).zip(value) {
+        target.copy_from_slice(&word.to_le_bytes());
+    }
+    memory
+        .write_raw(address, &bytes)
+        .then_some(())
+        .ok_or(BAD_PARAMETER)
+}
+
+fn optional_ref<T>(value: &Option<T>) -> *const T {
+    value.as_ref().map_or(ptr::null(), std::ptr::from_ref)
+}
+
+fn status(result: i32) -> Result<(), i32> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(result)
+    }
+}
+
+type HostQueue = *mut c_void;
+type HostBuffer = *mut NativeBuffer;
+type Completion = unsafe extern "C" fn(*mut c_void, HostQueue, HostBuffer);
+type PropertyListener = unsafe extern "C" fn(*mut c_void, HostQueue, u32);
+
+enum Event {
+    Buffer(usize),
+    RunningChanged,
+}
+
+unsafe extern "C" fn completed(context: *mut c_void, _: HostQueue, buffer: HostBuffer) {
+    let completed = &*context.cast::<Mutex<VecDeque<Event>>>();
+    if let Ok(mut queue) = completed.lock() {
+        queue.push_back(Event::Buffer(buffer as usize));
+    }
+}
+
+unsafe extern "C" fn running_changed(context: *mut c_void, _: HostQueue, _: u32) {
+    let completed = &*context.cast::<Mutex<VecDeque<Event>>>();
+    if let Ok(mut queue) = completed.lock() {
+        if !queue
+            .iter()
+            .any(|event| matches!(event, Event::RunningChanged))
+        {
+            queue.push_back(Event::RunningChanged);
+        }
+    }
+}
+
+#[repr(C)]
+struct NativeBuffer {
+    capacity: u32,
+    data: *mut c_void,
+    size: u32,
+}
+
+#[repr(C)]
+struct Packet {
+    offset: i64,
+    frames: u32,
+    bytes: u32,
+}
+
+#[link(name = "AudioToolbox", kind = "framework")]
+extern "C" {
+    fn AudioQueueNewOutput(
+        format: *const [u64; 5],
+        callback: Completion,
+        user_data: *mut c_void,
+        run_loop: *const c_void,
+        mode: *const c_void,
+        flags: u32,
+        output: *mut HostQueue,
+    ) -> i32;
+    fn AudioQueueDispose(queue: HostQueue, immediate: u8) -> i32;
+    fn AudioQueueAllocateBuffer(queue: HostQueue, size: u32, output: *mut HostBuffer) -> i32;
+    fn AudioQueueFreeBuffer(queue: HostQueue, buffer: HostBuffer) -> i32;
+    fn AudioQueueEnqueueBufferWithParameters(
+        queue: HostQueue,
+        buffer: HostBuffer,
+        count: u32,
+        packets: *const Packet,
+        trim_start: u32,
+        trim_end: u32,
+        parameters: u32,
+        events: *const c_void,
+        start: *const [u64; 8],
+        actual_start: *mut [u64; 8],
+    ) -> i32;
+    fn AudioQueueStart(queue: HostQueue, timestamp: *const [u64; 8]) -> i32;
+    fn AudioQueuePrime(queue: HostQueue, frames: u32, prepared: *mut u32) -> i32;
+    fn AudioQueueStop(queue: HostQueue, immediate: u8) -> i32;
+    fn AudioQueuePause(queue: HostQueue) -> i32;
+    fn AudioQueueReset(queue: HostQueue) -> i32;
+    fn AudioQueueFlush(queue: HostQueue) -> i32;
+    fn AudioQueueSetParameter(queue: HostQueue, parameter: u32, value: f32) -> i32;
+    fn AudioQueueSetProperty(
+        queue: HostQueue,
+        property: u32,
+        value: *const c_void,
+        size: u32,
+    ) -> i32;
+    fn AudioQueueCreateTimeline(queue: HostQueue, output: *mut *mut c_void) -> i32;
+    fn AudioQueueGetProperty(
+        queue: HostQueue,
+        property: u32,
+        value: *mut u32,
+        size: *mut u32,
+    ) -> i32;
+    fn AudioQueueAddPropertyListener(
+        queue: HostQueue,
+        property: u32,
+        listener: PropertyListener,
+        context: *mut c_void,
+    ) -> i32;
+    fn AudioQueueDisposeTimeline(queue: HostQueue, timeline: *mut c_void) -> i32;
+    fn AudioQueueGetCurrentTime(
+        queue: HostQueue,
+        timeline: *mut c_void,
+        timestamp: *mut [u64; 8],
+        discontinuity: *mut u8,
+    ) -> i32;
+}

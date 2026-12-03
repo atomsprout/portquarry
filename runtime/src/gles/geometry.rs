@@ -1,5 +1,9 @@
-use super::{symbol, words, Array, Context, Host, Operation as Hook, MAX_TRANSFER};
-use pqcpu::mem::Memory;
+use super::{
+    symbol, words, Array, Context, Host, Operation as Hook, COLOR_ARRAY, FIXED_ARRAYS,
+    MAX_TRANSFER, NORMAL_ARRAY, TEXCOORD_ARRAYS, TEXTURE0, VERTEX_ARRAY,
+};
+use crate::vm::Vm;
+use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io;
@@ -19,6 +23,12 @@ pub(super) enum Operation {
     DeleteBuffers,
     BufferData,
     BufferSubData,
+    BindVertexArray,
+    DeleteVertexArrays,
+    GenerateVertexArrays,
+    IsVertexArray,
+    MapBuffer,
+    UnmapBuffer,
 }
 
 pub(super) const HOOKS: &[(u32, Hook)] = &[
@@ -31,7 +41,28 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a615b4, Hook::Geometry(Operation::DeleteBuffers)),
     (0x36a61610, Hook::Geometry(Operation::BufferData)),
     (0x36a6163c, Hook::Geometry(Operation::BufferSubData)),
+    (0x36a62794, Hook::Geometry(Operation::MapBuffer)),
+    (0x36a627b4, Hook::Geometry(Operation::UnmapBuffer)),
+    (0x36a630b4, Hook::Geometry(Operation::BindVertexArray)),
+    (0x36a630d0, Hook::Geometry(Operation::DeleteVertexArrays)),
+    (0x36a630ec, Hook::Geometry(Operation::GenerateVertexArrays)),
+    (0x36a63108, Hook::Geometry(Operation::IsVertexArray)),
 ];
+
+#[derive(Clone, Copy, Default)]
+struct VertexArray {
+    element_buffer: u32,
+    attributes: [Option<(Array, u8)>; 16],
+    enabled: u16,
+    fixed_arrays: [Option<Array>; FIXED_ARRAYS],
+    fixed_enabled: [bool; FIXED_ARRAYS],
+}
+
+struct BufferMapping {
+    address: u32,
+    length: u32,
+    active: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Geometry {
@@ -40,6 +71,10 @@ pub(super) struct Geometry {
     next_buffer: u32,
     attributes: [Option<(Array, u8)>; 16],
     enabled: u16,
+    current_array: u32,
+    next_array: u32,
+    vertex_arrays: HashMap<u32, Option<VertexArray>>,
+    buffer_mappings: HashMap<u32, BufferMapping>,
 }
 
 impl Geometry {
@@ -47,11 +82,34 @@ impl Geometry {
         self.bindings[0]
     }
 
+    pub(super) fn vertex_array_bound(&self) -> bool {
+        self.current_array != 0
+    }
+
     pub(super) fn binding(&self, token: u32) -> Option<u32> {
         match token {
             0x8894 => Some(self.bindings[0]),
             0x8895 => Some(self.bindings[1]),
+            0x85b5 => Some(self.current_array),
             _ => None,
+        }
+    }
+
+    pub(super) fn free_mappings(&mut self, vm: &mut Vm, memory: &mut Memory) {
+        for (_, mapping) in self.buffer_mappings.drain() {
+            let _ = vm.deallocate(memory, mapping.address, mapping.length);
+        }
+    }
+
+    fn is_mapped(&self, id: u32) -> bool {
+        self.buffer_mappings
+            .get(&id)
+            .is_some_and(|mapping| mapping.active)
+    }
+
+    fn free_mapping(&mut self, id: u32, vm: &mut Vm, memory: &mut Memory) {
+        if let Some(mapping) = self.buffer_mappings.remove(&id) {
+            let _ = vm.deallocate(memory, mapping.address, mapping.length);
         }
     }
 
@@ -60,6 +118,9 @@ impl Geometry {
             let mut bytes = vec![0; size];
             memory.read_raw(address, &mut bytes).then_some(bytes)
         } else {
+            if self.is_mapped(buffer) {
+                return None;
+            }
             let address = address as usize;
             Some(
                 self.buffers
@@ -78,6 +139,7 @@ pub(super) fn call(
     [a, b, c, d]: [u32; 4],
     stack: u32,
     memory: &mut Memory,
+    vm: &mut Vm,
 ) -> io::Result<u32> {
     use Operation::*;
     let geometry = &mut context.geometry;
@@ -93,6 +155,9 @@ pub(super) fn call(
                 _ => return Ok(context.reject()),
             };
             let buffer = geometry.vertex_buffer();
+            if geometry.vertex_array_bound() && buffer == 0 && address != 0 {
+                return Ok(context.reject());
+            }
             let Some(attribute) = geometry.attributes.get_mut(a as usize) else {
                 return Ok(context.reject());
             };
@@ -162,7 +227,7 @@ pub(super) fn call(
             };
             draw(context, host, a, 0, vertices, Some((b, c, &bytes)), memory)?;
         }
-        BindBuffer | BufferData | BufferSubData => {
+        BindBuffer | BufferData | BufferSubData | MapBuffer | UnmapBuffer => {
             let index = match a {
                 ARRAY_BUFFER => 0,
                 ELEMENT_ARRAY_BUFFER => 1,
@@ -176,8 +241,61 @@ pub(super) fn call(
                     geometry.buffers.insert(b, Vec::new());
                 }
                 geometry.bindings[index] = b;
+            } else if matches!(operation, MapBuffer) {
+                let id = geometry.bindings[index];
+                let Some(bytes) = geometry.buffers.get(&id) else {
+                    return Ok(context.reject());
+                };
+                if b != 0x88b9 || bytes.is_empty() || geometry.is_mapped(id) {
+                    return Ok(context.reject());
+                }
+                // Streaming VBOs can map every frame. Reuse the guest address and revoke
+                // access while unmapped so streaming does not exhaust the guest address space.
+                let mapping = if let Some(mapping) = geometry.buffer_mappings.get_mut(&id) {
+                    mapping
+                } else {
+                    let length = (bytes.len() as u32).next_multiple_of(PAGE_SIZE);
+                    let Ok(address) = vm.allocate(memory, length, 3) else {
+                        return Ok(context.reject());
+                    };
+                    geometry.buffer_mappings.entry(id).or_insert(BufferMapping {
+                        address,
+                        length,
+                        active: false,
+                    })
+                };
+                if !memory.protect(mapping.address, u64::from(mapping.length), 3)
+                    || !memory.write_raw(mapping.address, bytes)
+                {
+                    geometry.free_mapping(id, vm, memory);
+                    return Ok(context.reject());
+                }
+                mapping.active = true;
+                return Ok(mapping.address);
+            } else if matches!(operation, UnmapBuffer) {
+                let id = geometry.bindings[index];
+                let Some(mapping) = geometry
+                    .buffer_mappings
+                    .get_mut(&id)
+                    .filter(|mapping| mapping.active)
+                else {
+                    return Ok(context.reject());
+                };
+                let copied = geometry
+                    .buffers
+                    .get_mut(&id)
+                    .is_some_and(|bytes| memory.read_raw(mapping.address, bytes));
+                mapping.active = false;
+                if !memory.protect(mapping.address, u64::from(mapping.length), 0) {
+                    geometry.free_mapping(id, vm, memory);
+                    return Ok(context.reject());
+                }
+                return Ok(u32::from(copied));
             } else if matches!(operation, BufferData) {
                 let id = geometry.bindings[index];
+                if geometry.is_mapped(id) {
+                    return Ok(context.reject());
+                }
                 let Some(old) = geometry.buffers.get(&id) else {
                     return Ok(context.reject());
                 };
@@ -189,9 +307,19 @@ pub(super) fn call(
                 if c != 0 && !memory.read_raw(c, &mut bytes) {
                     return Ok(context.reject());
                 }
+                if geometry
+                    .buffer_mappings
+                    .get(&id)
+                    .is_some_and(|mapping| mapping.length != b.next_multiple_of(PAGE_SIZE))
+                {
+                    geometry.free_mapping(id, vm, memory);
+                }
                 geometry.buffers.insert(id, bytes);
             } else {
                 let id = geometry.bindings[index];
+                if geometry.is_mapped(id) {
+                    return Ok(context.reject());
+                }
                 let Some(end) = b.checked_add(c) else {
                     return Ok(context.reject());
                 };
@@ -245,6 +373,7 @@ pub(super) fn call(
                     .iter()
                     .map(|name| u32::from_le_bytes(*name))
                 {
+                    geometry.free_mapping(name, vm, memory);
                     geometry.buffers.remove(&name);
                     for binding in &mut geometry.bindings {
                         if *binding == name {
@@ -254,8 +383,142 @@ pub(super) fn call(
                 }
             }
         }
+        BindVertexArray => return bind_vertex_array(context, host, a),
+        IsVertexArray => {
+            let exists = a != 0
+                && (geometry.current_array == a
+                    || geometry.vertex_arrays.get(&a).is_some_and(Option::is_some));
+            return Ok(u32::from(exists));
+        }
+        GenerateVertexArrays => {
+            if a > 1024 || geometry.vertex_arrays.len() + a as usize > 4096 {
+                return Ok(context.reject());
+            }
+            let mut names = Vec::with_capacity(a as usize);
+            for _ in 0..a {
+                loop {
+                    geometry.next_array = geometry.next_array.wrapping_add(1).max(1);
+                    if !geometry.vertex_arrays.contains_key(&geometry.next_array) {
+                        break;
+                    }
+                }
+                names.push(geometry.next_array);
+            }
+            let bytes: Vec<_> = names.iter().flat_map(|name| name.to_le_bytes()).collect();
+            if !bytes.is_empty() && !memory.write_raw(b, &bytes) {
+                return Ok(context.reject());
+            }
+            geometry
+                .vertex_arrays
+                .extend(names.into_iter().map(|name| (name, None)));
+        }
+        DeleteVertexArrays => {
+            if a > 1024 {
+                return Ok(context.reject());
+            }
+            let mut bytes = vec![0; a as usize * 4];
+            if !bytes.is_empty() && !memory.read_raw(b, &mut bytes) {
+                return Ok(context.reject());
+            }
+            for name in bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+            {
+                if name == 0 {
+                    continue;
+                }
+                if context.geometry.current_array == name {
+                    bind_vertex_array(context, host, 0)?;
+                }
+                context.geometry.vertex_arrays.remove(&name);
+            }
+        }
     }
     Ok(0)
+}
+
+fn bind_vertex_array(context: &mut Context, host: &Host, name: u32) -> io::Result<u32> {
+    let geometry = &mut context.geometry;
+    if geometry.current_array == name {
+        return Ok(0);
+    }
+    let stored = geometry.vertex_arrays.get(&name);
+    if name != 0 && stored.is_none() {
+        return Ok(context.reject());
+    }
+    let incoming = stored.copied().flatten().unwrap_or_default();
+    if context.host_index == 0 {
+        let mut texture_changed = false;
+        for (index, enabled) in incoming.fixed_enabled.into_iter().enumerate() {
+            if context.enabled[index] == enabled {
+                continue;
+            }
+            let capability = match index {
+                VERTEX_ARRAY => 0x8074,
+                COLOR_ARRAY => 0x8076,
+                NORMAL_ARRAY => 0x8075,
+                texture => {
+                    let unit = TEXTURE0 + (texture - TEXCOORD_ARRAYS) as u32;
+                    gl!(host, c"glClientActiveTexture", (u32), unit);
+                    texture_changed = true;
+                    0x8078
+                }
+            };
+            set_array_enabled(host, capability, enabled, false)?;
+        }
+        if texture_changed {
+            gl!(
+                host,
+                c"glClientActiveTexture",
+                (u32),
+                TEXTURE0 + context.client_texture as u32
+            );
+        }
+    } else {
+        let changed = geometry.enabled ^ incoming.enabled;
+        for index in 0..incoming.attributes.len() {
+            if changed & (1 << index) != 0 {
+                set_array_enabled(
+                    host,
+                    index as u32,
+                    incoming.enabled & (1 << index) != 0,
+                    true,
+                )?;
+            }
+        }
+    }
+    geometry.vertex_arrays.insert(
+        geometry.current_array,
+        Some(VertexArray {
+            element_buffer: geometry.bindings[1],
+            attributes: geometry.attributes,
+            enabled: geometry.enabled,
+            fixed_arrays: context.arrays,
+            fixed_enabled: context.enabled,
+        }),
+    );
+    geometry.current_array = name;
+    geometry.bindings[1] = incoming.element_buffer;
+    geometry.attributes = incoming.attributes;
+    geometry.enabled = incoming.enabled;
+    context.arrays = incoming.fixed_arrays;
+    context.enabled = incoming.fixed_enabled;
+    Ok(0)
+}
+
+fn set_array_enabled(host: &Host, token: u32, enabled: bool, programmable: bool) -> io::Result<()> {
+    let name = match (programmable, enabled) {
+        (true, true) => c"glEnableVertexAttribArray",
+        (true, false) => c"glDisableVertexAttribArray",
+        (false, true) => c"glEnableClientState",
+        (false, false) => c"glDisableClientState",
+    };
+    let set: unsafe extern "C" fn(u32) = symbol(host, name)?;
+    unsafe { set(token) };
+    Ok(())
 }
 
 pub(super) fn draw(
@@ -329,8 +592,29 @@ pub(super) fn draw(
                 array.stride as i32,
                 data.as_ptr().cast()
             );
+        } else if *index == NORMAL_ARRAY {
+            gl!(
+                host,
+                c"glNormalPointer",
+                (u32, i32, *const c_void),
+                array.format,
+                array.stride as i32,
+                data.as_ptr().cast()
+            );
         } else {
-            let name = [c"glVertexPointer", c"glColorPointer", c"glTexCoordPointer"][*index];
+            let name = match *index {
+                VERTEX_ARRAY => c"glVertexPointer",
+                COLOR_ARRAY => c"glColorPointer",
+                unit => {
+                    gl!(
+                        host,
+                        c"glClientActiveTexture",
+                        (u32),
+                        TEXTURE0 + (unit - TEXCOORD_ARRAYS) as u32
+                    );
+                    c"glTexCoordPointer"
+                }
+            };
             let pointer: unsafe extern "C" fn(i32, u32, i32, *const c_void) = symbol(host, name)?;
             unsafe {
                 pointer(
@@ -341,6 +625,18 @@ pub(super) fn draw(
                 )
             };
         }
+    }
+    if !programmable
+        && backing
+            .iter()
+            .any(|(index, _, _, _)| *index >= TEXCOORD_ARRAYS)
+    {
+        gl!(
+            host,
+            c"glClientActiveTexture",
+            (u32),
+            TEXTURE0 + context.client_texture as u32
+        );
     }
     if let Some((count, format, bytes)) = indices {
         gl!(

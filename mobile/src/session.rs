@@ -68,10 +68,21 @@ impl GuestSession {
         applications: &[PathBuf],
         network: bool,
     ) -> io::Result<Self> {
+        Self::open_home_with_documents(firmware_root, data, scratch, applications, network, None)
+    }
+
+    pub(crate) fn open_home_with_documents(
+        firmware_root: &Path,
+        data: &Path,
+        scratch: &Path,
+        applications: &[PathBuf],
+        network: bool,
+        documents: Option<&Path>,
+    ) -> io::Result<Self> {
         let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
         let mut bundles = Vec::new();
         for application in applications {
-            match Self::mount_application(&mut firmware, application, scratch) {
+            match Self::mount_application(&mut firmware, application, scratch, documents) {
                 Ok((_, unpacked)) => bundles.extend(unpacked),
                 Err(error) => eprintln!("{}: {error}", application.display()),
             }
@@ -111,7 +122,8 @@ impl GuestSession {
         autoplay: bool,
     ) -> io::Result<Self> {
         let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
-        let (executable, unpacked) = Self::mount_application(&mut firmware, application, scratch)?;
+        let (executable, unpacked) =
+            Self::mount_application(&mut firmware, application, scratch, None)?;
         let frames = if executable.file_name().is_some_and(|name| name == "BuzzBee") {
             FrameSource::Display
         } else {
@@ -130,6 +142,7 @@ impl GuestSession {
         firmware: &mut Firmware,
         application: &Path,
         scratch: &Path,
+        documents: Option<&Path>,
     ) -> io::Result<(PathBuf, Option<TempDir>)> {
         let (unpacked, bundle) = if application.is_dir() {
             (None, application.to_owned())
@@ -137,7 +150,10 @@ impl GuestSession {
             let (unpacked, bundle) = crate::bundle::unpack(application, scratch)?;
             (Some(unpacked), bundle)
         };
-        let executable = firmware.mount_application(&bundle)?;
+        let executable = match documents {
+            Some(documents) => firmware.mount_managed_application(&bundle, application, documents)?,
+            None => firmware.mount_application(&bundle)?,
+        };
         Ok((executable, unpacked))
     }
 
@@ -260,6 +276,11 @@ impl GuestSession {
     pub fn return_home(&mut self) -> io::Result<bool> {
         self.pending_shortcut = None;
         self.leave_foreground()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn take_application_removal(&mut self) -> Option<PathBuf> {
+        self.process.take_application_removal()
     }
 
     fn leave_foreground(&mut self) -> io::Result<bool> {

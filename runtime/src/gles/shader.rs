@@ -22,9 +22,13 @@ pub(super) enum Operation {
     ProgramLog,
     AttributeBinding,
     AttributeLocation,
+    ActiveUniform,
     UniformLocation,
     UniformFloat,
+    UniformFloat3,
+    UniformFloat4,
     UniformInteger,
+    UniformIntegerVector,
     UniformVector(usize),
     UniformMatrix,
 }
@@ -45,9 +49,14 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a61e70, Hook::Shader(Operation::ProgramLog)),
     (0x36a61f64, Hook::Shader(Operation::AttributeBinding)),
     (0x36a61fc0, Hook::Shader(Operation::AttributeLocation)),
+    (0x36a61ebc, Hook::Shader(Operation::ActiveUniform)),
     (0x36a61e9c, Hook::Shader(Operation::UniformLocation)),
     (0x36a61a8c, Hook::Shader(Operation::UniformFloat)),
+    (0x36a61adc, Hook::Shader(Operation::UniformFloat3)),
+    (0x36a61b24, Hook::Shader(Operation::UniformFloat4)),
     (0x36a61b74, Hook::Shader(Operation::UniformInteger)),
+    (0x36a61c8c, Hook::Shader(Operation::UniformIntegerVector)),
+    (0x36a61c0c, Hook::Shader(Operation::UniformVector(1))),
     (0x36a61c2c, Hook::Shader(Operation::UniformVector(2))),
     (0x36a61c4c, Hook::Shader(Operation::UniformVector(3))),
     (0x36a61c6c, Hook::Shader(Operation::UniformVector(4))),
@@ -59,6 +68,7 @@ pub(super) fn call(
     host: &Host,
     operation: Operation,
     [a, b, c, d]: [u32; 4],
+    stack: u32,
     memory: &mut Memory,
 ) -> io::Result<u32> {
     use Operation::*;
@@ -126,6 +136,38 @@ pub(super) fn call(
                 return Ok(context.reject());
             }
         }
+        ActiveUniform => {
+            let Some([size_address, type_address, name_address]) = words(memory, stack) else {
+                return Ok(context.reject());
+            };
+            if c as usize > MAX_SHADER_BYTES || (c != 0 && name_address == 0) {
+                return Ok(context.reject());
+            }
+            let mut name = vec![0; c as usize];
+            let (mut length, mut size, mut kind) = (-1, 0, 0);
+            gl!(
+                host,
+                c"glGetActiveUniform",
+                (u32, u32, i32, *mut i32, *mut i32, *mut u32, *mut c_char),
+                a,
+                b,
+                c as i32,
+                &mut length,
+                &mut size,
+                &mut kind,
+                name.as_mut_ptr().cast()
+            );
+            if length >= 0 {
+                let written = (length as usize + 1).min(name.len());
+                if (written != 0 && !memory.write_raw(name_address, &name[..written]))
+                    || [(d, length as u32), (size_address, size as u32), (type_address, kind)]
+                        .into_iter()
+                        .any(|(address, value)| address != 0 && memory.write32(address, value).is_err())
+                {
+                    return Ok(context.reject());
+                }
+            }
+        }
         AttributeBinding | AttributeLocation | UniformLocation => {
             let address = if matches!(operation, AttributeBinding) {
                 c
@@ -173,7 +215,30 @@ pub(super) fn call(
             a as i32,
             f32::from_bits(b)
         ),
+        UniformFloat3 => gl!(host, c"glUniform3f", (i32, f32, f32, f32),
+            a as i32, f32::from_bits(b), f32::from_bits(c), f32::from_bits(d)),
+        UniformFloat4 => {
+            let Some([fourth]) = words(memory, stack) else {
+                return Ok(context.reject());
+            };
+            gl!(host, c"glUniform4f", (i32, f32, f32, f32, f32),
+                a as i32, f32::from_bits(b), f32::from_bits(c), f32::from_bits(d),
+                f32::from_bits(fourth));
+        }
         UniformInteger => gl!(host, c"glUniform1i", (i32, i32), a as i32, b as i32),
+        UniformIntegerVector => {
+            if b > 4096 {
+                return Ok(context.reject());
+            }
+            let mut bytes = vec![0; b as usize * 4];
+            if !bytes.is_empty() && !memory.read_raw(c, &mut bytes) {
+                return Ok(context.reject());
+            }
+            let values: Vec<_> = bytes.as_chunks::<4>().0.iter()
+                .map(|value| i32::from_le_bytes(*value)).collect();
+            gl!(host, c"glUniform1iv", (i32, i32, *const i32),
+                a as i32, b as i32, values.as_ptr());
+        }
         UniformVector(_) | UniformMatrix => {
             let (components, address) = match operation {
                 UniformVector(components) => (components, c),
@@ -205,6 +270,7 @@ pub(super) fn call(
                 );
             } else {
                 let function = match components {
+                    1 => c"glUniform1fv",
                     2 => c"glUniform2fv",
                     3 => c"glUniform3fv",
                     _ => c"glUniform4fv",

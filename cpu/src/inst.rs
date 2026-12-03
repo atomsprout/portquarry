@@ -62,6 +62,7 @@ pub enum Op {
     /// Load and store multiple; `a` bit 0 selects increment, bit 1 "before".
     Ldm,
     Stm,
+    Swp,
     Ldrex,
     Strex,
     Clrex,

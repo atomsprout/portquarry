@@ -219,6 +219,42 @@ impl Memory {
         Ok(true)
     }
 
+    /// Replaces a byte or aligned word atomically and returns its previous value.
+    pub(crate) fn swap(&mut self, address: u32, byte: bool, value: u32) -> Result<u32, Fault> {
+        let size = if byte { 1 } else { 4 };
+        if address & (size - 1) != 0 {
+            return Err(Fault { address, access: ACCESS_READ, size, protection: false });
+        }
+
+        let pointer = if let Some(pointer) = self.fast_pointer(address, size, FAST_R | FAST_W) {
+            pointer
+        } else {
+            // Honor watched reads, write protection and code-cache invalidation on the slow path.
+            self.read_slow(address, &mut [0; 4][..size as usize], ACCESS_READ)?;
+            let page = (address >> PAGE_SHIFT) as usize;
+            let entry = self.entry(page);
+            if entry & PROT_W == 0 {
+                return Err(Fault { address, access: ACCESS_WRITE, size, protection: entry != 0 });
+            }
+            if entry & CODE != 0 {
+                self.invalidate_page(page);
+            }
+            ((entry & !FLAG_MASK) + (address & PAGE_MASK) as usize) as *mut u8
+        };
+
+        let previous = if byte {
+            u32::from(unsafe { (*(pointer as *const AtomicU8)).swap(value as u8, Ordering::SeqCst) })
+        } else {
+            u32::from_le(unsafe { (*(pointer as *const AtomicU32)).swap(value.to_le(), Ordering::SeqCst) })
+        };
+        if let Some(log) = self.write_log.as_mut() {
+            for (offset, byte) in previous.to_le_bytes().into_iter().take(size as usize).enumerate() {
+                log.push((address + offset as u32, byte));
+            }
+        }
+        Ok(previous)
+    }
+
     #[inline(always)]
     fn set_entry(&mut self, page: usize, value: usize) {
         unsafe { *self.table.add(page) = value }
@@ -543,7 +579,7 @@ impl Memory {
     fn fast_pointer(&self, address: u32, size: u32, flag: usize) -> Option<*mut u8> {
         let entry = self.entry((address >> PAGE_SHIFT) as usize);
         let offset = address & PAGE_MASK;
-        if entry & flag != 0 && offset + size <= PAGE_SIZE {
+        if entry & flag == flag && offset + size <= PAGE_SIZE {
             Some(((entry & !FLAG_MASK) + offset as usize) as *mut u8)
         } else {
             None

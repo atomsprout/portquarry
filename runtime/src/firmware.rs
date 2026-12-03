@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -46,6 +47,75 @@ struct MountedBundle {
     guest_root: PathBuf,
     host_root: PathBuf,
     identifier: String,
+    removable: Option<ManagedApplication>,
+}
+
+#[derive(Clone)]
+struct ManagedApplication {
+    source: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl ManagedApplication {
+    fn from_source(source: &Path, documents: &Path) -> Option<Self> {
+        let metadata = source.symlink_metadata().ok()?;
+        let source = source.canonicalize().ok()?;
+        let parent = source.parent()?;
+        let documents = documents.canonicalize().ok()?;
+        if parent != documents && parent != documents.join("Apps") {
+            return None;
+        }
+        let extension = source.extension()?.to_str()?;
+        if !(metadata.is_file() && extension.eq_ignore_ascii_case("ipa")
+            || metadata.is_dir() && extension.eq_ignore_ascii_case("app"))
+        {
+            return None;
+        }
+        Some(Self {
+            source,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    fn current_source(&self) -> Option<&Path> {
+        let metadata = self.source.symlink_metadata().ok()?;
+        (metadata.dev() == self.device && metadata.ino() == self.inode)
+            .then_some(self.source.as_path())
+    }
+}
+
+#[cfg(test)]
+mod managed_application_tests {
+    use super::ManagedApplication;
+    use std::fs;
+    use std::io;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn removal_sources_are_limited_to_current_imported_copies() -> io::Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let documents = scratch.path().join("Documents");
+        let apps = documents.join("Apps");
+        fs::create_dir_all(&apps)?;
+        let original = scratch.path().join("Original.ipa");
+        let imported = apps.join("Imported.ipa");
+        fs::write(&original, b"original")?;
+        fs::copy(&original, &imported)?;
+        let copy = ManagedApplication::from_source(&imported, &documents).unwrap();
+        assert_eq!(copy.current_source(), Some(imported.canonicalize()?.as_path()));
+        assert!(ManagedApplication::from_source(&original, &documents).is_none());
+
+        let link = apps.join("Link.ipa");
+        symlink(&imported, &link)?;
+        assert!(ManagedApplication::from_source(&link, &documents).is_none());
+
+        fs::rename(&imported, apps.join("Previous.ipa"))?;
+        fs::write(&imported, b"replacement")?;
+        assert!(copy.current_source().is_none());
+        Ok(())
+    }
 }
 
 impl Firmware {
@@ -261,8 +331,38 @@ impl Firmware {
             guest_root,
             host_root,
             identifier: identifier.to_owned(),
+            removable: None,
         });
         Ok(program)
+    }
+
+    /// Only imported copies in the host's document folders can be removed from the guest.
+    pub fn mount_managed_application(
+        &mut self,
+        bundle: &Path,
+        source: &Path,
+        documents: &Path,
+    ) -> io::Result<PathBuf> {
+        let executable = self.mount_application(bundle)?;
+        self.bundles.last_mut().unwrap().removable = ManagedApplication::from_source(source, documents);
+        Ok(executable)
+    }
+
+    pub(crate) fn has_managed_applications(&self) -> bool {
+        self.bundles.iter().any(|bundle| bundle.removable.is_some())
+    }
+
+    pub(crate) fn managed_application_source(&self, identifier: &str) -> Option<&Path> {
+        let source = self
+            .bundles
+            .iter()
+            .find(|bundle| bundle.identifier == identifier)?
+            .removable
+            .as_ref()?
+            .current_source()?;
+        let inventory = self.application_inventory().ok()?;
+        let kind = inventory.get(identifier)?.as_dictionary()?.get("ApplicationType")?.as_string();
+        (kind == Some("User")).then_some(source)
     }
 
     pub(crate) fn applications(&self) -> impl Iterator<Item = (&OsStr, &Path)> {

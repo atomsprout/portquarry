@@ -1,7 +1,9 @@
 //! For the verified iPhone 4 iOS 6 cache, translate EAGL and OpenGL ES 1.1 and 2.0 guest calls.
+mod drawable;
 mod host;
 
 use crate::{vm::Vm, DisplayFrame};
+use drawable::{Layout, Rotation};
 use host::Host;
 use pqcpu::{cpu::Cpu, mem::Memory};
 use std::collections::HashMap;
@@ -15,12 +17,21 @@ const FRAMEBUFFER: u32 = 0x8d40;
 const FRAMEBUFFER_COMPLETE: u32 = 0x8cd5;
 const RENDERBUFFER: u32 = 0x8d41;
 const RGBA: u32 = 0x1908;
+const BGRA: u32 = 0x80e1;
 const UNSIGNED_BYTE: u32 = 0x1401;
 const MAX_TRANSFER: usize = 16 * 1024 * 1024;
 const INVALID_OPERATION: u32 = 0x0502;
+const TEXTURE0: u32 = 0x84c0;
+const CLIENT_TEXTURE_UNITS: usize = 8;
+const VERTEX_ARRAY: usize = 0;
+const COLOR_ARRAY: usize = 1;
+const NORMAL_ARRAY: usize = 2;
+const TEXCOORD_ARRAYS: usize = 3;
+const FIXED_ARRAYS: usize = TEXCOORD_ARRAYS + CLIENT_TEXTURE_UNITS;
+const PVRTC_FORMATS: [u32; 4] = [0x8c00, 0x8c01, 0x8c02, 0x8c03];
 
 fn drawable_extent(api: u32) -> (i32, i32) {
-    // Fixed-function guest apps use points. Programmable contexts use the Retina display.
+    // EGL's fallback pixel buffer has a fixed size. EAGL drawables use their layer's bounds.
     (WIDTH * api as i32, HEIGHT * api as i32)
 }
 
@@ -44,6 +55,13 @@ enum Operation {
     GenFramebuffers,
     GenRenderbuffers,
     GenTextures,
+    DeleteFramebuffers,
+    DeleteRenderbuffers,
+    DeleteTextures,
+    DiscardFramebuffer,
+    GenerateMipmap,
+    Finish,
+    Hint,
     Clear,
     ClearColor,
     Color,
@@ -72,11 +90,13 @@ enum Operation {
     CompressedTexture,
     UpdateTexture,
     PixelStore,
+    ReadPixels,
     ActiveTexture,
     ClientActiveTexture,
     VertexPointer,
     ColorPointer,
     TexcoordPointer,
+    NormalPointer,
     EnableArray,
     DisableArray,
     DrawArrays,
@@ -84,6 +104,7 @@ enum Operation {
     String,
     Shader(shader::Operation),
     Geometry(geometry::Operation),
+    Fixed(fixed::Operation),
     Error,
 }
 
@@ -108,12 +129,23 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a626b4, Operation::CheckFramebuffer),
     (0x36a620e8, Operation::RenderbufferStorage),
     (0x36a625f0, Operation::RenderbufferStorage),
+    (0x36a62114, Operation::RenderbufferParameter),
     (0x36a6261c, Operation::RenderbufferParameter),
     (0x36a62190, Operation::GenFramebuffers),
     (0x36a62698, Operation::GenFramebuffers),
     (0x36a620cc, Operation::GenRenderbuffers),
     (0x36a625d4, Operation::GenRenderbuffers),
     (0x36a605d0, Operation::GenTextures),
+    (0x36a62174, Operation::DeleteFramebuffers),
+    (0x36a6267c, Operation::DeleteFramebuffers),
+    (0x36a620b0, Operation::DeleteRenderbuffers),
+    (0x36a625b8, Operation::DeleteRenderbuffers),
+    (0x36a60328, Operation::DeleteTextures),
+    (0x36a62a30, Operation::DiscardFramebuffer),
+    (0x36a62284, Operation::GenerateMipmap),
+    (0x36a62758, Operation::GenerateMipmap),
+    (0x36a6047c, Operation::Finish),
+    (0x36a608b0, Operation::Hint),
     (0x36a60044, Operation::BindTexture),
     (0x36a610a8, Operation::TextureParameter),
     (0x36a60f90, Operation::TextureEnvironment),
@@ -121,6 +153,7 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a613cc, Operation::CompressedTexture),
     (0x36a61128, Operation::UpdateTexture),
     (0x36a60ca0, Operation::PixelStore),
+    (0x36a60d6c, Operation::ReadPixels),
     (0x36a60060, Operation::Blend),
     (0x36a6156c, Operation::BlendSeparate),
     (0x36a6023c, Operation::ColorMask),
@@ -146,6 +179,7 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a612c4, Operation::ClientActiveTexture),
     (0x36a60268, Operation::ColorPointer),
     (0x36a60f1c, Operation::TexcoordPointer),
+    (0x36a60bf0, Operation::NormalPointer),
     (0x36a611d0, Operation::VertexPointer),
     (0x36a603dc, Operation::DisableArray),
     (0x36a60460, Operation::EnableArray),
@@ -164,6 +198,7 @@ pub(crate) struct Gles {
     strings: [[u32; 5]; 2],
     contexts: HashMap<u32, Context>,
     current: HashMap<u32, u32>,
+    drawable_queries: drawable::Queries,
     frame: Option<DisplayFrame>,
     latest_frame: Option<DisplayFrame>,
     capturing: bool,
@@ -172,13 +207,16 @@ pub(crate) struct Gles {
 struct Context {
     handle: ContextHandle,
     host_index: usize,
-    drawable: bool,
+    drawable: Option<Layout>,
     default_surface: bool,
     error: u32,
-    arrays: [Option<Array>; 3],
-    enabled: [bool; 3],
+    arrays: [Option<Array>; FIXED_ARRAYS],
+    enabled: [bool; FIXED_ARRAYS],
+    client_texture: usize,
     unpack_alignment: u32,
+    pack_alignment: u32,
     geometry: geometry::Geometry,
+    sampling: sampling::Sampling,
 }
 
 #[derive(Clone, Copy)]
@@ -193,7 +231,12 @@ struct Array {
 
 impl Gles {
     pub(crate) fn install(cpu: &mut Cpu) {
-        for &(address, _) in HOOKS.iter().chain(shader::HOOKS).chain(geometry::HOOKS) {
+        for &(address, _) in HOOKS
+            .iter()
+            .chain(shader::HOOKS)
+            .chain(geometry::HOOKS)
+            .chain(fixed::HOOKS)
+        {
             cpu.breaks.insert(address);
             cpu.mark(address);
         }
@@ -223,10 +266,29 @@ impl Gles {
         vm: &mut Vm,
         thread: u32,
     ) -> io::Result<Option<u32>> {
+        if self.drawable_queries.returned(cpu.st.r[15]) {
+            let layout = match self.drawable_queries.advance(cpu, thread)? {
+                drawable::Progress::Running => return Ok(None),
+                drawable::Progress::Complete(None) => return Ok(Some(0)),
+                drawable::Progress::Complete(Some(layout)) => layout,
+            };
+            let receiver = cpu.st.r[0];
+            let Some(context) = self.contexts.get_mut(&receiver) else {
+                return Ok(Some(0));
+            };
+            if self.current.get(&thread) != Some(&receiver)
+                || !activate(&mut self.hosts, &mut self.active_host, context)
+            {
+                return Ok(Some(0));
+            }
+            let host = self.hosts[context.host_index].as_ref().unwrap();
+            return Ok(Some(u32::from(context.allocate_drawable(host, layout)?)));
+        }
         let Some((_, operation)) = HOOKS
             .iter()
             .chain(shader::HOOKS)
             .chain(geometry::HOOKS)
+            .chain(fixed::HOOKS)
             .find(|(address, _)| *address == cpu.st.r[15])
         else {
             return Err(io::Error::other("unhandled guest breakpoint"));
@@ -265,13 +327,16 @@ impl Gles {
                     Context {
                         handle,
                         host_index,
-                        drawable: false,
+                        drawable: None,
                         default_surface: false,
                         error: 0,
-                        arrays: [None; 3],
-                        enabled: [false; 3],
+                        arrays: [None; FIXED_ARRAYS],
+                        enabled: [false; FIXED_ARRAYS],
+                        client_texture: 0,
                         unpack_alignment: 4,
+                        pack_alignment: 4,
                         geometry: geometry::Geometry::default(),
+                        sampling: sampling::Sampling::default(),
                     },
                 );
                 receiver
@@ -310,8 +375,9 @@ impl Gles {
                 }
             }
             Operation::Deallocate => {
-                if let Some(context) = self.contexts.remove(&receiver) {
+                if let Some(mut context) = self.contexts.remove(&receiver) {
                     self.current.retain(|_, object| *object != receiver);
+                    context.geometry.free_mappings(vm, &mut cpu.mem);
                     self.hosts[context.host_index]
                         .as_mut()
                         .unwrap()
@@ -323,6 +389,13 @@ impl Gles {
                 }
                 return Ok(None); // The Objective-C object itself is released by the original method.
             }
+            Operation::Storage => {
+                if receiver == 0 || receiver != current || argument != RENDERBUFFER || layer == 0 {
+                    return Ok(Some(0));
+                }
+                self.drawable_queries.start(cpu, vm, thread)?;
+                return Ok(None);
+            }
             _ => {
                 let Some(context) = self.contexts.get_mut(&current) else {
                     return Ok(None);
@@ -331,17 +404,16 @@ impl Gles {
                     return Ok(Some(context.reject()));
                 }
                 let host = self.hosts[context.host_index].as_ref().unwrap();
-                if matches!(operation, Operation::Storage | Operation::Present) {
+                if matches!(operation, Operation::Present) {
                     if receiver != current || argument != RENDERBUFFER {
                         return Ok(Some(0));
                     }
-                    if matches!(operation, Operation::Storage) {
-                        u32::from(layer != 0 && context.allocate_drawable(host)?)
-                    } else if context.drawable
-                        && context.framebuffer_status(host, FRAMEBUFFER)? == FRAMEBUFFER_COMPLETE
-                    {
+                    let Some(layout) = context.drawable else {
+                        return Ok(Some(0));
+                    };
+                    if context.framebuffer_status(host, FRAMEBUFFER)? == FRAMEBUFFER_COMPLETE {
                         if self.capturing {
-                            self.frame = Some(read_drawable(host, context.host_index as u32 + 1)?);
+                            self.frame = Some(read_drawable(host, layout, context.pack_alignment)?);
                         }
                         1
                     } else {
@@ -359,7 +431,7 @@ impl Gles {
                     }
                     strings[index]
                 } else {
-                    context.call(host, *operation, parts, cpu.st.r[13], &mut cpu.mem)?
+                    context.call(host, *operation, parts, cpu.st.r[13], &mut cpu.mem, vm)?
                 }
             }
         };
@@ -369,9 +441,17 @@ impl Gles {
 
 fn strings_for_api(index: usize, memory: &mut Memory, vm: &mut Vm) -> io::Result<[u32; 5]> {
     let (version, extensions, shader): (&[u8], &[u8], &[u8]) = if index == 0 {
-        (b"OpenGL ES-CM 1.1\0", b"GL_OES_framebuffer_object\0", b"\0")
+        (
+            b"OpenGL ES-CM 1.1\0",
+            b"GL_OES_framebuffer_object GL_OES_vertex_array_object GL_IMG_texture_compression_pvrtc\0",
+            b"\0",
+        )
     } else {
-        (b"OpenGL ES 2.0\0", b"\0", b"OpenGL ES GLSL ES 1.00\0")
+        (
+            b"OpenGL ES 2.0\0",
+            b"GL_IMG_texture_compression_pvrtc\0",
+            b"OpenGL ES GLSL ES 1.00\0",
+        )
     };
     let values = [
         b"PortQuarry\0".as_slice(),
@@ -468,7 +548,9 @@ macro_rules! fbo {
     }};
 }
 
+mod fixed;
 mod geometry;
+mod sampling;
 mod shader;
 
 impl Context {
@@ -479,13 +561,18 @@ impl Context {
         0
     }
 
-    fn allocate_drawable(&mut self, host: &Host) -> io::Result<bool> {
+    fn supports_texture_image_target(&self, target: u32) -> bool {
+        target == 0x0de1 || (self.host_index == 1 && matches!(target, 0x8515..=0x851a))
+    }
+
+    fn allocate_drawable(&mut self, host: &Host, layout: Layout) -> io::Result<bool> {
         let pending = gl!(host, c"glGetError", () -> u32);
         if self.error == 0 {
             self.error = pending;
         }
-        self.drawable = false;
-        let (width, height) = drawable_extent(self.host_index as u32 + 1);
+        self.drawable = None;
+        self.default_surface = false;
+        let (width, height) = layout.extent;
         // RGBA8 is optional in GLES 1.1. Fall back to its required RGBA4 format on those drivers.
         for format in [0x8058, 0x8056] {
             fbo!(
@@ -499,11 +586,11 @@ impl Context {
                 height
             );
             if gl!(host, c"glGetError", () -> u32) == 0 {
-                self.drawable = true;
+                self.drawable = Some(layout);
                 break;
             }
         }
-        if !self.drawable && cfg!(target_os = "android") {
+        if self.drawable.is_none() && cfg!(target_os = "android") {
             // Some Android emulators reject GLES 1 renderbuffer formats. The EGL pixel buffer
             // can serve as a fullscreen drawable at the same extent.
             fbo!(
@@ -516,9 +603,12 @@ impl Context {
             );
             let _ = gl!(host, c"glGetError", () -> u32);
             self.default_surface = true;
-            self.drawable = true;
+            self.drawable = Some(Layout {
+                extent: drawable_extent(self.host_index as u32 + 1),
+                rotation: Rotation::None,
+            });
         }
-        Ok(self.drawable)
+        Ok(self.drawable.is_some())
     }
 
     fn framebuffer_status(&self, host: &Host, target: u32) -> io::Result<u32> {
@@ -535,6 +625,7 @@ impl Context {
         parts: [u32; 4],
         stack: u32,
         memory: &mut Memory,
+        vm: &mut Vm,
     ) -> io::Result<u32> {
         use Operation::*;
         let [a, b, c, d] = parts;
@@ -600,7 +691,9 @@ impl Context {
             }
             RenderbufferParameter => {
                 let value = if self.default_surface {
-                    let (width, height) = drawable_extent(self.host_index as u32 + 1);
+                    let Some(Layout { extent: (width, height), .. }) = self.drawable else {
+                        return Ok(self.reject());
+                    };
                     match b {
                         0x8d42 => width,
                         0x8d43 => height,
@@ -654,6 +747,64 @@ impl Context {
                     return Ok(self.reject());
                 }
             }
+            DeleteFramebuffers | DeleteRenderbuffers | DeleteTextures => {
+                if a > 1024 {
+                    return Ok(self.reject());
+                }
+                let mut bytes = vec![0; a as usize * 4];
+                if !bytes.is_empty() && !memory.read_raw(b, &mut bytes) {
+                    return Ok(self.reject());
+                }
+                let names: Vec<_> = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
+                    .collect();
+                match operation {
+                    DeleteFramebuffers => fbo!(
+                        host,
+                        c"glDeleteFramebuffersEXT",
+                        c"glDeleteFramebuffersOES",
+                        (i32, *const u32),
+                        a as i32,
+                        names.as_ptr()
+                    ),
+                    DeleteRenderbuffers => fbo!(
+                        host,
+                        c"glDeleteRenderbuffersEXT",
+                        c"glDeleteRenderbuffersOES",
+                        (i32, *const u32),
+                        a as i32,
+                        names.as_ptr()
+                    ),
+                    _ => {
+                        gl!(
+                            host,
+                            c"glDeleteTextures",
+                            (i32, *const u32),
+                            a as i32,
+                            names.as_ptr()
+                        );
+                        self.sampling.delete(&names);
+                    }
+                }
+            }
+            // This is an optional tiler hint. Keep the contents for software readback.
+            DiscardFramebuffer => (),
+            GenerateMipmap => {
+                fbo!(
+                    host,
+                    c"glGenerateMipmapEXT",
+                    c"glGenerateMipmapOES",
+                    (u32),
+                    a
+                );
+                self.sampling.mipmaps(host, a)?;
+            }
+            Finish => gl!(host, c"glFinish", ()),
+            Hint => gl!(host, c"glHint", (u32, u32), a, b),
             Clear => gl!(host, c"glClear", (u32), a),
             ClearColor => gl!(
                 host,
@@ -769,11 +920,19 @@ impl Context {
                 d
             ),
             ActiveTexture => gl!(host, c"glActiveTexture", (u32), a),
-            ClientActiveTexture => gl!(host, c"glClientActiveTexture", (u32), a),
+            ClientActiveTexture => {
+                if self.host_index != 0
+                    || !(TEXTURE0..TEXTURE0 + CLIENT_TEXTURE_UNITS as u32).contains(&a)
+                {
+                    return Ok(self.reject());
+                }
+                self.client_texture = (a - TEXTURE0) as usize;
+                gl!(host, c"glClientActiveTexture", (u32), a);
+            }
             Enable => gl!(host, c"glEnable", (u32), a),
             Disable => gl!(host, c"glDisable", (u32), a),
             BindTexture => gl!(host, c"glBindTexture", (u32, u32), a, b),
-            TextureParameter => gl!(host, c"glTexParameteri", (u32, u32, i32), a, b, c as i32),
+            TextureParameter => self.sampling.parameter(host, a, b, c as i32)?,
             TextureEnvironment => gl!(host, c"glTexEnvi", (u32, u32, i32), a, b, c as i32),
             UploadTexture | UpdateTexture => self.upload(
                 host,
@@ -789,14 +948,23 @@ impl Context {
                 }
                 if a == 0x0cf5 {
                     self.unpack_alignment = b;
+                } else {
+                    self.pack_alignment = b;
                 }
                 gl!(host, c"glPixelStorei", (u32, i32), a, b as i32);
             }
-            VertexPointer | ColorPointer | TexcoordPointer => {
+            ReadPixels => self.read_pixels(host, parts, stack, memory)?,
+            VertexPointer | ColorPointer | TexcoordPointer | NormalPointer => {
                 let index = match operation {
-                    VertexPointer => 0,
-                    ColorPointer => 1,
-                    _ => 2,
+                    VertexPointer => VERTEX_ARRAY,
+                    ColorPointer => COLOR_ARRAY,
+                    NormalPointer => NORMAL_ARRAY,
+                    _ => TEXCOORD_ARRAYS + self.client_texture,
+                };
+                let [a, b, c, d] = if matches!(operation, NormalPointer) {
+                    [3, a, b, c]
+                } else {
+                    [a, b, c, d]
                 };
                 let component_size = match b {
                     0x1406 => 4,
@@ -812,20 +980,25 @@ impl Context {
                 if !count_ok || c > i32::MAX as u32 || c != 0 && c < a * component_size {
                     return Ok(self.reject());
                 }
+                let buffer = self.geometry.vertex_buffer();
+                if self.geometry.vertex_array_bound() && buffer == 0 && d != 0 {
+                    return Ok(self.reject());
+                }
                 self.arrays[index] = Some(Array {
                     count: a,
                     format: b,
                     components: a * component_size,
                     stride: if c == 0 { a * component_size } else { c },
                     address: d,
-                    buffer: self.geometry.vertex_buffer(),
+                    buffer,
                 });
             }
             EnableArray | DisableArray => {
                 let index = match a {
-                    0x8074 => 0,
-                    0x8076 => 1,
-                    0x8078 => 2,
+                    0x8074 => VERTEX_ARRAY,
+                    0x8076 => COLOR_ARRAY,
+                    0x8075 => NORMAL_ARRAY,
+                    0x8078 => TEXCOORD_ARRAYS + self.client_texture,
                     _ => return Ok(self.reject()),
                 };
                 let enabled = matches!(operation, EnableArray);
@@ -838,6 +1011,28 @@ impl Context {
             }
             DrawArrays => geometry::draw(self, host, a, b, c, None, memory)?,
             Integer => {
+                let read_parameter = match a {
+                    0x8b9a => Some(UNSIGNED_BYTE), // GL_IMPLEMENTATION_COLOR_READ_TYPE
+                    0x8b9b => Some(RGBA),          // GL_IMPLEMENTATION_COLOR_READ_FORMAT
+                    _ => None,
+                };
+                if let Some(value) = read_parameter {
+                    return Ok(if memory.write32(b, value).is_ok() {
+                        0
+                    } else {
+                        self.reject()
+                    });
+                }
+                let compressed_count = [PVRTC_FORMATS.len() as u32];
+                let compressed_formats: &[u32] = match a {
+                    0x86a2 => &compressed_count, // GL_NUM_COMPRESSED_TEXTURE_FORMATS
+                    0x86a3 => &PVRTC_FORMATS,    // GL_COMPRESSED_TEXTURE_FORMATS
+                    _ => &[],
+                };
+                if !compressed_formats.is_empty() {
+                    let bytes: Vec<_> = compressed_formats.iter().flat_map(|value| value.to_le_bytes()).collect();
+                    return Ok(if memory.write_raw(b, &bytes) { 0 } else { self.reject() });
+                }
                 if let Some(value) = self.geometry.binding(a) {
                     if memory.write32(b, value).is_err() {
                         return Ok(self.reject());
@@ -891,10 +1086,11 @@ impl Context {
                     return Ok(self.reject());
                 }
             }
-            Shader(operation) => return shader::call(self, host, operation, parts, memory),
+            Shader(operation) => return shader::call(self, host, operation, parts, stack, memory),
             Geometry(operation) => {
-                return geometry::call(self, host, operation, parts, stack, memory)
+                return geometry::call(self, host, operation, parts, stack, memory, vm)
             }
+            Fixed(operation) => return fixed::call(self, host, operation, parts, stack, memory),
             Error => {
                 let stored = std::mem::take(&mut self.error);
                 return Ok(if stored != 0 {
@@ -906,6 +1102,70 @@ impl Context {
             _ => unreachable!(),
         }
         Ok(0)
+    }
+
+    fn read_pixels(
+        &mut self,
+        host: &Host,
+        [x, y, width, height]: [u32; 4],
+        stack: u32,
+        memory: &mut Memory,
+    ) -> io::Result<()> {
+        let Some([format, kind, address]) = words(memory, stack) else {
+            self.reject();
+            return Ok(());
+        };
+        if !matches!(format, RGBA | BGRA) || kind != UNSIGNED_BYTE || width > 4096 || height > 4096 {
+            self.reject();
+            return Ok(());
+        }
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let row = width * 4;
+        let stride = row.next_multiple_of(self.pack_alignment);
+        let length = stride * (height - 1) + row;
+        if length as usize > MAX_TRANSFER
+            || address == 0
+            || address.checked_add(length - 1).is_none()
+        {
+            self.reject();
+            return Ok(());
+        }
+        let mut pixels = vec![0u8; length as usize];
+        let pending = gl!(host, c"glGetError", () -> u32);
+        gl!(
+            host,
+            c"glReadPixels",
+            (i32, i32, i32, i32, u32, u32, *mut c_void),
+            x as i32,
+            y as i32,
+            width as i32,
+            height as i32,
+            RGBA,
+            kind,
+            pixels.as_mut_ptr().cast()
+        );
+        let error = gl!(host, c"glGetError", () -> u32);
+        if self.error == 0 {
+            self.error = if pending != 0 { pending } else { error };
+        }
+        if error != 0 {
+            return Ok(());
+        }
+        for (index, bytes) in pixels.chunks_mut(stride as usize).enumerate() {
+            let bytes = &mut bytes[..row as usize];
+            if format == BGRA {
+                for pixel in bytes.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+            }
+            if !memory.write_raw(address + index as u32 * stride, bytes) {
+                self.reject();
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn upload(
@@ -933,7 +1193,7 @@ impl Context {
             (0x1907, 0x8363) | (RGBA, 0x8033 | 0x8034) => 2, // Packed 16-bit pixels.
             _ => 0,
         };
-        if target != 0x0de1
+        if !self.supports_texture_image_target(target)
             || element == 0
             || width > 4096
             || height > 4096
@@ -1004,6 +1264,9 @@ impl Context {
                 kind,
                 bytes
             );
+            if width != 0 && height != 0 {
+                self.sampling.image(host, target, level)?;
+            }
         }
         Ok(())
     }
@@ -1019,9 +1282,9 @@ impl Context {
             self.reject();
             return Ok(());
         };
-        if target != 0x0de1
+        if !self.supports_texture_image_target(target)
             || border != 0
-            || !matches!(format, 0x8c00..=0x8c03)
+            || !PVRTC_FORMATS.contains(&format)
             || !width.is_power_of_two()
             || !height.is_power_of_two()
             || width > 4096
@@ -1083,6 +1346,7 @@ impl Context {
             0x0cf5,
             self.unpack_alignment as i32
         );
+        self.sampling.image(host, target, level)?;
         Ok(())
     }
 }
@@ -1105,9 +1369,13 @@ fn framebuffer_status(host: &Host, target: u32) -> io::Result<u32> {
     )
 }
 
-fn read_drawable(host: &Host, api: u32) -> io::Result<DisplayFrame> {
-    let (drawable_width, drawable_height) = drawable_extent(api);
+fn read_drawable(host: &Host, layout: Layout, pack_alignment: u32) -> io::Result<DisplayFrame> {
+    let (drawable_width, drawable_height) = layout.extent;
     let mut buffer = vec![0u8; (drawable_width * drawable_height * 4) as usize];
+    let has_padding = (drawable_width as u32 * 4) % pack_alignment != 0;
+    if has_padding {
+        gl!(host, c"glPixelStorei", (u32, i32), 0x0d05, 1);
+    }
     gl!(
         host,
         c"glReadPixels",
@@ -1120,22 +1388,43 @@ fn read_drawable(host: &Host, api: u32) -> io::Result<DisplayFrame> {
         UNSIGNED_BYTE,
         buffer.as_mut_ptr().cast()
     );
-    let width = WIDTH as u32 * 2;
-    let height = HEIGHT as u32 * 2;
-    let row_pixels = width as usize;
-    let mut argb = Vec::with_capacity(row_pixels * height as usize);
-    for row in buffer.chunks_exact(drawable_width as usize * 4).rev() {
-        let start = argb.len();
-        for &[red, green, blue, _] in row.as_chunks::<4>().0 {
-            let pixel = u32::from_be_bytes([255, red, green, blue]);
-            argb.push(pixel);
-            if api == 1 {
-                argb.push(pixel);
-            }
-        }
-        if api == 1 {
-            argb.extend_from_within(start..start + row_pixels);
+    if has_padding {
+        gl!(
+            host,
+            c"glPixelStorei",
+            (u32, i32),
+            0x0d05,
+            pack_alignment as i32
+        );
+    }
+    let width = WIDTH as usize * 2;
+    let height = HEIGHT as usize * 2;
+    let source_width = drawable_width as usize;
+    let source_height = drawable_height as usize;
+    let mut argb = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            // Readback starts at the bottom-left. A landscape drawable's x axis maps
+            // to the portrait display's y axis, with rotation set by the guest UIKit.
+            let (source_x, source_y) = match layout.rotation {
+                Rotation::None => (
+                    x * source_width / width,
+                    source_height - 1 - y * source_height / height,
+                ),
+                Rotation::Clockwise => (y * source_width / height, x * source_height / width),
+                Rotation::Counterclockwise => (
+                    source_width - 1 - y * source_width / height,
+                    source_height - 1 - x * source_height / width,
+                ),
+            };
+            let offset = (source_y * source_width + source_x) * 4;
+            argb.push(u32::from_be_bytes([
+                255,
+                buffer[offset],
+                buffer[offset + 1],
+                buffer[offset + 2],
+            ]));
         }
     }
-    Ok(DisplayFrame::new(width, height, argb))
+    Ok(DisplayFrame::new(width as u32, height as u32, argb))
 }

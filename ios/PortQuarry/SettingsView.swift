@@ -74,9 +74,16 @@ struct SettingsView: View {
                         open { session.runApplication(application, network: network, sound: sound) }
                     }
                     .disabled(unavailable)
-                    .swipeActions {
-                        if !session.isIncluded(application) {
-                            Button("Remove", role: .destructive) { session.removeApplication(application) }
+                    .swipeActions(allowsFullSwipe: false) {
+                        if session.isRemovableApplication(application) {
+                            Button("Remove", role: .destructive) {
+                                do {
+                                    try session.removeApplication(application, network: network, sound: sound)
+                                    pickerError = nil
+                                } catch {
+                                    pickerError = error.localizedDescription
+                                }
+                            }
                         }
                     }
                 }

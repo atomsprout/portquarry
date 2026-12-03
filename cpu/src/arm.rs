@@ -85,6 +85,14 @@ fn decode_conditional(w: u32) -> Inst {
         0 => {
             if w & 0x90 == 0x90 {
                 if w & 0x60 == 0 {
+                    if w & 0x0fb0_0ff0 == 0x0100_0090 {
+                        if rn == 15 || rd == 15 || rm == 15 || rn == rd || rn == rm {
+                            return undefined();
+                        }
+                        let mut i = simple(Op::Swp, rd, rn, rm);
+                        i.a = if w & (1 << 22) != 0 { LS_BYTE } else { LS_WORD };
+                        return i;
+                    }
                     if !p {
                         // Multiplies. `rn` (bits 19:16) is the destination or the high word.
                         let mut i = simple(Op::Mul, rn, rm, rs);
