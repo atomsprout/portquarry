@@ -432,9 +432,9 @@ impl Files {
         let destination = (minimum.max(3)..FD_LIMIT)
             .find(|&descriptor| !self.has_descriptor(descriptor))
             .ok_or(EMFILE)?;
+        let mut control = DescriptorControl::from_flags(original.status().get());
         self.network_sockets
             .insert(destination, original.duplicate());
-        let mut control = DescriptorControl::from_flags(2);
         control.close_on_exec = close_on_exec;
         self.controls.insert(destination, control);
         Ok(destination)
@@ -633,6 +633,18 @@ impl Files {
                 .insert(descriptor, DescriptorControl::from_flags(2));
         }
         Ok(0)
+    }
+
+    pub(crate) fn pipe(&mut self) -> Result<[u32; 2], u32> {
+        let mut free = (3..FD_LIMIT).filter(|&descriptor| !self.has_descriptor(descriptor));
+        let read = free.next().ok_or(EMFILE)?;
+        let write = free.next().ok_or(EMFILE)?;
+        let (reader, writer) = NetworkSocket::pipe()?;
+        for (descriptor, socket) in [(read, reader), (write, writer)] {
+            self.controls.insert(descriptor, DescriptorControl::from_flags(socket.status().get()));
+            self.network_sockets.insert(descriptor, socket);
+        }
+        Ok([read, write])
     }
 
     fn local_socket(&mut self, descriptor: u32) -> Result<&mut Socket, u32> {
@@ -1074,6 +1086,7 @@ impl Files {
             return receive_local(socket, memory, pointer, count.min(MAX_IO));
         }
         if let Some(socket) = self.network_sockets.get(&descriptor) {
+            if socket.status().get() & 3 == 1 { return Err(EBADF); }
             return receive_network(socket, memory, [pointer, count.min(MAX_IO), 0, 0, 0]);
         }
         if self
@@ -1106,6 +1119,7 @@ impl Files {
             return socket.write(bytes);
         }
         if let Some(socket) = self.network_sockets.get(&descriptor) {
+            if socket.status().get() & 3 == 0 { return Err(EBADF); }
             return socket.send(bytes, 0, None);
         }
         let control = self
@@ -1859,12 +1873,13 @@ pub(crate) fn getrlimit(
     Ok(0)
 }
 
-pub(crate) fn stat64(
+pub(crate) fn stat_path(
     memory: &mut Memory,
     firmware: Option<&Firmware>,
     path: u32,
     output: u32,
     follow_final: bool,
+    legacy: bool,
 ) -> BsdResult {
     let name = guest_path(memory, path)?;
     let firmware = firmware.ok_or(ENOENT)?;
@@ -1875,12 +1890,12 @@ pub(crate) fn stat64(
     }
     .map_err(errno)?;
     let info = host.symlink_metadata().map_err(errno)?;
-    write_stat64(
-        memory,
-        output,
-        &info,
-        guest_owner(firmware.on_writable_data(&host)),
-    )
+    let owner = guest_owner(firmware.on_writable_data(&host));
+    if legacy {
+        write_legacy_stat(memory, output, &info, owner)
+    } else {
+        write_stat64(memory, output, &info, owner)
+    }
 }
 
 pub(crate) fn readlink(
@@ -2153,6 +2168,36 @@ fn creation_time(info: &std::fs::Metadata) -> (i64, i64) {
         })
 }
 
+fn write_legacy_stat(
+    memory: &mut Memory,
+    output: u32,
+    info: &std::fs::Metadata,
+    owner: u32,
+) -> BsdResult {
+    // The old Darwin ARM stat ABI uses a 32-bit inode and has no creation timestamp.
+    let mut bytes = [0; 96];
+    for (slot, value) in bytes[..24].as_chunks_mut::<4>().0.iter_mut().zip([
+        info.dev() as u32,
+        info.ino() as u32,
+        (info.mode() & 0xffff) | ((info.nlink() as u32 & 0xffff) << 16),
+        owner,
+        owner,
+        info.rdev() as u32,
+    ]) {
+        *slot = value.to_le_bytes();
+    }
+    let times = [(info.atime(), info.atime_nsec()), (info.mtime(), info.mtime_nsec()), (info.ctime(), info.ctime_nsec())];
+    for (slot, (sec, nanos)) in bytes[24..48].as_chunks_mut::<8>().0.iter_mut().zip(times) {
+        slot[..4].copy_from_slice(&(sec as u32).to_le_bytes());
+        slot[4..].copy_from_slice(&(nanos as u32).to_le_bytes());
+    }
+    bytes[48..56].copy_from_slice(&info.size().to_le_bytes());
+    bytes[56..64].copy_from_slice(&info.blocks().to_le_bytes());
+    bytes[64..68].copy_from_slice(&(info.blksize() as u32).to_le_bytes());
+    if !memory.write_raw(output, &bytes) { return Err(EFAULT); }
+    Ok(0)
+}
+
 pub(crate) fn statfs64(
     memory: &mut Memory,
     firmware: Option<&Firmware>,
@@ -2265,6 +2310,7 @@ fn write_statfs64(
 pub(crate) fn sysctl(
     memory: &mut Memory,
     firmware: Option<&Firmware>,
+    process: &crate::process_info::ProcessInfo,
     stack_top: u32,
     [name, count, output, size, new, new_size]: [u32; 6],
 ) -> BsdResult {
@@ -2299,6 +2345,7 @@ pub(crate) fn sysctl(
     ];
     let mut oid = [0; 8];
     let interfaces;
+    let process_record;
     let value: &[u8] =
         if count == 2 && crate::macho::word(mib, 0) == 0 && crate::macho::word(mib, 4) == 3 {
             if new == 0 || !(1..=128).contains(&new_size) {
@@ -2330,14 +2377,26 @@ pub(crate) fn sysctl(
                         .ok_or(ENOENT)?
                         .3
                 }
+                (4, 1) if word(mib, 4) == 14 && word(mib, 8) == 1 => {
+                    // CTL_KERN, KERN_PROC, KERN_PROC_PID. Only this guest process is visible.
+                    if word(mib, 12) == process.pid() {
+                        process_record = process.kinfo_proc();
+                        &process_record
+                    } else {
+                        &[]
+                    }
+                }
                 (6, 4)
                     if crate::macho::word(mib, 4) == 17
                         && crate::macho::word(mib, 8) == 0
-                        && crate::macho::word(mib, 16) == 3
-                        && crate::macho::word(mib, 20) == 0 =>
+                        && crate::macho::word(mib, 16) == 3 =>
                 {
                     let online = firmware.is_some_and(Firmware::network_online);
-                    interfaces = crate::route_interfaces::interface_list(online, word(mib, 12));
+                    interfaces = crate::route_interfaces::interface_list(
+                        online,
+                        word(mib, 12),
+                        word(mib, 20),
+                    );
                     &interfaces
                 }
                 _ => return Err(ENOENT),
@@ -2366,6 +2425,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kern_proc_pid_returns_the_guest_process_in_the_32_bit_layout() {
+        let process = crate::process_info::ProcessInfo::new(42, b"/Applications/Test.app/Test");
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, u64::from(PAGE_SIZE), 3));
+        for (index, value) in [1, 14, 1, 42].into_iter().enumerate() {
+            memory.write32(0x1000 + index as u32 * 4, value).unwrap();
+        }
+        assert_eq!(sysctl(&mut memory, None, &process, 0, [0x1000, 4, 0, 0x1010, 0, 0]), Ok(0));
+        assert_eq!(memory.read32(0x1010).unwrap(), 492);
+        assert_eq!(sysctl(&mut memory, None, &process, 0, [0x1000, 4, 0x1100, 0x1010, 0, 0]), Ok(0));
+        assert_eq!(memory.read32(0x1110).unwrap(), 0); // No guest process is traced.
+        assert_eq!(memory.read32(0x1118).unwrap(), 42);
+        let mut name = [0; 5];
+        assert!(memory.read_raw(0x1100 + 163, &mut name));
+        assert_eq!(&name, b"Test\0");
+        memory.write32(0x100c, 43).unwrap();
+        assert_eq!(sysctl(&mut memory, None, &process, 0, [0x1000, 4, 0, 0x1010, 0, 0]), Ok(0));
+        assert_eq!(memory.read32(0x1010).unwrap(), 0);
+    }
+
+    #[test]
+    fn anonymous_pipe_has_directional_access_and_eof() {
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, u64::from(PAGE_SIZE), 3));
+        let mut files = Files::default();
+        let [reader, writer] = files.pipe().unwrap();
+        assert_eq!(files.read(&mut memory, writer, 0x1000, 3), Err(EBADF));
+        assert_eq!(files.write(reader, b"hey"), Err(EBADF));
+        assert_eq!(files.descriptor_readiness(reader, READABLE), Ok(0));
+        assert_eq!(files.write(writer, b"hey"), Ok(3));
+        assert_eq!(files.descriptor_readiness(reader, READABLE), Ok(READABLE));
+        assert_eq!(files.read(&mut memory, reader, 0x1000, 3), Ok(3));
+        let mut bytes = [0; 3];
+        assert!(memory.read_raw(0x1000, &mut bytes));
+        assert_eq!(&bytes, b"hey");
+        assert_eq!(files.close(writer), Ok(0));
+        assert_eq!(files.read(&mut memory, reader, 0x1000, 3), Ok(0));
+    }
+
+    #[test]
     fn writes_persist_only_in_the_mounted_guest_data_volume() -> io::Result<()> {
         let workspace = tempfile::tempdir()?;
         let system = workspace.path().join("firmware");
@@ -2386,6 +2485,7 @@ mod tests {
         let mut firmware = Firmware::read(&system)?;
         assert!(firmware.mount_data(&system.join("private/var")).is_err());
         firmware.mount_data(&data)?;
+        assert!(firmware.resolve(Path::new("/var/mobile/Documents"))?.is_dir());
         assert!(Firmware::read(&system)?.mount_data(&data).is_err());
 
         let mut memory = Memory::new();

@@ -123,6 +123,37 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenHome(
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenApplication(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    archive: JString,
+    scratch: JString,
+    data: JString,
+    network: jboolean,
+) {
+    let result = (|| {
+        let root = string(&mut env, &root)?;
+        let archive = string(&mut env, &archive)?;
+        let scratch = string(&mut env, &scratch)?;
+        let data = string(&mut env, &data)?;
+        let guest = GuestSession::open_application(
+            Path::new(&root),
+            Path::new(&archive),
+            Path::new(&scratch),
+            Path::new(&data),
+            network != 0,
+            false,
+        )?;
+        SESSION.with(|session| session.replace(Some(guest)));
+        Ok(())
+    })();
+    if let Err(error) = result {
+        report(&mut env, error);
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenSystemApp(
     mut env: JNIEnv,
     _: JClass,

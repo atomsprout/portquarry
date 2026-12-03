@@ -56,6 +56,7 @@ import java.util.UUID;
 public final class MainActivity extends Activity {
     private static final String TAG = "PortQuarry";
     private static final int OPEN_ARCHIVE = 1;
+    private static final int OPEN_IPA = 2;
     private static final String FIRMWARE_KEY = "firmware";
     private static final String NETWORK_KEY = "guestNetwork";
     private static final String SAFARI_ADDRESS = "safariAddress";
@@ -336,6 +337,10 @@ public final class MainActivity extends Activity {
                 pickArchive();
             });
         if (ready) {
+            addAction(panel, "Open IPA…", QuarryIcon.Shape.FOLDER, view -> {
+                dialog.dismiss();
+                pickArchive(OPEN_IPA);
+            });
             addAction(panel, "Restart iOS 6", null, view -> {
                 dialog.dismiss();
                 openHome();
@@ -455,10 +460,14 @@ public final class MainActivity extends Activity {
     }
 
     private void pickArchive() {
+        pickArchive(OPEN_ARCHIVE);
+    }
+
+    private void pickArchive(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        startActivityForResult(intent, OPEN_ARCHIVE);
+        startActivityForResult(intent, request);
     }
 
     private void downloadFirmware() {
@@ -510,6 +519,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == OPEN_IPA && result == RESULT_OK && data != null && data.getData() != null) {
+            openApplication(data.getData());
+            return;
+        }
         if (request != OPEN_ARCHIVE || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try (Cursor details = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME},
@@ -666,11 +679,29 @@ public final class MainActivity extends Activity {
         startGuest("iOS 6", () -> {
             File archive = File.createTempFile("portquarry-buzzbee-", ".ipa", getCacheDir());
             try {
-                copyBuzzBee(archive);
+                copyArchive(getAssets().open("BuzzBee.ipa"), archive);
                 NativeRuntime.nativeOpenHome(root.getAbsolutePath(), archive.getAbsolutePath(),
                     getCacheDir().getAbsolutePath(), deviceDataPath(), network);
             } finally {
                 if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary BuzzBee archive");
+            }
+        });
+    }
+
+    private void openApplication(Uri uri) {
+        File root = firmwareRoot();
+        if (root == null || busy) return;
+        boolean network = preferences.getBoolean(NETWORK_KEY, false);
+        startGuest("IPA", () -> {
+            File archive = File.createTempFile("portquarry-import-", ".ipa", getCacheDir());
+            try {
+                copyArchive(getContentResolver().openInputStream(uri), archive);
+                NativeRuntime.nativeOpenApplication(root.getAbsolutePath(), archive.getAbsolutePath(),
+                    getCacheDir().getAbsolutePath(), deviceDataPath(), network);
+            } catch (SecurityException error) {
+                throw new IOException("Cannot read the selected IPA", error);
+            } finally {
+                if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary IPA");
             }
         });
     }
@@ -745,11 +776,11 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void copyBuzzBee(File archive) throws IOException {
-        try (InputStream source = getAssets().open("BuzzBee.ipa");
-             FileOutputStream output = new FileOutputStream(archive)) {
+    private void copyArchive(InputStream source, File archive) throws IOException {
+        if (source == null) throw new IOException("Cannot read the selected IPA");
+        try (InputStream input = source; FileOutputStream output = new FileOutputStream(archive)) {
             byte[] buffer = new byte[8192];
-            for (int length; (length = source.read(buffer)) != -1; ) output.write(buffer, 0, length);
+            for (int length; (length = input.read(buffer)) != -1; ) output.write(buffer, 0, length);
         }
     }
 

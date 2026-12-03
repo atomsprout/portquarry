@@ -22,6 +22,7 @@ pub(crate) const CAPABILITIES: &[u8] = b"GSCapabilities";
 #[derive(Clone)]
 pub struct Firmware {
     root: PathBuf,
+    working_directory: PathBuf,
     data: Option<Rc<MountedData>>,
     bundles: Vec<MountedBundle>,
     verified_window_server_cache: Rc<OnceCell<File>>,
@@ -68,6 +69,7 @@ impl Firmware {
             };
         Ok(Self {
             root,
+            working_directory: PathBuf::from("/"),
             data: None,
             bundles: Vec::new(),
             verified_window_server_cache: Rc::default(),
@@ -172,6 +174,17 @@ impl Firmware {
         let lock = File::open(&volume)?;
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
+        }
+        for directory in [volume.join("mobile"), volume.join("mobile/Documents")] {
+            match std::fs::create_dir(&directory) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if !directory.symlink_metadata()?.is_dir() {
+                        return Err(io::Error::new(io::ErrorKind::NotADirectory, "invalid guest documents directory"));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
         let wifi = crate::wifi_state::WifiState::mount(&volume)?;
         let brightness = crate::brightness::Brightness::mount(&volume)?;
@@ -445,6 +458,15 @@ impl Firmware {
         self.resolve_path(path, false)
     }
 
+    pub(crate) fn change_directory(&mut self, path: &Path) -> io::Result<()> {
+        let directory = self.resolve(path)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        }
+        self.working_directory = self.guest_path_for(&directory)?;
+        Ok(())
+    }
+
     pub(crate) fn writable(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
         let readonly = || {
             io::Error::new(
@@ -473,6 +495,13 @@ impl Firmware {
     }
 
     fn resolve_path(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
+        let absolute;
+        let path = if path.is_absolute() || path.as_os_str().is_empty() {
+            path
+        } else {
+            absolute = self.working_directory.join(path);
+            &absolute
+        };
         if let Some(data) = &self.data {
             for prefix in ["/private/var", "/var", "/tmp"] {
                 if let Ok(relative) = path.strip_prefix(prefix) {

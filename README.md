@@ -26,6 +26,8 @@ Download the IPA and use [Sideloadly](https://sideloadly.io/), [AltStore](https:
 
 Download the APK to your phone and open it. If Android prompts you, allow installs from the browser or file manager that opened the APK.
 
+After setting up iOS 6, open **PortQuarry Settings → Open IPA…** to run a compatible 32-bit iOS app from a file on your device.
+
 ### First launch
 
 1. Open PortQuarry and tap **Download iOS 6.0**. The app downloads the iPhone 4 GSM firmware, build **10A403**, from Apple and unpacks it on your device. The download is about 930 MB. Keep about 3.2 GB free for setup.

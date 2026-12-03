@@ -10,21 +10,28 @@ pub(super) struct Host {
     graphics: Library,
     platform: platform::Backend,
     current: Handle,
+    api: u32,
 }
 
 impl Host {
-    pub(super) fn open() -> io::Result<Self> {
-        let graphics = unsafe { Library::new(platform::GRAPHICS) }.map_err(io::Error::other)?;
-        let platform = platform::Backend::open(&graphics)?;
+    pub(super) fn open(api: u32) -> io::Result<Self> {
+        let name = if cfg!(target_os = "android") && api == 2 {
+            "libGLESv2.so"
+        } else {
+            platform::GRAPHICS
+        };
+        let graphics = unsafe { Library::new(name) }.map_err(io::Error::other)?;
+        let platform = platform::Backend::open(&graphics, api)?;
         Ok(Self {
             graphics,
             platform,
             current: ptr::null_mut(),
+            api,
         })
     }
 
     pub(super) fn create_context(&self) -> Option<Handle> {
-        self.platform.create(&self.graphics)
+        self.platform.create(&self.graphics, self.api)
     }
 
     pub(super) fn make_current(&mut self, context: Handle) -> bool {
@@ -52,11 +59,16 @@ impl Host {
     }
 
     pub(super) fn framebuffer_symbol<T: Copy>(&self, extension: &CStr, gles: &CStr) -> Option<T> {
-        self.symbol(if cfg!(target_os = "macos") {
-            extension
-        } else {
-            gles
-        })
+        if cfg!(target_os = "macos") {
+            return self.symbol(extension);
+        }
+        if self.api == 1 {
+            return self.symbol(gles);
+        }
+        let core = gles.to_bytes().strip_suffix(b"OES")?;
+        let mut name = [0; 64];
+        name.get_mut(..core.len())?.copy_from_slice(core);
+        self.symbol(CStr::from_bytes_until_nul(&name).ok()?)
     }
 }
 
@@ -68,11 +80,11 @@ mod platform {
     pub(super) struct Backend;
 
     impl Backend {
-        pub(super) fn open(_: &Library) -> io::Result<Self> {
+        pub(super) fn open(_: &Library, _: u32) -> io::Result<Self> {
             Ok(Self)
         }
 
-        pub(super) fn create(&self, library: &Library) -> Option<Handle> {
+        pub(super) fn create(&self, library: &Library, _: u32) -> Option<Handle> {
             type Choose = unsafe extern "C" fn(*const i32, *mut Handle, *mut i32) -> i32;
             type Create = unsafe extern "C" fn(Handle, Handle, *mut Handle) -> i32;
             type Destroy = unsafe extern "C" fn(Handle) -> i32;
@@ -126,7 +138,7 @@ mod platform {
     }
 
     impl Backend {
-        pub(super) fn open(_: &Library) -> io::Result<Self> {
+        pub(super) fn open(_: &Library, _: u32) -> io::Result<Self> {
             type Resolve = unsafe extern "C" fn(*const libc::c_char) -> Handle;
             let objc =
                 unsafe { Library::new("/usr/lib/libobjc.A.dylib") }.map_err(io::Error::other)?;
@@ -160,7 +172,7 @@ mod platform {
             })
         }
 
-        pub(super) fn create(&self, _: &Library) -> Option<Handle> {
+        pub(super) fn create(&self, _: &Library, api: u32) -> Option<Handle> {
             unsafe {
                 let allocate = self
                     .objc
@@ -174,7 +186,7 @@ mod platform {
                 if allocated.is_null() {
                     return None;
                 }
-                let context = initialize(allocated, self.init, 1); // kEAGLRenderingAPIOpenGLES1
+                let context = initialize(allocated, self.init, u64::from(api));
                 (!context.is_null()).then_some(context)
             }
         }
@@ -213,7 +225,7 @@ mod platform {
     }
 
     impl Backend {
-        pub(super) fn open(_: &Library) -> io::Result<Self> {
+        pub(super) fn open(_: &Library, api: u32) -> io::Result<Self> {
             type GetDisplay = unsafe extern "C" fn(Handle) -> Handle;
             type Initialize = unsafe extern "C" fn(Handle, *mut i32, *mut i32) -> u32;
             type ChooseConfig =
@@ -250,8 +262,9 @@ mod platform {
                     backend.display = ptr::null_mut();
                     return Err(io::Error::other("cannot initialize the host EGL display"));
                 }
+                let renderable = if api == 2 { 4 } else { 1 };
                 let attributes = [
-                    0x3033, 1, 0x3040, 1, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, NONE,
+                    0x3033, 1, 0x3040, renderable, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, NONE,
                 ];
                 let mut count = 0;
                 if choose(
@@ -263,15 +276,12 @@ mod platform {
                 ) == 0
                     || count == 0
                 {
-                    return Err(io::Error::other("no EGL configuration for OpenGL ES 1.1"));
+                    return Err(io::Error::other(format!(
+                        "no EGL configuration for OpenGL ES {api}"
+                    )));
                 }
-                let extent = [
-                    0x3057,
-                    super::super::WIDTH,
-                    0x3056,
-                    super::super::HEIGHT,
-                    NONE,
-                ]; // EGL_WIDTH, EGL_HEIGHT
+                let (width, height) = super::super::drawable_extent(api);
+                let extent = [0x3057, width, 0x3056, height, NONE]; // EGL_WIDTH, EGL_HEIGHT
                 backend.surface = surface(backend.display, backend.config, extent.as_ptr());
                 if backend.surface.is_null() {
                     return Err(io::Error::other("cannot create the host EGL pixel buffer"));
@@ -280,11 +290,11 @@ mod platform {
             Ok(backend)
         }
 
-        pub(super) fn create(&self, _: &Library) -> Option<Handle> {
+        pub(super) fn create(&self, _: &Library, api: u32) -> Option<Handle> {
             type Create = unsafe extern "C" fn(Handle, Handle, Handle, *const i32) -> Handle;
             unsafe {
                 let create = self.egl.get::<Create>(b"eglCreateContext\0").ok()?;
-                let attributes = [0x3098, 1, NONE]; // EGL_CONTEXT_CLIENT_VERSION
+                let attributes = [0x3098, api as i32, NONE]; // EGL_CONTEXT_CLIENT_VERSION
                 let context = create(
                     self.display,
                     self.config,
@@ -351,13 +361,13 @@ mod platform {
     pub(super) struct Backend;
 
     impl Backend {
-        pub(super) fn open(_: &Library) -> io::Result<Self> {
+        pub(super) fn open(_: &Library, _: u32) -> io::Result<Self> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "no OpenGL ES backend for this host",
             ))
         }
-        pub(super) fn create(&self, _: &Library) -> Option<Handle> {
+        pub(super) fn create(&self, _: &Library, _: u32) -> Option<Handle> {
             None
         }
         pub(super) fn activate(&self, _: &Library, _: Handle) -> bool {

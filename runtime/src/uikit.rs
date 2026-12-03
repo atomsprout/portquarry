@@ -8,6 +8,12 @@ pub(crate) const INSTALL_RETURN: u32 = 0x2e;
 pub(crate) const OBSERVER_ENTRY: u32 = 0x48;
 pub(crate) const BITMAP_READY: u32 = 0xb2;
 pub(crate) const ALL_WINDOWS_BITMAP_READY: u32 = 0xbe;
+pub(crate) const FIRST_WINDOW: u32 = 0x8c;
+pub(crate) const NEXT_WINDOW: u32 = 0x8e;
+pub(crate) const WINDOW_LAYER: u32 = 0x98;
+pub(crate) const ADVANCE_WINDOW: u32 = 0xa8;
+pub(crate) const WINDOWS_RENDERED: u32 = 0xae;
+pub(crate) const RENDER_WINDOW: u32 = 0x11c;
 
 /// UIKit's `_UIApp` pointer and its interaction-suppression count in 10A403.
 pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {
@@ -136,6 +142,7 @@ pub(crate) fn observer_code(stub: u32, all_windows: bool) -> Vec<u8> {
     debug_assert_eq!(code.len(), OBSERVER_ENTRY as usize);
     if all_windows {
         all_windows_observer(&mut code);
+        window_renderer(&mut code);
     } else {
         code.extend(observer.into_iter().flat_map(u16::to_le_bytes));
         code.extend(observer_literals.into_iter().flat_map(u32::to_le_bytes));
@@ -181,10 +188,47 @@ fn all_windows_observer(code: &mut Vec<u8>) {
         0x32ccc201, // CGBitmapContextGetData and GetBytesPerRow.
         0x34db46c5, // UIGraphicsEndImageContext.
     ];
+    debug_assert_eq!(instructions[((FIRST_WINDOW - OBSERVER_ENTRY) / 2) as usize], 0x2700);
+    debug_assert_eq!(instructions[((NEXT_WINDOW - OBSERVER_ENTRY) / 2) as usize], 0x4620);
+    debug_assert_eq!(instructions[((WINDOW_LAYER - OBSERVER_ENTRY) / 2) as usize], 0x4919);
+    debug_assert_eq!(instructions[((ADVANCE_WINDOW - OBSERVER_ENTRY) / 2) as usize], 0x3701);
+    debug_assert_eq!(instructions[((WINDOWS_RENDERED - OBSERVER_ENTRY) / 2) as usize], 0x4630);
     debug_assert_eq!(
         instructions[(ALL_WINDOWS_BITMAP_READY - OBSERVER_ENTRY) as usize / 2],
         0xbf00
     );
+    code.extend(instructions.into_iter().flat_map(u16::to_le_bytes));
+    code.extend(literals.into_iter().flat_map(u32::to_le_bytes));
+}
+
+fn window_renderer(code: &mut Vec<u8>) {
+    debug_assert_eq!(code.len(), RENDER_WINDOW as usize);
+    let instructions = [
+        // r0 is the UIWindow and r1 is the capture context. Get the window's layer.
+        0xb5f0u16, 0xb089, 0x460c, 0x4605, 0x4929, 0x4b2a, 0x4798, 0x2800, 0xd04c, 0x9002,
+        // Convert the origin and unit axes to screen points using a nil destination window.
+        0x4e28, 0x4f29, 0x2000, 0x9000, 0x9001, 0xa803, 0x4629, 0x463a, 0x2300, 0x47b0,
+        0x2000, 0x9000, 0x9001, 0xa805, 0x4629, 0x463a, 0xf04f, 0x537e, 0x47b0,
+        0xf04f, 0x507e, 0x9000, 0x2000, 0x9001, 0xa807, 0x4629, 0x463a, 0x2300, 0x47b0,
+        // Save the CGContext state and form an affine transform from the three points.
+        0x4620, 0x4b1b, 0x4798, 0xed9d, 0x0a03, 0xeddd, 0x0a04, 0xed9d, 0x1a05, 0xeddd,
+        0x1a06, 0xed9d, 0x2a07, 0xeddd, 0x2a08, 0xee31, 0x1a40, 0xee71, 0x1ae0, 0xee32,
+        0x2a40, 0xee72, 0x2ae0, 0x9d02, 0xedcd, 0x2a00, 0xed8d, 0x0a01, 0xedcd, 0x0a02,
+        0xee11, 0x1a10, 0xee11, 0x2a90, 0xee12, 0x3a10, 0x4620, 0x4e0a, 0x47b0,
+        // Render in screen coordinates and restore the context for the next window.
+        0x4628, 0x490a, 0x4622, 0x4b0a, 0x4798, 0x4620, 0x4b09, 0x4798, 0xb009, 0xbdf0,
+    ];
+    let literals = [
+        0x3520471du32, // UIView layer selector.
+        0x31a225a1, // objc_msgSend.
+        0x31a22681, // objc_msgSend_stret.
+        0x35209ce9, // UIWindow convertPoint:toWindow: selector.
+        0x32ca3f6d, // CGContextSaveGState.
+        0x32c9e041, // CGContextConcatCTM.
+        0x3520dfc4, // CALayer renderInContext: selector.
+        0x314415e9, // CALayer renderInContext: entry point.
+        0x32ca7991, // CGContextRestoreGState.
+    ];
     code.extend(instructions.into_iter().flat_map(u16::to_le_bytes));
     code.extend(literals.into_iter().flat_map(u32::to_le_bytes));
 }

@@ -74,6 +74,13 @@ impl NetworkSocket {
         ))
     }
 
+    pub(crate) fn pipe() -> Result<(Self, Self), u32> {
+        let (reader, writer) = Self::pair(1)?;
+        reader.status().set(0);
+        writer.status().set(1);
+        Ok((reader, writer))
+    }
+
     fn from_host(
         host: Socket,
         family: u32,

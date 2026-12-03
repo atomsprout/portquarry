@@ -2,10 +2,43 @@ THIRD-PARTY NOTICES
 
 PortQuarry itself is licensed under the Apache License 2.0 (see LICENSE).
 Both mobile apps include rustls-webpki, rustls-pki-types, ring, and the Mozilla CA
-root certificates from webpki-roots. Their notices follow below.
+root certificates from webpki-roots. Both also use the PVRTC decoder from
+texture2ddecoder. Their notices follow below.
 
 The iOS 6 firmware is Apple software. It is not part of PortQuarry and is not
 distributed with it; the app downloads it from Apple on the user's device.
+
+==============================================================================
+texture2ddecoder 0.1.2
+==============================================================================
+
+Copyright retained by the texture2ddecoder contributors. The project is dual
+licensed under MIT or Apache 2.0. Its MIT-licensed PVRTC implementation credits
+Ishotihadus/mikunyan. See https://github.com/UniversalGameExtraction/texture2ddecoder.
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 rustls-webpki 0.103.17

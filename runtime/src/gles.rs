@@ -1,7 +1,7 @@
-//! For the verified iPhone 4 iOS 6 cache, translate EAGL and OpenGL ES 1.1 guest calls.
+//! For the verified iPhone 4 iOS 6 cache, translate EAGL and OpenGL ES 1.1 and 2.0 guest calls.
 mod host;
 
-use crate::DisplayFrame;
+use crate::{vm::Vm, DisplayFrame};
 use host::Host;
 use pqcpu::{cpu::Cpu, mem::Memory};
 use std::collections::HashMap;
@@ -19,6 +19,11 @@ const UNSIGNED_BYTE: u32 = 0x1401;
 const MAX_TRANSFER: usize = 16 * 1024 * 1024;
 const INVALID_OPERATION: u32 = 0x0502;
 
+fn drawable_extent(api: u32) -> (i32, i32) {
+    // Fixed-function guest apps use points. Programmable contexts use the Retina display.
+    (WIDTH * api as i32, HEIGHT * api as i32)
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     Initialize,
@@ -32,29 +37,53 @@ enum Operation {
     BindFramebuffer,
     BindRenderbuffer,
     ConnectRenderbuffer,
+    ConnectTexture,
     CheckFramebuffer,
+    RenderbufferStorage,
     RenderbufferParameter,
     GenFramebuffers,
     GenRenderbuffers,
     GenTextures,
     Clear,
     ClearColor,
+    Color,
     Viewport,
+    Scissor,
     Identity,
+    LoadMatrix,
     Ortho,
     MatrixMode,
     Blend,
+    BlendSeparate,
+    ColorMask,
+    DepthFunc,
+    DepthMask,
+    ClearDepth,
+    CullFace,
+    FrontFace,
+    StencilFunc,
+    StencilOpSeparate,
     Enable,
     Disable,
     BindTexture,
     TextureParameter,
+    TextureEnvironment,
     UploadTexture,
+    CompressedTexture,
+    UpdateTexture,
+    PixelStore,
+    ActiveTexture,
+    ClientActiveTexture,
     VertexPointer,
     ColorPointer,
     TexcoordPointer,
     EnableArray,
     DisableArray,
     DrawArrays,
+    Integer,
+    String,
+    Shader(shader::Operation),
+    Geometry(geometry::Operation),
     Error,
 }
 
@@ -73,8 +102,12 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a6259c, Operation::BindRenderbuffer),
     (0x36a6222c, Operation::ConnectRenderbuffer),
     (0x36a626d0, Operation::ConnectRenderbuffer),
+    (0x36a621c8, Operation::ConnectTexture),
+    (0x36a626fc, Operation::ConnectTexture),
     (0x36a621ac, Operation::CheckFramebuffer),
     (0x36a626b4, Operation::CheckFramebuffer),
+    (0x36a620e8, Operation::RenderbufferStorage),
+    (0x36a625f0, Operation::RenderbufferStorage),
     (0x36a6261c, Operation::RenderbufferParameter),
     (0x36a62190, Operation::GenFramebuffers),
     (0x36a62698, Operation::GenFramebuffers),
@@ -83,22 +116,42 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a605d0, Operation::GenTextures),
     (0x36a60044, Operation::BindTexture),
     (0x36a610a8, Operation::TextureParameter),
+    (0x36a60f90, Operation::TextureEnvironment),
     (0x36a61010, Operation::UploadTexture),
+    (0x36a613cc, Operation::CompressedTexture),
+    (0x36a61128, Operation::UpdateTexture),
+    (0x36a60ca0, Operation::PixelStore),
     (0x36a60060, Operation::Blend),
+    (0x36a6156c, Operation::BlendSeparate),
+    (0x36a6023c, Operation::ColorMask),
+    (0x36a60344, Operation::DepthFunc),
+    (0x36a60360, Operation::DepthMask),
+    (0x36a6010c, Operation::ClearDepth),
+    (0x36a6030c, Operation::CullFace),
+    (0x36a60524, Operation::FrontFace),
+    (0x36a60ec0, Operation::StencilFunc),
+    (0x36a6200c, Operation::StencilOpSeparate),
     (0x36a6007c, Operation::Clear),
     (0x36a60094, Operation::ClearColor),
+    (0x36a60198, Operation::Color),
     (0x36a603c0, Operation::Disable),
     (0x36a60444, Operation::Enable),
     (0x36a60a50, Operation::Identity),
+    (0x36a60a68, Operation::LoadMatrix),
     (0x36a60b44, Operation::MatrixMode),
     (0x36a60c10, Operation::Ortho),
     (0x36a611fc, Operation::Viewport),
+    (0x36a60e78, Operation::Scissor),
+    (0x36a612e0, Operation::ActiveTexture),
+    (0x36a612c4, Operation::ClientActiveTexture),
     (0x36a60268, Operation::ColorPointer),
     (0x36a60f1c, Operation::TexcoordPointer),
     (0x36a611d0, Operation::VertexPointer),
     (0x36a603dc, Operation::DisableArray),
     (0x36a60460, Operation::EnableArray),
     (0x36a603f8, Operation::DrawArrays),
+    (0x36a60694, Operation::Integer),
+    (0x36a6074c, Operation::String),
     (0x36a60640, Operation::Error),
 ];
 
@@ -106,20 +159,26 @@ type ContextHandle = *mut c_void;
 
 #[derive(Default)]
 pub(crate) struct Gles {
-    host: Option<Host>,
+    hosts: [Option<Host>; 2],
+    active_host: Option<usize>,
+    strings: [[u32; 5]; 2],
     contexts: HashMap<u32, Context>,
     current: HashMap<u32, u32>,
     frame: Option<DisplayFrame>,
+    latest_frame: Option<DisplayFrame>,
     capturing: bool,
 }
 
 struct Context {
     handle: ContextHandle,
+    host_index: usize,
     drawable: bool,
     default_surface: bool,
     error: u32,
     arrays: [Option<Array>; 3],
     enabled: [bool; 3],
+    unpack_alignment: u32,
+    geometry: geometry::Geometry,
 }
 
 #[derive(Clone, Copy)]
@@ -129,11 +188,12 @@ struct Array {
     components: u32,
     stride: u32,
     address: u32,
+    buffer: u32,
 }
 
 impl Gles {
     pub(crate) fn install(cpu: &mut Cpu) {
-        for &(address, _) in HOOKS {
+        for &(address, _) in HOOKS.iter().chain(shader::HOOKS).chain(geometry::HOOKS) {
             cpu.breaks.insert(address);
             cpu.mark(address);
         }
@@ -144,15 +204,30 @@ impl Gles {
     }
 
     pub(crate) fn take_frame(&mut self) -> Option<DisplayFrame> {
-        self.frame.take()
+        let frame = self.frame.take()?;
+        self.latest_frame = Some(frame.clone());
+        Some(frame)
+    }
+
+    pub(crate) fn latest_frame(&self) -> Option<&DisplayFrame> {
+        self.latest_frame.as_ref()
     }
 
     pub(crate) fn capture(&mut self) {
         self.capturing = true;
     }
 
-    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, thread: u32) -> io::Result<Option<u32>> {
-        let Some((_, operation)) = HOOKS.iter().find(|(address, _)| *address == cpu.st.r[15])
+    pub(crate) fn invoke(
+        &mut self,
+        cpu: &mut Cpu,
+        vm: &mut Vm,
+        thread: u32,
+    ) -> io::Result<Option<u32>> {
+        let Some((_, operation)) = HOOKS
+            .iter()
+            .chain(shader::HOOKS)
+            .chain(geometry::HOOKS)
+            .find(|(address, _)| *address == cpu.st.r[15])
         else {
             return Err(io::Error::other("unhandled guest breakpoint"));
         };
@@ -161,7 +236,7 @@ impl Gles {
         let current = self.current.get(&thread).copied().unwrap_or(0);
         let result = match operation {
             Operation::Initialize | Operation::InitializeShared => {
-                if argument != 1
+                if !matches!(argument, 1 | 2)
                     || receiver == 0
                     || matches!(operation, Operation::InitializeShared) && layer != 0
                 {
@@ -173,56 +248,63 @@ impl Gles {
                 if self.contexts.len() >= 8 {
                     return Ok(Some(0));
                 }
-                if self.host.is_none() {
-                    self.host = Some(Host::open()?);
+                let host_index = (argument - 1) as usize;
+                if self.hosts[host_index].is_none() {
+                    self.hosts[host_index] = Some(Host::open(argument)?);
                 }
-                let Some(handle) = self.host.as_ref().and_then(Host::create_context) else {
-                    return Err(io::Error::other(
-                        "cannot initialize an OpenGL ES 1.1 context on this host",
-                    ));
+                let Some(handle) = self.hosts[host_index]
+                    .as_ref()
+                    .and_then(Host::create_context)
+                else {
+                    return Err(io::Error::other(format!(
+                        "cannot initialize an OpenGL ES {argument} context on this host",
+                    )));
                 };
                 self.contexts.insert(
                     receiver,
                     Context {
                         handle,
+                        host_index,
                         drawable: false,
                         default_surface: false,
                         error: 0,
                         arrays: [None; 3],
                         enabled: [false; 3],
+                        unpack_alignment: 4,
+                        geometry: geometry::Geometry::default(),
                     },
                 );
                 receiver
             }
             Operation::SetCurrent => {
-                let Some(host) = self.host.as_mut() else {
+                if self.hosts.iter().all(Option::is_none) {
                     return Ok(None);
-                };
-                let handle = if argument == 0 {
-                    ptr::null_mut()
+                }
+                let switched = if argument == 0 {
+                    deactivate(&mut self.hosts, &mut self.active_host)
                 } else if let Some(context) = self.contexts.get(&argument) {
-                    context.handle
+                    activate(&mut self.hosts, &mut self.active_host, context)
                 } else {
                     self.current.remove(&thread);
-                    host.make_current(ptr::null_mut());
+                    deactivate(&mut self.hosts, &mut self.active_host);
                     return Ok(None);
                 };
-                if !host.make_current(handle) {
+                if !switched {
                     return Ok(Some(0));
                 }
                 self.current.insert(thread, argument);
                 1
             }
             Operation::Current => {
-                if self.host.is_some() {
+                if self.hosts.iter().any(Option::is_some) {
                     current
                 } else {
                     return Ok(None);
                 }
             }
             Operation::Api => {
-                if self.contexts.contains_key(&receiver) {
-                    1
+                if let Some(context) = self.contexts.get(&receiver) {
+                    context.host_index as u32 + 1
                 } else {
                     return Ok(None);
                 }
@@ -230,7 +312,14 @@ impl Gles {
             Operation::Deallocate => {
                 if let Some(context) = self.contexts.remove(&receiver) {
                     self.current.retain(|_, object| *object != receiver);
-                    self.host.as_mut().unwrap().destroy_context(context.handle);
+                    self.hosts[context.host_index]
+                        .as_mut()
+                        .unwrap()
+                        .destroy_context(context.handle);
+                    if self.contexts.is_empty() {
+                        self.frame = None;
+                        self.latest_frame = None;
+                    }
                 }
                 return Ok(None); // The Objective-C object itself is released by the original method.
             }
@@ -238,10 +327,10 @@ impl Gles {
                 let Some(context) = self.contexts.get_mut(&current) else {
                     return Ok(None);
                 };
-                let host = self.host.as_mut().unwrap();
-                if !host.make_current(context.handle) {
+                if !activate(&mut self.hosts, &mut self.active_host, context) {
                     return Ok(Some(context.reject()));
                 }
+                let host = self.hosts[context.host_index].as_ref().unwrap();
                 if matches!(operation, Operation::Storage | Operation::Present) {
                     if receiver != current || argument != RENDERBUFFER {
                         return Ok(Some(0));
@@ -252,12 +341,23 @@ impl Gles {
                         && context.framebuffer_status(host, FRAMEBUFFER)? == FRAMEBUFFER_COMPLETE
                     {
                         if self.capturing {
-                            self.frame = Some(read_drawable(host)?);
+                            self.frame = Some(read_drawable(host, context.host_index as u32 + 1)?);
                         }
                         1
                     } else {
                         0
                     }
+                } else if matches!(operation, Operation::String) {
+                    let index = match receiver {
+                        0x1f00..=0x1f03 => (receiver - 0x1f00) as usize,
+                        0x8b8c if context.host_index == 1 => 4,
+                        _ => return Ok(Some(context.reject())),
+                    };
+                    let strings = &mut self.strings[context.host_index];
+                    if strings[0] == 0 {
+                        *strings = strings_for_api(context.host_index, &mut cpu.mem, vm)?;
+                    }
+                    strings[index]
                 } else {
                     context.call(host, *operation, parts, cpu.st.r[13], &mut cpu.mem)?
                 }
@@ -267,14 +367,73 @@ impl Gles {
     }
 }
 
+fn strings_for_api(index: usize, memory: &mut Memory, vm: &mut Vm) -> io::Result<[u32; 5]> {
+    let (version, extensions, shader): (&[u8], &[u8], &[u8]) = if index == 0 {
+        (b"OpenGL ES-CM 1.1\0", b"GL_OES_framebuffer_object\0", b"\0")
+    } else {
+        (b"OpenGL ES 2.0\0", b"\0", b"OpenGL ES GLSL ES 1.00\0")
+    };
+    let values = [
+        b"PortQuarry\0".as_slice(),
+        b"Host OpenGL\0",
+        version,
+        extensions,
+        shader,
+    ];
+    let length = values.iter().map(|value| value.len() as u32).sum();
+    let address = vm.allocate(memory, length, 3).map_err(|error| {
+        io::Error::other(format!(
+            "cannot allocate guest OpenGL strings: errno {error}"
+        ))
+    })?;
+    let mut strings = [0; 5];
+    let mut cursor = address;
+    for (slot, value) in strings.iter_mut().zip(values) {
+        if !memory.write_raw(cursor, value) {
+            return Err(io::Error::other("cannot write guest OpenGL strings"));
+        }
+        *slot = cursor;
+        cursor += value.len() as u32;
+    }
+    vm.protect(memory, address, length, 1).map_err(|error| {
+        io::Error::other(format!(
+            "cannot protect guest OpenGL strings: errno {error}"
+        ))
+    })?;
+    Ok(strings)
+}
+
 impl Drop for Gles {
     fn drop(&mut self) {
-        if let Some(host) = self.host.as_mut() {
-            for (_, context) in self.contexts.drain() {
-                host.destroy_context(context.handle);
-            }
+        for (_, context) in self.contexts.drain() {
+            self.hosts[context.host_index]
+                .as_mut()
+                .unwrap()
+                .destroy_context(context.handle);
         }
     }
+}
+
+fn deactivate(hosts: &mut [Option<Host>; 2], active: &mut Option<usize>) -> bool {
+    if let Some(index) = *active {
+        if !hosts[index].as_mut().unwrap().make_current(ptr::null_mut()) {
+            return false;
+        }
+        *active = None;
+    }
+    true
+}
+
+fn activate(hosts: &mut [Option<Host>; 2], active: &mut Option<usize>, context: &Context) -> bool {
+    let index = context.host_index;
+    if *active != Some(index) && !deactivate(hosts, active) {
+        return false;
+    }
+    if !hosts[index].as_mut().unwrap().make_current(context.handle) {
+        return false;
+    }
+    *active = Some(index);
+    true
 }
 
 fn symbol<T: Copy>(host: &Host, name: &CStr) -> io::Result<T> {
@@ -309,6 +468,9 @@ macro_rules! fbo {
     }};
 }
 
+mod geometry;
+mod shader;
+
 impl Context {
     fn reject(&mut self) -> u32 {
         if self.error == 0 {
@@ -323,6 +485,7 @@ impl Context {
             self.error = pending;
         }
         self.drawable = false;
+        let (width, height) = drawable_extent(self.host_index as u32 + 1);
         // RGBA8 is optional in GLES 1.1. Fall back to its required RGBA4 format on those drivers.
         for format in [0x8058, 0x8056] {
             fbo!(
@@ -332,8 +495,8 @@ impl Context {
                 (u32, u32, i32, i32),
                 RENDERBUFFER,
                 format,
-                WIDTH,
-                HEIGHT
+                width,
+                height
             );
             if gl!(host, c"glGetError", () -> u32) == 0 {
                 self.drawable = true;
@@ -403,12 +566,44 @@ impl Context {
                 c,
                 d
             ),
+            ConnectTexture => {
+                let Some([level]) = words(memory, stack) else {
+                    return Ok(self.reject());
+                };
+                fbo!(
+                    host,
+                    c"glFramebufferTexture2DEXT",
+                    c"glFramebufferTexture2DOES",
+                    (u32, u32, u32, u32, i32),
+                    a,
+                    b,
+                    c,
+                    d,
+                    level as i32
+                );
+            }
             CheckFramebuffer => return self.framebuffer_status(host, a),
+            RenderbufferStorage => {
+                if c > 4096 || d > 4096 {
+                    return Ok(self.reject());
+                }
+                fbo!(
+                    host,
+                    c"glRenderbufferStorageEXT",
+                    c"glRenderbufferStorageOES",
+                    (u32, u32, i32, i32),
+                    a,
+                    b,
+                    c as i32,
+                    d as i32
+                );
+            }
             RenderbufferParameter => {
                 let value = if self.default_surface {
+                    let (width, height) = drawable_extent(self.host_index as u32 + 1);
                     match b {
-                        0x8d42 => WIDTH,
-                        0x8d43 => HEIGHT,
+                        0x8d42 => width,
+                        0x8d43 => height,
                         0x8d44 => 0x8058,
                         _ => return Ok(self.reject()),
                     }
@@ -469,8 +664,24 @@ impl Context {
                 f32::from_bits(c),
                 f32::from_bits(d)
             ),
+            Color => gl!(
+                host,
+                c"glColor4f",
+                (f32, f32, f32, f32),
+                f32::from_bits(a),
+                f32::from_bits(b),
+                f32::from_bits(c),
+                f32::from_bits(d)
+            ),
             MatrixMode => gl!(host, c"glMatrixMode", (u32), a),
             Identity => gl!(host, c"glLoadIdentity", ()),
+            LoadMatrix => {
+                let Some(matrix) = words::<16>(memory, a).map(|matrix| matrix.map(f32::from_bits))
+                else {
+                    return Ok(self.reject());
+                };
+                gl!(host, c"glLoadMatrixf", (*const f32), matrix.as_ptr());
+            }
             Ortho => {
                 let Some([e, f]) = words(memory, stack) else {
                     return Ok(self.reject());
@@ -511,12 +722,76 @@ impl Context {
                 c as i32,
                 d as i32
             ),
+            Scissor => gl!(
+                host,
+                c"glScissor",
+                (i32, i32, i32, i32),
+                a as i32,
+                b as i32,
+                c as i32,
+                d as i32
+            ),
             Blend => gl!(host, c"glBlendFunc", (u32, u32), a, b),
+            BlendSeparate => gl!(
+                host,
+                c"glBlendFuncSeparate",
+                (u32, u32, u32, u32),
+                a,
+                b,
+                c,
+                d
+            ),
+            ColorMask => gl!(
+                host,
+                c"glColorMask",
+                (u8, u8, u8, u8),
+                a as u8,
+                b as u8,
+                c as u8,
+                d as u8
+            ),
+            DepthFunc => gl!(host, c"glDepthFunc", (u32), a),
+            DepthMask => gl!(host, c"glDepthMask", (u8), a as u8),
+            ClearDepth if cfg!(target_os = "macos") => {
+                gl!(host, c"glClearDepth", (f64), f64::from(f32::from_bits(a)))
+            }
+            ClearDepth => gl!(host, c"glClearDepthf", (f32), f32::from_bits(a)),
+            CullFace => gl!(host, c"glCullFace", (u32), a),
+            FrontFace => gl!(host, c"glFrontFace", (u32), a),
+            StencilFunc => gl!(host, c"glStencilFunc", (u32, i32, u32), a, b as i32, c),
+            StencilOpSeparate => gl!(
+                host,
+                c"glStencilOpSeparate",
+                (u32, u32, u32, u32),
+                a,
+                b,
+                c,
+                d
+            ),
+            ActiveTexture => gl!(host, c"glActiveTexture", (u32), a),
+            ClientActiveTexture => gl!(host, c"glClientActiveTexture", (u32), a),
             Enable => gl!(host, c"glEnable", (u32), a),
             Disable => gl!(host, c"glDisable", (u32), a),
             BindTexture => gl!(host, c"glBindTexture", (u32, u32), a, b),
             TextureParameter => gl!(host, c"glTexParameteri", (u32, u32, i32), a, b, c as i32),
-            UploadTexture => self.upload(host, parts, stack, memory)?,
+            TextureEnvironment => gl!(host, c"glTexEnvi", (u32, u32, i32), a, b, c as i32),
+            UploadTexture | UpdateTexture => self.upload(
+                host,
+                parts,
+                stack,
+                memory,
+                matches!(operation, UpdateTexture),
+            )?,
+            CompressedTexture => self.upload_compressed(host, parts, stack, memory)?,
+            PixelStore => {
+                if !matches!(a, 0x0d05 | 0x0cf5) || !matches!(b, 1 | 2 | 4 | 8) {
+                    return Ok(self.reject());
+                }
+                if a == 0x0cf5 {
+                    self.unpack_alignment = b;
+                }
+                gl!(host, c"glPixelStorei", (u32, i32), a, b as i32);
+            }
             VertexPointer | ColorPointer | TexcoordPointer => {
                 let index = match operation {
                     VertexPointer => 0,
@@ -543,6 +818,7 @@ impl Context {
                     components: a * component_size,
                     stride: if c == 0 { a * component_size } else { c },
                     address: d,
+                    buffer: self.geometry.vertex_buffer(),
                 });
             }
             EnableArray | DisableArray => {
@@ -560,7 +836,65 @@ impl Context {
                 }
                 self.enabled[index] = enabled;
             }
-            DrawArrays => self.draw(host, a, b, c, memory)?,
+            DrawArrays => geometry::draw(self, host, a, b, c, None, memory)?,
+            Integer => {
+                if let Some(value) = self.geometry.binding(a) {
+                    if memory.write32(b, value).is_err() {
+                        return Ok(self.reject());
+                    }
+                    return Ok(0);
+                }
+                let count = match a {
+                    0x0ba2 | 0x0c10 => 4,          // Viewport, scissor box.
+                    0x0d3a | 0x846d | 0x846e => 2, // Viewport dimensions and size ranges.
+                    0x0ba0
+                    | 0x0d05
+                    | 0x0cf5
+                    | 0x0d33
+                    | 0x0d52..=0x0d57
+                    | 0x0d31
+                    | 0x0d32
+                    | 0x0d36
+                    | 0x0d38
+                    | 0x8069
+                    | 0x84e0..=0x84e2
+                    | 0x8894
+                    | 0x8895
+                    | 0x8869
+                    | 0x8872
+                    | 0x8b4d
+                    | 0x8b4c
+                    | 0x8b4a
+                    | 0x8b4b
+                    | 0x8b49
+                    | 0x8b4f
+                    | 0x8b8d
+                    | 0x8ca6
+                    | 0x8ca7
+                    | 0x8d57
+                    | 0x8dfb..=0x8dfd => 1,
+                    _ => return Ok(self.reject()),
+                };
+                let mut values = [0i32; 4];
+                gl!(
+                    host,
+                    c"glGetIntegerv",
+                    (u32, *mut i32),
+                    a,
+                    values.as_mut_ptr()
+                );
+                let data: Vec<_> = values[..count]
+                    .iter()
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
+                if !memory.write_raw(b, &data) {
+                    return Ok(self.reject());
+                }
+            }
+            Shader(operation) => return shader::call(self, host, operation, parts, memory),
+            Geometry(operation) => {
+                return geometry::call(self, host, operation, parts, stack, memory)
+            }
             Error => {
                 let stored = std::mem::take(&mut self.error);
                 return Ok(if stored != 0 {
@@ -577,115 +911,177 @@ impl Context {
     fn upload(
         &mut self,
         host: &Host,
-        [target, level, internal, width]: [u32; 4],
+        [target, level, third, fourth]: [u32; 4],
         stack: u32,
         memory: &Memory,
+        sub_image: bool,
     ) -> io::Result<()> {
-        let Some([height, border, format, kind, pointer]) = words(memory, stack) else {
+        let Some([fifth, sixth, format, kind, pointer]) = words(memory, stack) else {
             self.reject();
             return Ok(());
         };
+        let (width, height) = if sub_image {
+            (fifth, sixth)
+        } else {
+            (fourth, fifth)
+        };
+        let element = match (format, kind) {
+            (0x1906 | 0x1909, UNSIGNED_BYTE) => 1, // ALPHA, LUMINANCE.
+            (0x190a, UNSIGNED_BYTE) => 2,          // LUMINANCE_ALPHA.
+            (0x1907, UNSIGNED_BYTE) => 3,          // RGB.
+            (RGBA | 0x80e1, UNSIGNED_BYTE) => 4,   // RGBA, BGRA.
+            (0x1907, 0x8363) | (RGBA, 0x8033 | 0x8034) => 2, // Packed 16-bit pixels.
+            _ => 0,
+        };
         if target != 0x0de1
-            || format != RGBA
-            || kind != UNSIGNED_BYTE
-            || width > 2048
-            || height > 2048
+            || element == 0
+            || width > 4096
+            || height > 4096
+            || !sub_image && sixth != 0
+            || sub_image && pointer == 0 && width != 0 && height != 0
         {
             self.reject();
             return Ok(());
         }
+        let row = width * element;
+        let stride = row.next_multiple_of(self.unpack_alignment);
+        let length = if width == 0 || height == 0 {
+            0
+        } else {
+            (height - 1) * stride + row
+        };
+        if length as usize > MAX_TRANSFER {
+            self.reject();
+            return Ok(());
+        }
         let mut data = Vec::new();
-        let bytes = if pointer == 0 {
+        let bytes = if pointer == 0 || length == 0 {
             ptr::null()
         } else {
-            data.resize((width * height * 4) as usize, 0);
+            data.resize(length as usize, 0);
             if !memory.read_raw(pointer, &mut data) {
                 self.reject();
                 return Ok(());
             }
+            if format == 0x80e1 {
+                for line in data.chunks_mut(stride as usize) {
+                    for pixel in line[..row as usize].as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                }
+            }
             data.as_ptr().cast()
         };
+        let format = if format == 0x80e1 { RGBA } else { format };
+        if sub_image {
+            gl!(
+                host,
+                c"glTexSubImage2D",
+                (u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
+                target,
+                level as i32,
+                third as i32,
+                fourth as i32,
+                width as i32,
+                height as i32,
+                format,
+                kind,
+                bytes
+            );
+        } else {
+            let internal = if third == 0x80e1 { RGBA } else { third };
+            gl!(
+                host,
+                c"glTexImage2D",
+                (u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
+                target,
+                level as i32,
+                internal as i32,
+                width as i32,
+                height as i32,
+                0,
+                format,
+                kind,
+                bytes
+            );
+        }
+        Ok(())
+    }
+
+    fn upload_compressed(
+        &mut self,
+        host: &Host,
+        [target, level, format, width]: [u32; 4],
+        stack: u32,
+        memory: &Memory,
+    ) -> io::Result<()> {
+        let Some([height, border, length, address]) = words(memory, stack) else {
+            self.reject();
+            return Ok(());
+        };
+        if target != 0x0de1
+            || border != 0
+            || !matches!(format, 0x8c00..=0x8c03)
+            || !width.is_power_of_two()
+            || !height.is_power_of_two()
+            || width > 4096
+            || height > 4096
+        {
+            self.reject();
+            return Ok(());
+        }
+        let two_bits = format & 1 != 0;
+        let alpha = format & 2 != 0;
+        let padded_width = width.max(if two_bits { 16 } else { 8 }) as usize;
+        let padded_height = height.max(8) as usize;
+        let pixels = padded_width * padded_height;
+        if pixels * 4 > MAX_TRANSFER || length as usize != pixels / if two_bits { 4 } else { 2 } {
+            self.reject();
+            return Ok(());
+        }
+        let mut source = vec![0; length as usize];
+        let mut decoded = vec![0; pixels];
+        if !memory.read_raw(address, &mut source)
+            || texture2ddecoder::decode_pvrtc(
+                &source,
+                padded_width,
+                padded_height,
+                &mut decoded,
+                two_bits,
+            )
+            .is_err()
+        {
+            self.reject();
+            return Ok(());
+        }
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for row in decoded.chunks_exact(padded_width).take(height as usize) {
+            for &pixel in &row[..width as usize] {
+                let [blue, green, red, opacity] = pixel.to_le_bytes();
+                rgba.extend([red, green, blue, if alpha { opacity } else { 255 }]);
+            }
+        }
+        gl!(host, c"glPixelStorei", (u32, i32), 0x0cf5, 1);
         gl!(
             host,
             c"glTexImage2D",
             (u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
             target,
             level as i32,
-            internal as i32,
+            RGBA as i32,
             width as i32,
             height as i32,
-            border as i32,
-            format,
-            kind,
-            bytes
+            0,
+            RGBA,
+            UNSIGNED_BYTE,
+            rgba.as_ptr().cast()
         );
-        Ok(())
-    }
-
-    fn draw(
-        &mut self,
-        host: &Host,
-        mode: u32,
-        first: u32,
-        count: u32,
-        memory: &Memory,
-    ) -> io::Result<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        if count > 65_536 || !self.enabled[0] {
-            self.reject();
-            return Ok(());
-        }
-        let mut backing = Vec::new();
-        for (index, array) in self.arrays.into_iter().enumerate() {
-            if !self.enabled[index] {
-                continue;
-            }
-            let Some(array) = array else {
-                self.reject();
-                return Ok(());
-            };
-            let address = first
-                .checked_mul(array.stride)
-                .and_then(|offset| array.address.checked_add(offset));
-            let bytes = (count - 1)
-                .checked_mul(array.stride)
-                .and_then(|size| size.checked_add(array.components));
-            let (Some(address), Some(bytes)) = (address, bytes) else {
-                self.reject();
-                return Ok(());
-            };
-            if bytes as usize > MAX_TRANSFER {
-                self.reject();
-                return Ok(());
-            }
-            let mut data = vec![0; bytes as usize];
-            if !memory.read_raw(address, &mut data) {
-                self.reject();
-                return Ok(());
-            }
-            backing.push((index, array, data));
-        }
-        for (index, array, data) in &backing {
-            let name = [c"glVertexPointer", c"glColorPointer", c"glTexCoordPointer"][*index];
-            let pointer: unsafe extern "C" fn(i32, u32, i32, *const c_void) = symbol(host, name)?;
-            unsafe {
-                pointer(
-                    array.count as i32,
-                    array.format,
-                    array.stride as i32,
-                    data.as_ptr().cast(),
-                )
-            };
-        }
         gl!(
             host,
-            c"glDrawArrays",
-            (u32, i32, i32),
-            mode,
-            0,
-            count as i32
+            c"glPixelStorei",
+            (u32, i32),
+            0x0cf5,
+            self.unpack_alignment as i32
         );
         Ok(())
     }
@@ -709,16 +1105,17 @@ fn framebuffer_status(host: &Host, target: u32) -> io::Result<u32> {
     )
 }
 
-fn read_drawable(host: &Host) -> io::Result<DisplayFrame> {
-    let mut buffer = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
+fn read_drawable(host: &Host, api: u32) -> io::Result<DisplayFrame> {
+    let (drawable_width, drawable_height) = drawable_extent(api);
+    let mut buffer = vec![0u8; (drawable_width * drawable_height * 4) as usize];
     gl!(
         host,
         c"glReadPixels",
         (i32, i32, i32, i32, u32, u32, *mut c_void),
         0,
         0,
-        WIDTH,
-        HEIGHT,
+        drawable_width,
+        drawable_height,
         RGBA,
         UNSIGNED_BYTE,
         buffer.as_mut_ptr().cast()
@@ -727,13 +1124,18 @@ fn read_drawable(host: &Host) -> io::Result<DisplayFrame> {
     let height = HEIGHT as u32 * 2;
     let row_pixels = width as usize;
     let mut argb = Vec::with_capacity(row_pixels * height as usize);
-    for row in buffer.chunks_exact(WIDTH as usize * 4).rev() {
+    for row in buffer.chunks_exact(drawable_width as usize * 4).rev() {
         let start = argb.len();
         for &[red, green, blue, _] in row.as_chunks::<4>().0 {
             let pixel = u32::from_be_bytes([255, red, green, blue]);
-            argb.extend_from_slice(&[pixel, pixel]);
+            argb.push(pixel);
+            if api == 1 {
+                argb.push(pixel);
+            }
         }
-        argb.extend_from_within(start..start + row_pixels);
+        if api == 1 {
+            argb.extend_from_within(start..start + row_pixels);
+        }
     }
     Ok(DisplayFrame::new(width, height, argb))
 }

@@ -1,0 +1,288 @@
+use super::{symbol, words, Context, Host, Operation as Hook};
+use pqcpu::mem::Memory;
+use std::ffi::c_char;
+use std::io;
+
+const MAX_SHADER_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    CreateProgram,
+    CreateShader,
+    Source,
+    Compile,
+    Attach,
+    Link,
+    Use,
+    DeleteProgram,
+    DeleteShader,
+    GetShader,
+    GetProgram,
+    ShaderLog,
+    ProgramLog,
+    AttributeBinding,
+    AttributeLocation,
+    UniformLocation,
+    UniformFloat,
+    UniformInteger,
+    UniformVector(usize),
+    UniformMatrix,
+}
+
+pub(super) const HOOKS: &[(u32, Hook)] = &[
+    (0x36a61974, Hook::Shader(Operation::CreateShader)),
+    (0x36a61998, Hook::Shader(Operation::Source)),
+    (0x36a619c4, Hook::Shader(Operation::Compile)),
+    (0x36a619e0, Hook::Shader(Operation::CreateProgram)),
+    (0x36a61a00, Hook::Shader(Operation::Attach)),
+    (0x36a61a1c, Hook::Shader(Operation::Link)),
+    (0x36a61a38, Hook::Shader(Operation::Use)),
+    (0x36a61a54, Hook::Shader(Operation::DeleteProgram)),
+    (0x36a6193c, Hook::Shader(Operation::DeleteShader)),
+    (0x36a61dd8, Hook::Shader(Operation::GetShader)),
+    (0x36a61df8, Hook::Shader(Operation::GetProgram)),
+    (0x36a61e44, Hook::Shader(Operation::ShaderLog)),
+    (0x36a61e70, Hook::Shader(Operation::ProgramLog)),
+    (0x36a61f64, Hook::Shader(Operation::AttributeBinding)),
+    (0x36a61fc0, Hook::Shader(Operation::AttributeLocation)),
+    (0x36a61e9c, Hook::Shader(Operation::UniformLocation)),
+    (0x36a61a8c, Hook::Shader(Operation::UniformFloat)),
+    (0x36a61b74, Hook::Shader(Operation::UniformInteger)),
+    (0x36a61c2c, Hook::Shader(Operation::UniformVector(2))),
+    (0x36a61c4c, Hook::Shader(Operation::UniformVector(3))),
+    (0x36a61c6c, Hook::Shader(Operation::UniformVector(4))),
+    (0x36a61d64, Hook::Shader(Operation::UniformMatrix)),
+];
+
+pub(super) fn call(
+    context: &mut Context,
+    host: &Host,
+    operation: Operation,
+    [a, b, c, d]: [u32; 4],
+    memory: &mut Memory,
+) -> io::Result<u32> {
+    use Operation::*;
+    match operation {
+        CreateProgram => return Ok(gl!(host, c"glCreateProgram", () -> u32)),
+        CreateShader => return Ok(gl!(host, c"glCreateShader", (u32) -> u32, a)),
+        Compile => gl!(host, c"glCompileShader", (u32), a),
+        Attach => gl!(host, c"glAttachShader", (u32, u32), a, b),
+        Link => gl!(host, c"glLinkProgram", (u32), a),
+        Use => gl!(host, c"glUseProgram", (u32), a),
+        DeleteProgram => gl!(host, c"glDeleteProgram", (u32), a),
+        DeleteShader => gl!(host, c"glDeleteShader", (u32), a),
+        Source => {
+            let Some(source) = shader_source(memory, b, c, d) else {
+                return Ok(context.reject());
+            };
+            let source = if cfg!(target_os = "macos") {
+                desktop_source(&source)
+            } else {
+                source
+            };
+            let length = source.len() as i32;
+            let pointer = source.as_ptr().cast::<c_char>();
+            gl!(
+                host,
+                c"glShaderSource",
+                (u32, i32, *const *const c_char, *const i32),
+                a,
+                1,
+                &pointer,
+                &length
+            );
+        }
+        GetShader | GetProgram => {
+            let function = if matches!(operation, GetShader) {
+                c"glGetShaderiv"
+            } else {
+                c"glGetProgramiv"
+            };
+            let get: unsafe extern "C" fn(u32, u32, *mut i32) = symbol(host, function)?;
+            let mut value = 0;
+            unsafe { get(a, b, &mut value) };
+            if memory.write32(c, value as u32).is_err() {
+                return Ok(context.reject());
+            }
+        }
+        ShaderLog | ProgramLog => {
+            if b as usize > MAX_SHADER_BYTES {
+                return Ok(context.reject());
+            }
+            let function = if matches!(operation, ShaderLog) {
+                c"glGetShaderInfoLog"
+            } else {
+                c"glGetProgramInfoLog"
+            };
+            let get: unsafe extern "C" fn(u32, i32, *mut i32, *mut c_char) =
+                symbol(host, function)?;
+            let mut bytes = vec![0u8; b as usize];
+            let mut length = 0;
+            unsafe { get(a, b as i32, &mut length, bytes.as_mut_ptr().cast()) };
+            let written = (length.max(0) as usize + 1).min(bytes.len());
+            if (written != 0 && !memory.write_raw(d, &bytes[..written]))
+                || (c != 0 && memory.write32(c, length as u32).is_err())
+            {
+                return Ok(context.reject());
+            }
+        }
+        AttributeBinding | AttributeLocation | UniformLocation => {
+            let address = if matches!(operation, AttributeBinding) {
+                c
+            } else {
+                b
+            };
+            let mut name = Vec::new();
+            if !append_string(memory, address, 1024, &mut name) {
+                context.reject();
+                return Ok(if matches!(operation, AttributeBinding) {
+                    0
+                } else {
+                    u32::MAX
+                });
+            }
+            name.push(0);
+            let name = name.as_ptr().cast::<c_char>();
+            match operation {
+                AttributeBinding => gl!(
+                    host,
+                    c"glBindAttribLocation",
+                    (u32, u32, *const c_char),
+                    a,
+                    b,
+                    name
+                ),
+                AttributeLocation => {
+                    return Ok(
+                        gl!(host, c"glGetAttribLocation", (u32, *const c_char) -> i32, a, name)
+                            as u32,
+                    )
+                }
+                _ => {
+                    return Ok(
+                        gl!(host, c"glGetUniformLocation", (u32, *const c_char) -> i32, a, name)
+                            as u32,
+                    )
+                }
+            }
+        }
+        UniformFloat => gl!(
+            host,
+            c"glUniform1f",
+            (i32, f32),
+            a as i32,
+            f32::from_bits(b)
+        ),
+        UniformInteger => gl!(host, c"glUniform1i", (i32, i32), a as i32, b as i32),
+        UniformVector(_) | UniformMatrix => {
+            let (components, address) = match operation {
+                UniformVector(components) => (components, c),
+                _ if c == 0 => (16, d),
+                _ => return Ok(context.reject()),
+            };
+            if b > 4096 {
+                return Ok(context.reject());
+            }
+            let mut values = vec![0u8; b as usize * components * 4];
+            if !values.is_empty() && !memory.read_raw(address, &mut values) {
+                return Ok(context.reject());
+            }
+            let values: Vec<_> = values
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|value| f32::from_le_bytes(*value))
+                .collect();
+            if components == 16 {
+                gl!(
+                    host,
+                    c"glUniformMatrix4fv",
+                    (i32, i32, u8, *const f32),
+                    a as i32,
+                    b as i32,
+                    0,
+                    values.as_ptr()
+                );
+            } else {
+                let function = match components {
+                    2 => c"glUniform2fv",
+                    3 => c"glUniform3fv",
+                    _ => c"glUniform4fv",
+                };
+                let upload: unsafe extern "C" fn(i32, i32, *const f32) = symbol(host, function)?;
+                unsafe { upload(a as i32, b as i32, values.as_ptr()) };
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn shader_source(memory: &Memory, count: u32, addresses: u32, lengths: u32) -> Option<Vec<u8>> {
+    if !(1..=128).contains(&count) {
+        return None;
+    }
+    let mut source = Vec::new();
+    for index in 0..count {
+        let [address] = words(memory, addresses.checked_add(index * 4)?)?;
+        let length = if lengths == 0 {
+            -1
+        } else {
+            let [length] = words(memory, lengths.checked_add(index * 4)?)?;
+            length as i32
+        };
+        if length < 0 {
+            if !append_string(memory, address, MAX_SHADER_BYTES, &mut source) {
+                return None;
+            }
+        } else {
+            let start = source.len();
+            let end = start + length as usize;
+            if end > MAX_SHADER_BYTES {
+                return None;
+            }
+            source.resize(end, 0);
+            if !memory.read_raw(address, &mut source[start..]) {
+                return None;
+            }
+        }
+    }
+    Some(source)
+}
+
+fn append_string(memory: &Memory, address: u32, limit: usize, output: &mut Vec<u8>) -> bool {
+    if address == 0 {
+        return false;
+    }
+    for index in 0..limit.saturating_sub(output.len()) {
+        let mut byte = [0u8];
+        let Some(address) = address.checked_add(index as u32) else {
+            return false;
+        };
+        if !memory.read_raw(address, &mut byte) {
+            return false;
+        }
+        if byte[0] == 0 {
+            return true;
+        }
+        output.push(byte[0]);
+    }
+    false
+}
+
+fn desktop_source(source: &[u8]) -> Vec<u8> {
+    let mut output = b"#version 120\n#define highp\n#define mediump\n#define lowp\n".to_vec();
+    for line in source.split_inclusive(|&byte| byte == b'\n') {
+        let trimmed = line.trim_ascii_start();
+        if trimmed.starts_with(b"#version") {
+            continue;
+        }
+        if trimmed.starts_with(b"precision ") {
+            if let Some(end) = line.iter().position(|&byte| byte == b';') {
+                output.extend_from_slice(&line[end + 1..]);
+                continue;
+            }
+        }
+        output.extend_from_slice(line);
+    }
+    output
+}

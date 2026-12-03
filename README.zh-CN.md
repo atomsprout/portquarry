@@ -26,6 +26,8 @@
 
 在手机上下载 APK 并打开。若 Android 提示授权，请允许打开该文件的浏览器或文件管理器安装应用。
 
+设置好 iOS 6 后，在 **PortQuarry Settings → Open IPA…** 选择设备上的 IPA，即可运行兼容的 32 位 iOS 应用。
+
 ### 首次启动
 
 1. 打开 PortQuarry，点 **Download iOS 6.0**。应用从 Apple 下载 iPhone 4 GSM 的 **10A403** 固件并在本机解包。下载约 930 MB，安装时请预留约 3.2 GB。

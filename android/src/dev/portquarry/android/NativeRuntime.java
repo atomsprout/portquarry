@@ -19,6 +19,8 @@ final class NativeRuntime {
                                          InstallProgress progress) throws IOException;
     static native void nativeOpenHome(String firmwareRoot, String archive, String scratch, String data,
                                       boolean network) throws IOException;
+    static native void nativeOpenApplication(String firmwareRoot, String archive, String scratch,
+                                             String data, boolean network) throws IOException;
     static native void nativeOpenSystemApp(String firmwareRoot, String data, String identifier,
                                            boolean network, String url) throws IOException;
     static native boolean nativeOpenShortcut(String identifier, boolean network, String url) throws IOException;

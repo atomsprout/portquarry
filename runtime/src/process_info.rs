@@ -22,6 +22,15 @@ impl ProcessInfo {
         self.pid
     }
 
+    pub(crate) fn kinfo_proc(&self) -> [u8; 492] {
+        // Darwin's 32-bit layout, independent of the host word size.
+        let mut info = [0; 492];
+        info[20] = 2; // kp_proc.p_stat: SRUN
+        info[24..28].copy_from_slice(&self.pid.to_le_bytes()); // kp_proc.p_pid
+        info[163..179].copy_from_slice(&self.name); // kp_proc.p_comm
+        info
+    }
+
     pub(crate) fn executable(&self) -> &[u8] {
         &self.path[..self.path.len() - 1]
     }

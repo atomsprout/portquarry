@@ -126,6 +126,17 @@ impl DisplayFrame {
         height: u32,
         stride: u32,
     ) -> Option<Self> {
+        Self::read_bgra_pixels(memory, address, width, height, stride, true)
+    }
+
+    fn read_bgra_pixels(
+        memory: &Memory,
+        address: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        opaque: bool,
+    ) -> Option<Self> {
         let row_length = width.checked_mul(4)?;
         if width == 0 || height == 0 || stride < row_length {
             return None;
@@ -149,9 +160,53 @@ impl DisplayFrame {
             }
         }
         for pixel in &mut argb {
-            *pixel = u32::from_le(*pixel) | 0xff000000;
+            *pixel = u32::from_le(*pixel) | if opaque { 0xff000000 } else { 0 };
         }
         Some(Self::new(width, height, argb))
+    }
+
+    fn with_ui_overlay(mut self, overlay: Option<&Self>) -> Self {
+        let Some(overlay) =
+            overlay.filter(|frame| frame.width == self.width && frame.height == self.height)
+        else {
+            return self;
+        };
+        for (background, &foreground) in std::sync::Arc::make_mut(&mut self.argb)
+            .iter_mut()
+            .zip(overlay.argb.iter())
+        {
+            let [alpha, red, green, blue] = foreground.to_be_bytes();
+            if alpha == 255 {
+                *background = foreground;
+            } else if alpha != 0 {
+                let [_, old_red, old_green, old_blue] = background.to_be_bytes();
+                let blend = |front: u8, back: u8| {
+                    front.saturating_add((u16::from(back) * u16::from(255 - alpha) / 255) as u8)
+                };
+                *background = u32::from_be_bytes([
+                    255,
+                    blend(red, old_red),
+                    blend(green, old_green),
+                    blend(blue, old_blue),
+                ]);
+            }
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::DisplayFrame;
+
+    #[test]
+    fn transparent_ui_pixels_preserve_the_game_display() {
+        let game = DisplayFrame::new(3, 1, vec![0xff004080; 3]);
+        let keyboard = DisplayFrame::new(3, 1, vec![0, 0xfff0f0f0, 0x80800000]);
+        let composed = game.clone().with_ui_overlay(Some(&keyboard));
+
+        assert_eq!(composed.argb.as_slice(), &[0xff004080, 0xfff0f0f0, 0xff801f3f]);
+        assert_eq!(game.argb.as_slice(), &[0xff004080; 3]);
     }
 }
 
@@ -160,6 +215,7 @@ pub struct Process {
     mach: Mach,
     files: Files,
     gles: Gles,
+    gles_overlay: Option<DisplayFrame>,
     openal: Option<OpenAl>,
     sound_enabled: bool,
     firmware: Option<Firmware>,
@@ -359,6 +415,7 @@ impl Process {
             mach,
             files,
             gles: Gles::default(),
+            gles_overlay: None,
             openal: None,
             sound_enabled: true,
             firmware,
@@ -712,8 +769,11 @@ impl Process {
     }
 
     fn take_display_frame(&mut self) -> io::Result<DisplayFrame> {
+        if self.gles.latest_frame().is_none() {
+            self.gles_overlay = None;
+        }
         if let Some(frame) = self.gles.take_frame() {
-            return Ok(frame);
+            return Ok(frame.with_ui_overlay(self.gles_overlay.as_ref()));
         }
         self.mach
             .take_display_frame()
@@ -816,8 +876,20 @@ impl Process {
             if stride != 640 * 4 || self.cpu.st.r[5] == 0 {
                 return Err(io::Error::other("UIKit returned an invalid window bitmap"));
             }
-            let frame = DisplayFrame::read_bgra(&self.cpu.mem, self.cpu.st.r[5], 640, 960, stride)
-                .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
+            let background = self.gles.latest_frame().filter(|_| allow_surfaces);
+            let frame = DisplayFrame::read_bgra_pixels(
+                &self.cpu.mem,
+                self.cpu.st.r[5],
+                640,
+                960,
+                stride,
+                background.is_none(),
+            )
+            .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
+            if let Some(background) = background {
+                self.gles_overlay = frame.argb.iter().any(|pixel| pixel >> 24 != 0).then_some(frame);
+                return Ok(background.clone().with_ui_overlay(self.gles_overlay.as_ref()));
+            }
             if frame.has_color() {
                 return Ok(frame);
             }
@@ -834,7 +906,8 @@ impl Process {
         allow_surfaces: bool,
     ) -> io::Result<Option<u32>> {
         use crate::uikit::{
-            observer_code, APPLICATION_MAIN, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE, OBSERVER_ENTRY,
+            observer_code, APPLICATION_MAIN, FIRST_WINDOW, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE,
+            OBSERVER_ENTRY,
         };
         let start = self.cpu.executed;
         if self.uikit_observer.is_none() {
@@ -907,6 +980,11 @@ impl Process {
             ));
         }
         self.uikit_observer.as_mut().unwrap().interrupted = None;
+        if self.capture_all_windows() {
+            let first_window = address + FIRST_WINDOW;
+            self.cpu.breaks.insert(first_window);
+            self.cpu.mark(first_window);
+        }
         if let Some(camera) = &mut self.camera {
             camera.set_observer(&mut self.cpu, address + OBSERVER_ENTRY);
         } else {
@@ -1129,7 +1207,8 @@ impl Process {
             if matches!(
                 boundary,
                 Boundary::Display(_) | Boundary::AddressOrDisplay(_, _)
-            ) && (self.gles.has_frame() || self.mach.has_display_frame())
+            ) && (self.gles.has_frame()
+                || self.gles.latest_frame().is_none() && self.mach.has_display_frame())
             {
                 return Ok(Completion::Display);
             }
@@ -1209,6 +1288,42 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if let Some(observer) = self.uikit_observer.as_ref().filter(|observer| {
+                    self.capture_all_windows()
+                        && address == observer.address + crate::uikit::FIRST_WINDOW
+                }) {
+                    if self.gles.latest_frame().is_some() {
+                        // The backmost window contains the GL drawable. Its pixels come from the
+                        // host framebuffer, and UIKit supplies the windows layered above it.
+                        let next = if self.cpu.st.r[5] > 1 {
+                            let layer = observer.address + crate::uikit::WINDOW_LAYER;
+                            if self.cpu.breaks.insert(layer) {
+                                self.cpu.mark(layer);
+                            }
+                            self.cpu.st.r[7] = 1;
+                            crate::uikit::NEXT_WINDOW
+                        } else {
+                            crate::uikit::WINDOWS_RENDERED
+                        };
+                        self.cpu.st.r[15] = observer.address + next;
+                    } else {
+                        self.cpu.skip_break = true;
+                    }
+                    continue;
+                }
+                if let Some(observer) = self.uikit_observer.as_ref().filter(|observer| {
+                    self.capture_all_windows()
+                        && address == observer.address + crate::uikit::WINDOW_LAYER
+                }) {
+                    if self.gles.latest_frame().is_some() {
+                        self.cpu.st.r[1] = self.cpu.st.r[6];
+                        self.cpu.st.r[14] = (observer.address + crate::uikit::ADVANCE_WINDOW) | 1;
+                        self.cpu.st.r[15] = observer.address + crate::uikit::RENDER_WINDOW;
+                    } else {
+                        self.cpu.skip_break = true;
+                    }
+                    continue;
+                }
                 #[cfg(target_os = "android")]
                 if address == crate::workspace_snapshot::HOME_DEFERRED_EVENT {
                     if self.scheduler.current.id == 1
@@ -1274,7 +1389,11 @@ impl Process {
                         continue;
                     }
                 }
-                let result = self.gles.invoke(&mut self.cpu, self.scheduler.current.id)?;
+                let result = self.gles.invoke(
+                    &mut self.cpu,
+                    &mut self.vm,
+                    self.scheduler.current.id,
+                )?;
                 if trace {
                     writeln!(
                         stderr,
@@ -1459,6 +1578,7 @@ impl Process {
                     return Err(io::Error::other("guest exited before reaching its entry"))
                 }
                 1 => return Ok(Completion::Exit(args[0] as u8)),
+                2 | 66 => Err(bsd::EPERM), // Guest apps cannot fork or vfork.
                 3 | 396 => self
                     .files
                     .read(&mut self.cpu.mem, args[0], args[1], args[2]),
@@ -1475,6 +1595,14 @@ impl Process {
                 6 | 399 => self.files.close(args[0]),
                 9 => bsd::link(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 10 => bsd::unlink(&self.cpu.mem, self.firmware.as_ref(), args[0]),
+                12 => bsd::guest_path(&self.cpu.mem, args[0]).and_then(|path| {
+                    self.firmware
+                        .as_mut()
+                        .ok_or(ENOENT)?
+                        .change_directory(&path)
+                        .map(|()| 0)
+                        .map_err(bsd::errno)
+                }),
                 15 => bsd::chmod(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 16 => bsd::chown(
                     &self.cpu.mem,
@@ -1485,6 +1613,8 @@ impl Process {
                 ),
                 20 => Ok(self.info.pid()),
                 24 | 25 | 43 | 47 => Ok(bsd::MOBILE_ID),
+                26 if args[0] == 31 => Ok(0), // PT_DENY_ATTACH. Guest ptrace cannot attach.
+                26 => Err(ENOTSUP),
                 28 | 402 => self
                     .files
                     .send_socket_message(&self.cpu.mem, args[..3].try_into().unwrap()),
@@ -1500,6 +1630,10 @@ impl Process {
                 ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 41 => self.files.duplicate(args[0], 0, false),
+                42 => self.files.pipe().map(|[read, write]| {
+                    self.cpu.st.r[1] = write;
+                    read
+                }),
                 46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
                 54 => self
@@ -1636,6 +1770,7 @@ impl Process {
                 202 => bsd::sysctl(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
+                    &self.info,
                     STACK_TOP,
                     args[..6].try_into().unwrap(),
                 ),
@@ -1715,12 +1850,13 @@ impl Process {
                     ),
                     Err(_) => Err(EINVAL),
                 },
-                338 | 340 => bsd::stat64(
+                188 | 190 | 338 | 340 => bsd::stat_path(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
                     args[0],
                     args[1],
-                    number == 338,
+                    matches!(number, 188 | 338),
+                    number < 338,
                 ),
                 339 | 343 => self
                     .files
