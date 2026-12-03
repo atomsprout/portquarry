@@ -57,7 +57,7 @@ pub(crate) fn beach_fmod_verified(base: u32, text: &[u8]) -> bool {
     base == 0x1000
         && text.get(start..start + BEACH_FMOD_SELECTOR_BYTES.len())
             == Some(&BEACH_FMOD_SELECTOR_BYTES)
-        && format!("{:x}", Sha256::digest(text)) == BEACH_TEXT_SHA256
+        && crate::hash::matches_hex(&Sha256::digest(text), BEACH_TEXT_SHA256)
 }
 
 fn fmod_default_selector(image: &Image) -> Option<u32> {

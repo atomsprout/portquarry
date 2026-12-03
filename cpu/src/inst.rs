@@ -82,6 +82,17 @@ pub enum Op {
     Mcr,
     /// VFP and Advanced SIMD; `imm` carries the instruction in its ARM encoding.
     Simd,
+    /// A decoded Advanced SIMD single-precision arithmetic instruction.
+    NeonFloat,
+    /// A decoded Advanced SIMD vector logical instruction.
+    NeonLogic,
+    /// A VFP load or store with an immediate displacement, without writeback.
+    VfpMemory,
+    /// Decoded VFP scalar arithmetic and comparisons.
+    VfpBinary,
+    VfpCompare,
+    /// VMRS APSR_nzcv, FPSCR.
+    VfpFlags,
     // The commonest forms of `Dp`, `Load` and `Store`, picked out when an instruction enters the
     // decode cache. None of them involves the PC, a shift, write-back or (except the compares) flags.
     MovReg,

@@ -36,7 +36,7 @@ pub(crate) fn client(program: &[u8], image: &[u8]) -> Option<Client> {
         SETTINGS => (Client::Settings, SETTINGS_SHA256),
         _ => return None,
     };
-    (format!("{:x}", Sha256::digest(image)) == expected).then_some(client)
+    crate::hash::matches_hex(&Sha256::digest(image), expected).then_some(client)
 }
 
 pub fn start_photo_daemon(firmware: Firmware, trace: bool) -> io::Result<Process> {

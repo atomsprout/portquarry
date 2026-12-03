@@ -7,7 +7,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -650,10 +650,21 @@ impl Firmware {
         }
         let mut cache = File::open(self.resolve(Path::new(CACHE_PATH))?)?;
         let mut hash = Sha256::new();
-        io::copy(&mut cache, &mut hash)?;
+        let mut bytes = [0; 64 * 1024];
+        loop {
+            let count = match cache.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            hash.update(&bytes[..count]);
+        }
         if self.commpage != 0xffff1000
-            || format!("{:x}", hash.finalize())
-                != "8f673493487f9964e0327cea51756c04e2780a7ee3616c09448d46dc04abdf74"
+            || !crate::hash::matches_hex(
+                &hash.finalize(),
+                "8f673493487f9964e0327cea51756c04e2780a7ee3616c09448d46dc04abdf74",
+            )
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

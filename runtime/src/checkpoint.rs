@@ -10,7 +10,9 @@ const SHA256: &str = "21422c65532601a738a2484da89d62e284ade0a3705b5592ad193fc745
 
 pub fn prepare_photo_device(firmware: Firmware, trace: bool) -> io::Result<Firmware> {
     let image = firmware.executable(Path::new(EXECUTABLE))?;
-    if firmware.commpage != 0xffff1000 || format!("{:x}", Sha256::digest(image.bytes())) != SHA256 {
+    if firmware.commpage != 0xffff1000
+        || !crate::hash::matches_hex(&Sha256::digest(image.bytes()), SHA256)
+    {
         return Err(io::Error::other(
             "Photos requires checkpointd from the original iPhone3,1 10A403 firmware",
         ));

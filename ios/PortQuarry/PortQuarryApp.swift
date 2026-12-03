@@ -9,8 +9,9 @@ struct PortQuarryApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     private var keepsScreenOn: Bool {
-        guard scenePhase == .active, case .downloading = installer.stage else { return false }
-        return true
+        guard scenePhase == .active else { return false }
+        if case .downloading = installer.stage { return true }
+        return ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil
     }
 
     var body: some Scene {
@@ -91,6 +92,7 @@ struct ContentView: View {
             .environmentObject(session)
         }
         .onAppear { UpdateChecker.shared.check() }
+        .onChange(of: sound) { _, enabled in session.setSound(enabled) }
         .onChange(of: session.phase) { phase in
             guard phase == .idle else { return }
             let environment = ProcessInfo.processInfo.environment

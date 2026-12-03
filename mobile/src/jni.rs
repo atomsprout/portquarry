@@ -6,7 +6,7 @@ use portquarry_runtime::{TouchPhase, CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_W
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, SeekFrom};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -127,29 +127,37 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenApplicati
     mut env: JNIEnv,
     _: JClass,
     root: JString,
-    archive: JString,
+    descriptor: jint,
     scratch: JString,
     data: JString,
     network: jboolean,
-) {
+) -> jboolean {
     let result = (|| {
+        let mut archive = duplicate(descriptor)?;
+        // ZIP needs both directions of seek. Pipe-backed providers go through
+        // the existing staged-copy path in Java.
+        if archive.seek(SeekFrom::End(0)).is_err() || archive.rewind().is_err() {
+            return Ok(false);
+        }
         let root = string(&mut env, &root)?;
-        let archive = string(&mut env, &archive)?;
         let scratch = string(&mut env, &scratch)?;
         let data = string(&mut env, &data)?;
-        let guest = GuestSession::open_application(
+        let guest = GuestSession::open_application_file(
             Path::new(&root),
-            Path::new(&archive),
+            archive,
             Path::new(&scratch),
             Path::new(&data),
             network != 0,
-            false,
         )?;
         SESSION.with(|session| session.replace(Some(guest)));
-        Ok(())
+        Ok(true)
     })();
-    if let Err(error) = result {
-        report(&mut env, error);
+    match result {
+        Ok(opened) => jboolean::from(opened),
+        Err(error) => {
+            report(&mut env, error);
+            0
+        }
     }
 }
 
@@ -437,6 +445,19 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeReturnHome(
             0
         }
     }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetSound(
+    _: JNIEnv,
+    _: JClass,
+    enabled: jboolean,
+) {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.set_sound(enabled != 0);
+        }
+    });
 }
 
 #[no_mangle]

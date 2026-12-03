@@ -32,7 +32,7 @@ pub(crate) struct WorkspaceSnapshot {
 impl WorkspaceSnapshot {
     pub(crate) fn supports(executable: &[u8], bytes: &[u8]) -> bool {
         executable == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
-            && format!("{:x}", Sha256::digest(bytes)) == SPRINGBOARD_SHA256
+            && crate::hash::matches_hex(&Sha256::digest(bytes), SPRINGBOARD_SHA256)
     }
 
     pub(crate) fn install(&mut self, cpu: &mut Cpu, vm: &mut Vm) -> io::Result<()> {

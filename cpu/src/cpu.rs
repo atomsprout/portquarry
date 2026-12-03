@@ -225,6 +225,7 @@ pub fn specialize(mut i: Inst) -> Inst {
         Op::Load | Op::Store if i.a == LS_WORD && i.f == F_INDEX | F_ADD && i.rd != 15 && i.rn != 15 => {
             i.op = if i.op == Op::Load { Op::LoadWord } else { Op::StoreWord };
         }
+        Op::Simd => crate::simd::specialize(&mut i),
         _ => {}
     }
     i
@@ -519,6 +520,28 @@ impl Cpu {
                 Op::StoreWord => {
                     let value = self.st.r[rd];
                     self.mem.write32(self.st.r[rn].wrapping_add(i.imm), value).map_err(Trap::Fault)
+                }
+                Op::VfpMemory => crate::simd::execute_memory(self, i),
+                Op::VfpBinary => {
+                    crate::simd::execute_binary(&mut self.st, i);
+                    Ok(())
+                }
+                Op::VfpCompare => {
+                    crate::simd::execute_compare(&mut self.st, i);
+                    Ok(())
+                }
+                Op::VfpFlags => {
+                    let flags = (self.st.fpscr & 0xf000_0000) | u32::from(self.st.q) << 27;
+                    self.st.set_apsr(flags, true, false);
+                    Ok(())
+                }
+                Op::NeonFloat => {
+                    crate::simd::execute_float(&mut self.st, i);
+                    Ok(())
+                }
+                Op::NeonLogic => {
+                    crate::simd::execute_logic(&mut self.st, i);
+                    Ok(())
                 }
                 _ => self.execute(i),
             };

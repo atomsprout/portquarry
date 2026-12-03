@@ -1,7 +1,11 @@
+import AVFAudio
 import Foundation
+import OSLog
 
 /// A dedicated worker owns the Rust interpreter and feeds it the host's input events.
 final class RustGuest {
+    private static let audioLog = Logger(subsystem: "dev.portquarry.ios", category: "audio")
+
     enum Source {
         case home([URL], documents: URL, network: Bool)
         case executable(String, network: Bool)
@@ -29,7 +33,7 @@ final class RustGuest {
     private var returningHome = false
     private var pendingShortcut: Shortcut?
     private var active = true
-    private let sound: Bool
+    private var sound: Bool
     private var liveCameraFrames = 0
     private let frame: (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer) -> Void
 
@@ -96,6 +100,12 @@ final class RustGuest {
         lock.unlock()
     }
 
+    func setSound(_ sound: Bool) {
+        lock.lock()
+        self.sound = sound
+        lock.unlock()
+    }
+
     var cameraFrames: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -134,7 +144,14 @@ final class RustGuest {
             continuous = drawsContinuously
         }
         guard opened else { return String(cString: error) }
-        defer { pq_guest_close() }
+        let audio = AVAudioSession.sharedInstance()
+        var activatedAudio = false
+        defer {
+            pq_guest_close()
+            if activatedAudio {
+                try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
         let context = Unmanaged.passUnretained(self).toOpaque()
         let draw: pq_frame_handler = { context, pixels, width, height, owner in
             guard let context, let pixels, let owner else {
@@ -145,6 +162,8 @@ final class RustGuest {
         }
         var firstFrame = true
         var firstFrameTimeRemaining = 45.0
+        let frameInterval = 1.0 / 60.0
+        var frameDeadline = TimeInterval.zero
         var playingSound: Bool?
         var cameraPixels: [UInt8] = []
         var nextCameraFrame = TimeInterval.zero
@@ -157,6 +176,7 @@ final class RustGuest {
             let stop = stopping
             let home = returningHome
             let active = self.active
+            let playSound = sound && active
             let shortcut = active ? pendingShortcut : nil
             let input = active ? touches : []
             if active {
@@ -166,8 +186,21 @@ final class RustGuest {
             }
             lock.unlock()
             if stop { return nil }
-            let playSound = sound && active
             if playingSound != playSound {
+                if playSound {
+                    do {
+                        // The app's game-audio switch controls playback, including in Silent mode.
+                        if !activatedAudio {
+                            try audio.setCategory(.playback, options: .mixWithOthers)
+                        }
+                        try audio.setActive(true)
+                        activatedAudio = true
+                        let output = audio.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
+                        Self.audioLog.info("Game audio route: \(output, privacy: .public), volume \(audio.outputVolume)")
+                    } catch {
+                        Self.audioLog.error("Could not activate game audio: \(String(describing: error), privacy: .public)")
+                    }
+                }
                 pq_guest_set_sound(playSound)
                 playingSound = playSound
             }
@@ -202,6 +235,7 @@ final class RustGuest {
                 cameraPixels.removeAll()
             }
             if !active {
+                frameDeadline = 0
                 lock.lock()
                 while !self.active && !stopping { lock.wait() }
                 lock.unlock()
@@ -224,8 +258,14 @@ final class RustGuest {
                 if firstFrame && firstFrameTimeRemaining <= 0 { return "Timed out waiting for the first iOS frame" }
             }
             if !continuous && result > 0 {
-                let remaining = (1.0 / 60.0) - (ProcessInfo.processInfo.systemUptime - started)
-                if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+                // Pace over consecutive frames. A short render after a slow
+                // frame can use unused time without adding another delay.
+                let now = ProcessInfo.processInfo.systemUptime
+                frameDeadline = max(frameDeadline + frameInterval, now - 3 * frameInterval)
+                let remaining = frameDeadline - now
+                if remaining > 0 {
+                    Thread.sleep(forTimeInterval: remaining)
+                }
             }
         }
     }

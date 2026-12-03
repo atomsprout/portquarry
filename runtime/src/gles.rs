@@ -1371,7 +1371,7 @@ fn framebuffer_status(host: &Host, target: u32) -> io::Result<u32> {
 
 fn read_drawable(host: &Host, layout: Layout, pack_alignment: u32) -> io::Result<DisplayFrame> {
     let (drawable_width, drawable_height) = layout.extent;
-    let mut buffer = vec![0u8; (drawable_width * drawable_height * 4) as usize];
+    let mut buffer = vec![0u32; (drawable_width * drawable_height) as usize];
     let has_padding = (drawable_width as u32 * 4) % pack_alignment != 0;
     if has_padding {
         gl!(host, c"glPixelStorei", (u32, i32), 0x0d05, 1);
@@ -1397,34 +1397,63 @@ fn read_drawable(host: &Host, layout: Layout, pack_alignment: u32) -> io::Result
             pack_alignment as i32
         );
     }
-    let width = WIDTH as usize * 2;
-    let height = HEIGHT as usize * 2;
-    let source_width = drawable_width as usize;
-    let source_height = drawable_height as usize;
-    let mut argb = Vec::with_capacity(width * height);
-    for y in 0..height {
-        for x in 0..width {
-            // Readback starts at the bottom-left. A landscape drawable's x axis maps
-            // to the portrait display's y axis, with rotation set by the guest UIKit.
-            let (source_x, source_y) = match layout.rotation {
-                Rotation::None => (
-                    x * source_width / width,
-                    source_height - 1 - y * source_height / height,
-                ),
-                Rotation::Clockwise => (y * source_width / height, x * source_height / width),
-                Rotation::Counterclockwise => (
-                    source_width - 1 - y * source_width / height,
-                    source_height - 1 - x * source_height / width,
-                ),
-            };
-            let offset = (source_y * source_width + source_x) * 4;
-            argb.push(u32::from_be_bytes([
-                255,
-                buffer[offset],
-                buffer[offset + 1],
-                buffer[offset + 2],
-            ]));
+    Ok(orient_drawable(&buffer, layout))
+}
+
+fn orient_drawable(pixels: &[u32], layout: Layout) -> DisplayFrame {
+    const WIDTH_PX: usize = WIDTH as usize * 2;
+    const HEIGHT_PX: usize = HEIGHT as usize * 2;
+    let (width, height) = (layout.extent.0 as usize, layout.extent.1 as usize);
+    let mut argb = Vec::with_capacity(WIDTH_PX * HEIGHT_PX);
+    let opaque = |pixel| 0xff00_0000 | (u32::from_be(pixel) >> 8);
+    // glReadPixels starts at the bottom left. Compute the scaled coordinates
+    // along each axis once instead of doing divisions for every output pixel.
+    match layout.rotation {
+        Rotation::None => {
+            let columns: [usize; WIDTH_PX] = std::array::from_fn(|x| x * width / WIDTH_PX);
+            for y in 0..HEIGHT_PX {
+                let start = (height - 1 - y * height / HEIGHT_PX) * width;
+                let row = &pixels[start..start + width];
+                if width == WIDTH_PX {
+                    argb.extend(row.iter().copied().map(opaque));
+                } else {
+                    argb.extend(columns.iter().map(|&x| opaque(row[x])));
+                }
+            }
+        }
+        rotation => {
+            let counterclockwise = matches!(rotation, Rotation::Counterclockwise);
+            let rows: [usize; WIDTH_PX] = std::array::from_fn(|x| {
+                let row = x * height / WIDTH_PX;
+                (if counterclockwise { height - 1 - row } else { row }) * width
+            });
+            for y in 0..HEIGHT_PX {
+                let column = y * width / HEIGHT_PX;
+                let column = if counterclockwise { width - 1 - column } else { column };
+                argb.extend(rows.iter().map(|&row| opaque(pixels[row + column])));
+            }
         }
     }
-    Ok(DisplayFrame::new(width as u32, height as u32, argb))
+    DisplayFrame::new(WIDTH_PX as u32, HEIGHT_PX as u32, argb)
+}
+
+#[cfg(test)]
+mod drawable_pixel_tests {
+    use super::*;
+
+    #[test]
+    fn maps_bottom_left_readback_to_portrait_for_each_rotation() {
+        let pixels = [1, 2, 3, 4].map(|red| u32::from_ne_bytes([red, 0, 0, 9]));
+        for (rotation, expected) in [
+            (Rotation::None, [3, 4, 1, 2]),
+            (Rotation::Clockwise, [1, 3, 2, 4]),
+            (Rotation::Counterclockwise, [4, 2, 3, 1]),
+        ] {
+            let frame = orient_drawable(&pixels, Layout { extent: (2, 2), rotation });
+            let (right, bottom) = (frame.width as usize - 1, frame.height as usize - 1);
+            let points = [(0, 0), (right, 0), (0, bottom), (right, bottom)];
+            assert_eq!(points.map(|(x, y)| frame.rgb_pixel(x, y)[0]), expected);
+            assert!(frame.argb.iter().all(|pixel| pixel >> 24 == 255));
+        }
+    }
 }

@@ -4,6 +4,354 @@
 //! prefixes so both instruction sets share this module.
 
 use crate::cpu::{Cpu, State, Trap};
+use crate::inst::{Inst, Op};
+
+pub(crate) const FLOAT_ADD: u8 = 0;
+pub(crate) const FLOAT_SUB: u8 = 1;
+pub(crate) const FLOAT_MUL: u8 = 2;
+pub(crate) const FLOAT_MLA: u8 = 3;
+pub(crate) const FLOAT_MLS: u8 = 4;
+
+pub(crate) fn specialize(i: &mut Inst) {
+    let word = i.imm;
+    if word & 0x0fff_ffff == 0x0ef1_fa10 {
+        i.op = Op::VfpFlags;
+        return;
+    }
+    let base = (word >> 16 & 15) as u8;
+    if word & 0x0f20_0e00 == 0x0d00_0a00 && base < 15 {
+        let double = (word >> 8 & 1) as u8;
+        let vd = (word >> 12 & 15) as u8;
+        let d = (word >> 22 & 1) as u8;
+        i.op = Op::VfpMemory;
+        i.rd = if double != 0 { d << 4 | vd } else { vd << 1 | d };
+        i.rn = base;
+        i.a = (word >> 20 & 1) as u8;
+        i.b = double;
+        let displacement = (word & 0xff) << 2;
+        i.imm = if word >> 23 & 1 != 0 { displacement } else { displacement.wrapping_neg() };
+        return;
+    }
+    if word & 0x0f00_0e10 == 0x0e00_0a00 {
+        let opc = (word >> 20 & 0xb) as u8;
+        let low = (word >> 6 & 1) as u8;
+        let compare = opc == 0xb && low != 0 && matches!(base, 4 | 5);
+        if let Some(op) = binary_kind(opc, low).or_else(|| compare.then(|| base - 4)) {
+            let double = word & 0x100 != 0;
+            let register = |value, high| {
+                if double { high << 4 | value } else { value << 1 | high }
+            };
+            i.op = if compare { Op::VfpCompare } else { Op::VfpBinary };
+            i.rd = register((word >> 12 & 15) as u8, (word >> 22 & 1) as u8);
+            i.rn = register(base, (word >> 7 & 1) as u8);
+            i.rm = register((word & 15) as u8, (word >> 5 & 1) as u8);
+            i.a = op;
+            i.b = u8::from(double);
+            return;
+        }
+    }
+    specialize_neon(i);
+}
+
+fn binary_kind(opc: u8, low: u8) -> Option<u8> {
+    match (opc, low) {
+        (0..=3, _) => Some(opc * 2 + low),
+        (8, 0) => Some(8),
+        _ => None,
+    }
+}
+
+#[inline(always)]
+pub(crate) fn execute_binary(st: &mut State, i: &Inst) {
+    let mode = vfp_mode(st);
+    macro_rules! evaluate {
+        ($apply:ident, $sign:expr, $a:expr, $b:expr, $acc:expr) => {{
+            let a = $a;
+            let b = $b;
+            match i.a {
+                0..=3 => {
+                    let accumulator = $acc ^ if i.a & 2 == 0 { 0 } else { $sign };
+                    let product = $apply(a, b, mode, |x, y| x * y)
+                        ^ if matches!(i.a, 1 | 3) { $sign } else { 0 };
+                    $apply(accumulator, product, mode, |x, y| x + y)
+                }
+                4 => $apply(a, b, mode, |x, y| x * y),
+                5 => $apply(a, b, mode, |x, y| x * y) ^ $sign,
+                6 => $apply(a, b, mode, |x, y| x + y),
+                7 => $apply(a, b, mode, |x, y| x - y),
+                _ => $apply(a, b, mode, |x, y| x / y),
+            }
+        }};
+    }
+    if i.b == 0 {
+        let d = u32::from(i.rd);
+        let result = evaluate!(op32, 1 << 31, s_get(st, u32::from(i.rn)), s_get(st, u32::from(i.rm)), s_get(st, d));
+        s_set(st, d, result);
+    } else {
+        let d = usize::from(i.rd) & 31;
+        st.d[d] = evaluate!(op64, 1 << 63, st.d[usize::from(i.rn) & 31], st.d[usize::from(i.rm) & 31], st.d[d]);
+    }
+}
+
+#[inline(always)]
+pub(crate) fn execute_compare(st: &mut State, i: &Inst) {
+    let mode = vfp_mode(st);
+    let compare_zero = i.a != 0;
+    let flags = if i.b == 0 {
+        let left = in32(s_get(st, u32::from(i.rd)), mode);
+        let right = if compare_zero { 0.0 } else { in32(s_get(st, u32::from(i.rm)), mode) };
+        compare_flags(left < right, left == right, left.is_nan() || right.is_nan())
+    } else {
+        let left = in64(st.d[usize::from(i.rd) & 31], mode);
+        let right = if compare_zero { 0.0 } else { in64(st.d[usize::from(i.rm) & 31], mode) };
+        compare_flags(left < right, left == right, left.is_nan() || right.is_nan())
+    };
+    st.fpscr = (st.fpscr & 0x0fff_ffff) | flags << 28;
+}
+
+#[test]
+fn specialized_scalar_operations_match_the_general_decoder() {
+    let mut reference = Cpu::new();
+    let mut optimized = Cpu::new();
+    let modes = [0, 1 << 24, 1 << 25, 3 << 22];
+    let registers = [
+        [0x3ff0_0000_3f80_0000, 0x4000_0000_4000_0000],
+        [0x8000_0000_8000_0000, 0x0000_0001_0000_0001],
+        [0x7ff8_0000_7fc0_0000, 0x7ff0_0000_7f80_0000],
+    ];
+    for double in [0, 0x100] {
+        for opcode in [0, 1, 2, 3, 8] {
+            for low in [0, 0x40] {
+                if opcode == 8 && low != 0 {
+                    continue;
+                }
+                let word = 0xee00_0a01 | opcode << 20 | double | low;
+                check_scalar(word, Op::VfpBinary, &mut reference, &mut optimized, &modes, &registers);
+            }
+        }
+        for register in [0, 1 << 22] {
+            for word in [0xeeb4_0a41, 0xeeb5_0ac0] {
+                check_scalar(word | double | register, Op::VfpCompare, &mut reference, &mut optimized, &modes, &registers);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn check_scalar(word: u32, kind: Op, reference: &mut Cpu, optimized: &mut Cpu, modes: &[u32], registers: &[[u64; 2]]) {
+    let mut inst = Inst::new(Op::Simd, 4);
+    inst.imm = word;
+    specialize(&mut inst);
+    assert_eq!(inst.op, kind, "{word:08x}");
+    for &mode in modes {
+        for &values in registers {
+            reference.st.d[..2].copy_from_slice(&values);
+            reference.st.fpscr = mode | 0xa000_0008;
+            optimized.st = reference.st;
+            vfp(reference, word).unwrap();
+            match kind {
+                Op::VfpBinary => execute_binary(&mut optimized.st, &inst),
+                Op::VfpCompare => execute_compare(&mut optimized.st, &inst),
+                _ => unreachable!(),
+            }
+            assert_eq!(reference.st.d, optimized.st.d, "{word:08x}, {mode:08x}");
+            assert_eq!(reference.st.fpscr, optimized.st.fpscr, "{word:08x}, {mode:08x}");
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn execute_memory(cpu: &mut Cpu, i: &Inst) -> R {
+    let address = cpu.st.r[usize::from(i.rn) & 15].wrapping_add(i.imm);
+    let register = usize::from(i.rd) & 31;
+    match (i.a, i.b) {
+        (1, 0) => s_set(&mut cpu.st, u32::from(i.rd), cpu.mem.read32(address)?),
+        (0, 0) => cpu.mem.write32(address, s_get(&cpu.st, u32::from(i.rd)))?,
+        (1, 1) => cpu.st.d[register] = cpu.mem.read64(address)?,
+        (0, 1) => cpu.mem.write64(address, cpu.st.d[register])?,
+        _ => return Err(Trap::Undefined),
+    }
+    Ok(())
+}
+
+fn specialize_neon(i: &mut Inst) {
+    let word = i.imm;
+    // The three-register encodings share the same register fields in ARM and
+    // Thumb, since the Thumb decoder has already rewritten the prefix.
+    if word & 0xfe80_0000 != 0xf200_0000 {
+        return;
+    }
+    let unsigned = word >> 24 & 1;
+    let (opcode, operation) = match word & 0xf10 {
+        0x110 => (Op::NeonLogic, (unsigned << 2 | (word >> 20 & 3)) as u8),
+        0xd00 | 0xd10 => {
+            let operation = match (unsigned, word >> 4 & 1, word >> 21 & 1) {
+                (0, 0, 0) => FLOAT_ADD,
+                (0, 0, 1) => FLOAT_SUB,
+                (1, 1, 0) => FLOAT_MUL,
+                (0, 1, 0) => FLOAT_MLA,
+                (0, 1, 1) => FLOAT_MLS,
+                _ => return,
+            };
+            (Op::NeonFloat, operation)
+        }
+        _ => return,
+    };
+    let d = ((word >> 22 & 1) << 4 | (word >> 12 & 15)) as u8;
+    let n = ((word >> 7 & 1) << 4 | (word >> 16 & 15)) as u8;
+    let m = ((word >> 5 & 1) << 4 | (word & 15)) as u8;
+    let quad = (word >> 6 & 1) as u8;
+    // Preserve the interpreter's treatment of odd register pairs.
+    if quad != 0 && (d | n | m) & 1 != 0 {
+        return;
+    }
+    i.op = opcode;
+    i.rd = d;
+    i.rn = n;
+    i.rm = m;
+    i.a = operation;
+    i.b = quad;
+}
+
+#[inline(always)]
+pub(crate) fn execute_logic(st: &mut State, i: &Inst) {
+    let quad = i.b != 0;
+    let n = rq(st, u32::from(i.rn), quad);
+    let m = rq(st, u32::from(i.rm), quad);
+    let result = match i.a {
+        0 => n & m,
+        1 => n & !m,
+        2 => n | m,
+        3 => n | !m,
+        4 => n ^ m,
+        op => {
+            let d = rq(st, u32::from(i.rd), quad);
+            match op {
+                5 => (n & d) | (m & !d),
+                6 => (n & m) | (d & !m),
+                _ => (d & m) | (n & !m),
+            }
+        }
+    };
+    wq(st, u32::from(i.rd), quad, result);
+}
+
+pub(crate) fn execute_float(st: &mut State, i: &Inst) {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    // Each pair has been validated and the guest uses the ARM Advanced SIMD
+    // defaults. Enable those rules on vector operands and results explicitly.
+    unsafe {
+        float_aarch64(st, i);
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    float_portable(st, i);
+}
+
+#[cfg(any(test, not(all(target_arch = "aarch64", target_endian = "little"))))]
+fn float_portable(st: &mut State, i: &Inst) {
+    let quad = i.b != 0;
+    let count = if quad { 4 } else { 2 };
+    let n = rq(st, u32::from(i.rn), quad);
+    let m = rq(st, u32::from(i.rm), quad);
+    let result = match i.a {
+        FLOAT_ADD => float_lanes(n, m, count, |x, y| x + y),
+        FLOAT_SUB => float_lanes(n, m, count, |x, y| x - y),
+        FLOAT_MUL => float_lanes(n, m, count, |x, y| x * y),
+        op => {
+            let d = rq(st, u32::from(i.rd), quad);
+            let product = float_lanes(n, m, count, |x, y| x * y);
+            if op == FLOAT_MLA {
+                float_lanes(d, product, count, |x, y| x + y)
+            } else {
+                float_lanes(d, product, count, |x, y| x - y)
+            }
+        }
+    };
+    wq(st, u32::from(i.rd), quad, result);
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+unsafe fn float_aarch64(st: &mut State, i: &Inst) {
+    use std::arch::aarch64::*;
+
+    #[inline(always)]
+    unsafe fn flush(bits: uint32x4_t) -> float32x4_t {
+        let exponents = vandq_u32(bits, vdupq_n_u32(0x7f80_0000));
+        let no_magnitude = vceqzq_u32(exponents);
+        let sign = vandq_u32(bits, vdupq_n_u32(0x8000_0000));
+        vreinterpretq_f32_u32(vbslq_u32(no_magnitude, sign, bits))
+    }
+
+    #[inline(always)]
+    unsafe fn load(st: &State, index: u8, quad: bool) -> float32x4_t {
+        let register = usize::from(index) & if quad { 30 } else { 31 };
+        let address = st.d.as_ptr().add(register);
+        let bits = if quad {
+            vld1q_u64(address)
+        } else {
+            vcombine_u64(vld1_u64(address), vdup_n_u64(0))
+        };
+        flush(vreinterpretq_u32_u64(bits))
+    }
+
+    let quad = i.b != 0;
+    let n = load(st, i.rn, quad);
+    let m = load(st, i.rm, quad);
+    let result = match i.a {
+        FLOAT_ADD => vaddq_f32(n, m),
+        FLOAT_SUB => vsubq_f32(n, m),
+        FLOAT_MUL => vmulq_f32(n, m),
+        op => {
+            let d = load(st, i.rd, quad);
+            // ARMv7 multiply-accumulate rounds (and flushes) the product first.
+            let product = flush(vreinterpretq_u32_f32(vmulq_f32(n, m)));
+            if op == FLOAT_MLA { vaddq_f32(d, product) } else { vsubq_f32(d, product) }
+        }
+    };
+    let finite_or_infinite = vceqq_f32(result, result);
+    let bits = vreinterpretq_u32_f32(flush(vreinterpretq_u32_f32(result)));
+    let canonical = vbslq_u32(finite_or_infinite, bits, vdupq_n_u32(0x7fc0_0000));
+    let output = vreinterpretq_u64_u32(canonical);
+    let register = usize::from(i.rd) & if quad { 30 } else { 31 };
+    let address = st.d.as_mut_ptr().add(register);
+    if quad {
+        vst1q_u64(address, output);
+    } else {
+        vst1_u64(address, vget_low_u64(output));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn specialized_float_matches_the_scalar_lanes() {
+    let values: [u32; 13] = [
+        0, 0x8000_0000, 1, 0x8000_0001, 0x0080_0000, 0x7f80_0000,
+        0xff80_0000, 0x7f80_0001, 0x7fc0_1234, 0x3f80_0000, 0x3f80_0001,
+        0xbf7f_ffff, 0x7f7f_ffff,
+    ];
+    for operation in [FLOAT_ADD, FLOAT_SUB, FLOAT_MUL, FLOAT_MLA, FLOAT_MLS] {
+        for (quad, d, n, m) in [(0, 31, 31, 7), (1, 30, 26, 30)] {
+            for offset in 0..values.len() * 2 {
+                let mut original = State::new();
+                for (index, slot) in original.d.iter_mut().enumerate() {
+                    let low = values[(index + offset) % values.len()];
+                    let high = values[(index * 5 + offset * 3 + 3) % values.len()];
+                    *slot = u64::from(low) | u64::from(high) << 32;
+                }
+                let mut instruction = Inst::new(Op::NeonFloat, 4);
+                instruction.a = operation;
+                instruction.b = quad;
+                instruction.rd = d;
+                instruction.rn = n;
+                instruction.rm = m;
+                let mut expected = original;
+                float_portable(&mut expected, &instruction);
+                execute_float(&mut original, &instruction);
+                assert_eq!(original.d, expected.d, "{instruction:?}, case {offset}");
+            }
+        }
+    }
+}
 
 const QC: u32 = 1 << 27;
 
@@ -691,7 +1039,28 @@ pub(crate) fn float_pair(a: u64, b: u64, f: impl Fn(f32, f32) -> f32) -> u64 {
 }
 
 fn float_lanes(a: u128, b: u128, count: u32, f: impl Fn(f32, f32) -> f32) -> u128 {
-    build(32, count, |i| op32(el(a, 32, i) as u32, el(b, 32, i) as u32, NEON_MODE, &f) as u64)
+    let low = u128::from(float_pair(a as u64, b as u64, &f));
+    if count == 4 {
+        let high = float_pair((a >> 64) as u64, (b >> 64) as u64, &f);
+        low | u128::from(high) << 64
+    } else {
+        low
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn floating_lanes_keep_neon_nan_and_flush_to_zero_rules() {
+    let pack = |lanes: [u32; 4]| {
+        lanes.into_iter().enumerate().fold(0u128, |bits, (index, lane)| {
+            bits | u128::from(lane) << (32 * index)
+        })
+    };
+    let a = pack([1.5f32.to_bits(), 0x8000_0001, 0x7f80_0001, (-2.0f32).to_bits()]);
+    let b = pack([2.0f32.to_bits(), 2.0f32.to_bits(), 1.0f32.to_bits(), 4.0f32.to_bits()]);
+    let expected = pack([3.0f32.to_bits(), 0x8000_0000, 0x7fc0_0000, (-8.0f32).to_bits()]);
+    assert_eq!(float_lanes(a, b, 2, |x, y| x * y), u128::from(expected as u64));
+    assert_eq!(float_lanes(a, b, 4, |x, y| x * y), expected);
 }
 
 fn reciprocal_estimate(scaled: u32) -> u32 {

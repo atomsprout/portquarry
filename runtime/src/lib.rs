@@ -11,12 +11,15 @@ mod file_lock;
 mod firmware;
 #[cfg(target_os = "android")]
 mod android_audio;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android_audio/pcm.rs"]
+mod android_pcm_tests;
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
 mod fmod_output;
 mod gles;
+mod hash;
 mod guest_call;
 mod icons;
-#[cfg(target_os = "android")]
 mod guest_inflate;
 mod input;
 mod launch_services;

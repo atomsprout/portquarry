@@ -5,6 +5,10 @@ Both mobile apps include rustls-webpki, rustls-pki-types, ring, and the Mozilla 
 root certificates from webpki-roots. Both also use the PVRTC decoder from
 texture2ddecoder. Their notices follow below.
 
+The Android app also dynamically loads OpenAL Soft 1.24.3 for OpenAL audio.
+Its original source archive and license notices are included in the APK assets.
+See https://openal-soft.org/ or android/build-openal.sh for the build options.
+
 The iOS 6 firmware is Apple software. It is not part of PortQuarry and is not
 distributed with it; the app downloads it from Apple on the user's device.
 

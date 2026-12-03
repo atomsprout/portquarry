@@ -55,6 +55,76 @@ fn warm(cpu: &mut Cpu, instructions: u64) {
 }
 
 #[test]
+fn compiled_neon_arithmetic_preserves_float_rules_in_arm_and_thumb() {
+    let arm_code = arm(&[
+        0xf202_0d44, 0xf300_6d54, 0xf204_0d56, 0xf224_0d56, 0xf26f_fd81, 0xf24d_edae,
+        0xef00_0000,
+    ]);
+    let thumb_code = thumb(&[
+        0xef02, 0x0d44, 0xff00, 0x6d54, 0xef04, 0x0d56, 0xef24, 0x0d56,
+        0xef6f, 0xfd81, 0xef4d, 0xedae, 0xdf00,
+    ]);
+    for (code, thumb_mode) in [(&arm_code, false), (&thumb_code, true)] {
+        let mut cpu = machine(code, thumb_mode);
+        let mut initial = cpu.st;
+        initial.d[2] = 0x8000_0001_3f80_0000;
+        initial.d[3] = 0x7f80_0001_0080_0000;
+        initial.d[4] = 0x8000_0001_bf7f_ffff;
+        initial.d[5] = 0x3f80_0001_8080_0000;
+        initial.d[29] = 0x8000_0001_40c0_0000;
+        initial.d[30] = 0x8000_0001_c0a0_0000;
+        initial.d[31] = 0x7f80_0000_8000_0001;
+        cpu.st = initial;
+        assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 7));
+        let expected = cpu.st.d;
+        for _ in 0..WARM_RUNS {
+            cpu.st = initial;
+            assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 7));
+            assert_eq!(cpu.st.d, expected);
+        }
+        assert!(cpu.jit_started());
+    }
+}
+
+#[test]
+fn compiled_vfp_transfers_flags_and_neon_logic_match_cold_execution() {
+    let code = arm(&[
+        0xedd0_0a01, 0xed10_3b02, 0xedc0_0a03, 0xed80_3b04, 0xeef1_fa10,
+        0x03a0_2001, 0x1a00_0003, 0xf222_0154, 0xf320_2154, 0xf330_6111,
+        0xf312_4150, 0xef00_0000,
+    ]);
+    let mut cpu = machine(&code, false);
+    assert!(cpu.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    let mut initial = cpu.st;
+    initial.r[0] = DATA + 32;
+    initial.fpscr = 0x4000_0000;
+    initial.q = true;
+    for (index, register) in initial.d.iter_mut().enumerate() {
+        *register = 0xa001_0662_7c13_2912u64.rotate_left(index as u32 * 3);
+    }
+    cpu.mem.write64(DATA + 24, 0xff00_5a10_1234_abcd).unwrap();
+    cpu.mem.write32(DATA + 36, 0x8765_4321).unwrap();
+    cpu.st = initial;
+    assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 12));
+    let expected = cpu.st;
+    for _ in 0..WARM_RUNS {
+        cpu.st = initial;
+        assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 12));
+        assert_eq!(cpu.st.d, expected.d);
+        assert_eq!(cpu.st.apsr(), expected.apsr());
+        assert_eq!(cpu.st.r[2], 1);
+        assert_eq!(cpu.mem.read32(DATA + 44).unwrap(), 0x8765_4321);
+        assert_eq!(cpu.mem.read64(DATA + 48).unwrap(), 0xff00_5a10_1234_abcd);
+    }
+    assert!(cpu.jit_started());
+    cpu.st = initial;
+    cpu.st.r[0] = DATA + PAGE as u32 - 4;
+    assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Fault, 0));
+    assert_eq!(cpu.last_fault.address, DATA + PAGE as u32);
+    assert_eq!(cpu.st.r[15], CODE);
+}
+
+#[test]
 fn compiled_block_respects_interior_stops_and_new_breakpoints() {
     // mov r0,#1; add r0,r0,#2; add r0,r0,#4; add r0,r0,#8; svc 0
     let mut cpu = machine(

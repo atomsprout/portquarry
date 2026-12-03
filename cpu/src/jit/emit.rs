@@ -10,6 +10,7 @@ use crate::inst::{
     S_NO, S_OUTSIDE_IT, S_YES,
 };
 use crate::mem::{FAST_R, FAST_W, PAGE_SHIFT};
+use crate::simd::{FLOAT_ADD, FLOAT_MLA, FLOAT_MLS, FLOAT_MUL, FLOAT_SUB};
 use std::mem::offset_of;
 
 const STATE: u32 = 0;
@@ -111,6 +112,14 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Ldrd | Op::Strd => supports_dual(i),
             Op::Ldm | Op::Stm => supports_multiple(i) || pops_pc(i),
             Op::Simd => contiguous_structure(i.imm).is_some(),
+            Op::NeonFloat => i.cond == 14 && i.a <= FLOAT_MLS && i.b <= 1
+                && [i.rd, i.rn, i.rm].into_iter().all(|r| r < 32 && (i.b == 0 || r & 1 == 0)),
+            Op::NeonLogic => i.cond == 14 && i.a <= 7 && i.b <= 1
+                && [i.rd, i.rn, i.rm].into_iter().all(|r| r < 32 && (i.b == 0 || r & 1 == 0)),
+            Op::VfpMemory => i.rn < 15 && i.a <= 1 && i.b <= 1
+                && i.rd < (if i.b == 0 { 64 } else { 32 })
+                && (i.imm as i32).unsigned_abs() <= 1020,
+            Op::VfpFlags => true,
             _ => false,
         }
 }
@@ -172,6 +181,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     let mut recent = None;
     let mut pending = PendingFlags::default();
     let mut uniform_it_end = None;
+    let mut float_masks_loaded = false;
     let final_flags = ops
         .iter()
         .rposition(|(_, i)| writes_flags(i) || i.cond != 14 || i.op == Op::It);
@@ -391,6 +401,23 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 recent = None;
                 exits.push((pc, index as u32, cross_page, slow_page, pending));
             }
+            Op::NeonFloat => {
+                if !float_masks_loaded {
+                    emit_float_masks(&mut code);
+                    float_masks_loaded = true;
+                }
+                emit_float(&mut code, &i);
+            }
+            Op::NeonLogic => emit_neon_logic(&mut code, &i),
+            Op::VfpMemory => {
+                let (cross_page, slow_page) = emit_vfp_memory(&mut code, &i, recent);
+                exits.push((pc, index as u32, cross_page, slow_page, pending));
+            }
+            Op::VfpFlags => {
+                pending.replace_native(&mut code, NZCV);
+                code.push(memory_word(0xb940_0000, SHIFT_HIGH, STATE, offset_of!(State, fpscr)));
+                code.push(0xd51b_4200 | SHIFT_HIGH); // msr nzcv, x10
+            }
             _ => unreachable!(),
         }
         if let Some(skip) = skip {
@@ -584,7 +611,7 @@ fn emit_bitfield(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
 fn writes_flags(i: &Inst) -> bool {
     matches!(
         i.op,
-        Op::MovImmFlags | Op::CmpReg | Op::CmpImm | Op::AddImmFlags | Op::SubImmFlags
+        Op::MovImmFlags | Op::CmpReg | Op::CmpImm | Op::AddImmFlags | Op::SubImmFlags | Op::VfpFlags
     ) || i.op == Op::Dp && i.s != S_NO
         || multiply_writes_flags(i)
 }
@@ -1000,6 +1027,107 @@ fn contiguous_structure(word: u32) -> Option<u32> {
         2 => Some(4),
         _ => None,
     }
+}
+
+const V_MAGNITUDE: u32 = 16;
+const V_EXPONENT: u32 = 17;
+const V_DEFAULT_NAN: u32 = 18;
+const V_MASK: u32 = 19;
+
+fn emit_float_masks(code: &mut Vec<u32>) {
+    for (register, value) in [
+        (V_MAGNITUDE, 0x7fff_ffff),
+        (V_EXPONENT, 0x7f80_0000),
+        (V_DEFAULT_NAN, 0x7fc0_0000),
+    ] {
+        mov32(code, SHIFT_HIGH, value);
+        code.push(0x4e04_0c00 | SHIFT_HIGH << 5 | register); // dup v.4s, w10
+    }
+}
+
+fn flush_float_lanes(code: &mut Vec<u32>, value: u32) {
+    code.push(reg3(0x4e20_1c00, V_MASK, value, V_EXPONENT)); // and
+    code.push(0x4ea0_9800 | V_MASK << 5 | V_MASK); // cmeq v.4s, v.4s, #0
+    code.push(reg3(0x4e20_1c00, V_MASK, V_MASK, V_MAGNITUDE)); // and
+    code.push(reg3(0x4e60_1c00, value, value, V_MASK)); // bic, preserving negative zero
+}
+
+fn emit_float(code: &mut Vec<u32>, i: &Inst) {
+    const ADD: u32 = 0x4e20_d400;
+    const SUB: u32 = 0x4ea0_d400;
+    const MUL: u32 = 0x6e20_dc00;
+    let quad = i.b != 0;
+    let scale = if quad { 4 } else { 3 };
+    let memory = |op, register, d| {
+        let offset = (offset_of!(State, d) as u32 + u32::from(d) * 8) >> scale;
+        op | offset << 10 | STATE << 5 | register
+    };
+    // A load of D also clears the upper two lanes of the host vector.
+    let load = if quad { 0x3dc0_0000 } else { 0xfd40_0000 };
+    let store = if quad { 0x3d80_0000 } else { 0xfd00_0000 };
+    code.push(memory(load, 0, i.rn));
+    code.push(memory(load, 1, i.rm));
+    flush_float_lanes(code, 0);
+    flush_float_lanes(code, 1);
+    let first = match i.a {
+        FLOAT_ADD => ADD,
+        FLOAT_SUB => SUB,
+        FLOAT_MUL | FLOAT_MLA | FLOAT_MLS => MUL,
+        _ => unreachable!(),
+    };
+    code.push(reg3(first, 2, 0, 1));
+    if matches!(i.a, FLOAT_MLA | FLOAT_MLS) {
+        // ARMv7 uses the rounded and flushed product, so a host FMA would differ.
+        flush_float_lanes(code, 2);
+        code.push(memory(load, 0, i.rd));
+        flush_float_lanes(code, 0);
+        code.push(reg3(if i.a == FLOAT_MLA { ADD } else { SUB }, 2, 0, 2));
+    }
+    flush_float_lanes(code, 2);
+    code.push(reg3(0x4e20_e400, V_MASK, 2, 2)); // fcmeq v.4s, v.4s, v.4s
+    code.push(reg3(0x6ee0_1c00, 2, V_DEFAULT_NAN, V_MASK)); // bif, replacing NaN lanes
+    code.push(memory(store, 2, i.rd));
+}
+
+fn emit_neon_logic(code: &mut Vec<u32>, i: &Inst) {
+    const LOGIC: [u32; 8] = [
+        0x4e20_1c00, 0x4e60_1c00, 0x4ea0_1c00, 0x4ee0_1c00,
+        0x6e20_1c00, 0x6e60_1c00, 0x6ea0_1c00, 0x6ee0_1c00,
+    ];
+    let quad = i.b != 0;
+    let scale = if quad { 4 } else { 3 };
+    let memory = |op, register, d| {
+        let offset = (offset_of!(State, d) as u32 + u32::from(d) * 8) >> scale;
+        op | offset << 10 | STATE << 5 | register
+    };
+    let load = if quad { 0x3dc0_0000 } else { 0xfd40_0000 };
+    let store = if quad { 0x3d80_0000 } else { 0xfd00_0000 };
+    code.push(memory(load, 0, i.rn));
+    code.push(memory(load, 1, i.rm));
+    if i.a >= 5 {
+        code.push(memory(load, 2, i.rd));
+    }
+    code.push(reg3(LOGIC[usize::from(i.a)], 2, 0, 1));
+    code.push(memory(store, 2, i.rd));
+}
+
+fn emit_vfp_memory(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) -> (Option<usize>, usize) {
+    let base = operand(code, LEFT, i.rn, recent);
+    let displacement = i.imm as i32;
+    arithmetic_imm(code, ADDRESS, base, displacement.unsigned_abs(), displacement < 0, false);
+    let size = 4 << i.b;
+    let load = i.a != 0;
+    let guard = memory_pointer(code, ADDRESS, size, !load);
+    let (read, write) = if i.b == 0 { (0xbd40_0000, 0xbd00_0000) } else { (0xfd40_0000, 0xfd00_0000) };
+    let state_slot = (offset_of!(State, d) as u32 / size + u32::from(i.rd)) << 10 | STATE << 5;
+    if load {
+        code.push(read | ENTRY << 5); // ldr s0/d0, [guest address]
+        code.push(write | state_slot);
+    } else {
+        code.push(read | state_slot);
+        code.push(write | ENTRY << 5);
+    }
+    guard
 }
 
 fn emit_structure(code: &mut Vec<u32>, word: u32, recent: Option<u8>) -> (Option<usize>, usize) {

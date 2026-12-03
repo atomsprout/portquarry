@@ -8,7 +8,11 @@ const MAX_ENTRIES: usize = 50_000;
 const MAX_EXPANDED: u64 = 512 * 1024 * 1024;
 
 pub(crate) fn unpack(ipa: &Path, scratch: &Path) -> io::Result<(TempDir, PathBuf)> {
-    let mut archive = ZipArchive::new(BufReader::new(File::open(ipa)?))?;
+    unpack_file(File::open(ipa)?, scratch)
+}
+
+pub(crate) fn unpack_file(ipa: File, scratch: &Path) -> io::Result<(TempDir, PathBuf)> {
+    let mut archive = ZipArchive::new(BufReader::new(ipa))?;
     if archive.len() > MAX_ENTRIES {
         return Err(invalid("the IPA contains too many entries"));
     }

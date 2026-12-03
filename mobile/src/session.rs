@@ -124,6 +124,29 @@ impl GuestSession {
         let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
         let (executable, unpacked) =
             Self::mount_application(&mut firmware, application, scratch, None)?;
+        Self::launch_application(firmware, &executable, unpacked, autoplay)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn open_application_file(
+        firmware_root: &Path,
+        archive: std::fs::File,
+        scratch: &Path,
+        data: &Path,
+        network: bool,
+    ) -> io::Result<Self> {
+        let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
+        let (directory, bundle) = crate::bundle::unpack_file(archive, scratch)?;
+        let executable = firmware.mount_application(&bundle)?;
+        Self::launch_application(firmware, &executable, Some(directory), false)
+    }
+
+    fn launch_application(
+        firmware: Firmware,
+        executable: &Path,
+        unpacked: Option<TempDir>,
+        autoplay: bool,
+    ) -> io::Result<Self> {
         let frames = if executable.file_name().is_some_and(|name| name == "BuzzBee") {
             FrameSource::Display
         } else {
@@ -131,7 +154,7 @@ impl GuestSession {
         };
         Self::launch(
             firmware,
-            &executable,
+            executable,
             unpacked.into_iter().collect(),
             frames,
             autoplay,
@@ -250,7 +273,7 @@ impl GuestSession {
                 .wants_camera()
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(crate) fn set_sound(&mut self, enabled: bool) {
         self.process.set_sound(enabled);
         if let Some(app) = &mut self.foreground {

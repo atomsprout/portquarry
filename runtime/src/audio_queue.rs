@@ -88,7 +88,9 @@ pub(crate) struct AudioQueues {
     next_queue: u32,
     enabled: bool,
     pub(crate) worker: u32,
-    pub(crate) worker_started: bool,
+    pub(crate) worker_thread: Option<u32>,
+    #[cfg(target_os = "android")]
+    next_poll: std::time::Instant,
 }
 
 impl AudioQueues {
@@ -106,7 +108,9 @@ impl AudioQueues {
             next_queue: 1,
             enabled,
             worker: 0,
-            worker_started: false,
+            worker_thread: None,
+            #[cfg(target_os = "android")]
+            next_poll: std::time::Instant::now(),
         }
     }
 
@@ -142,10 +146,6 @@ impl AudioQueues {
 
     pub(crate) fn take_callback(&mut self) -> Option<(u32, [u32; 3])> {
         for (&id, queue) in &mut self.queues {
-            #[cfg(target_os = "android")]
-            unsafe {
-                android::poll(queue.host);
-            }
             if let Some((callback, context)) = queue.pending_listeners.pop_front() {
                 return Some((callback, [context, id, IS_RUNNING]));
             }
@@ -174,6 +174,24 @@ impl AudioQueues {
             }
         }
         None
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn poll_output(&mut self) -> Option<u32> {
+        if self.queues.is_empty() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        if now < self.next_poll {
+            return None;
+        }
+        self.next_poll = now + std::time::Duration::from_millis(8);
+        let mut pending = false;
+        for queue in self.queues.values() {
+            unsafe { android::poll(queue.host) };
+            pending |= !queue.pending_listeners.is_empty() || !queue.completed.lock().unwrap().is_empty();
+        }
+        if pending { self.worker_thread } else { None }
     }
 
     pub(crate) fn is_new_output(address: u32) -> bool {

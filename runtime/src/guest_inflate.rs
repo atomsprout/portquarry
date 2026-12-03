@@ -59,6 +59,64 @@ struct Bits<'a> {
     count: u32,
 }
 
+struct Codes {
+    address: u32,
+    root: u32,
+    entries: Vec<[u8; 4]>,
+}
+
+impl Codes {
+    fn new(mem: &Memory, address: u32, root: u32, cache_root: bool) -> Self {
+        let mut entries = Vec::new();
+        if cache_root && root <= 12 {
+            entries.resize(1 << root, [0; 4]);
+            if read(mem, address, entries.as_flattened_mut()).is_none() {
+                entries.clear();
+            }
+        }
+        Self { address, root, entries }
+    }
+
+    fn get(&self, mem: &Memory, index: u32) -> Option<[u8; 4]> {
+        if let Some(&entry) = self.entries.get(index as usize) {
+            return Some(entry);
+        }
+        let mut bytes = [0; 4];
+        read(mem, self.address.checked_add(index.checked_mul(4)?)?, &mut bytes)?;
+        Some(bytes)
+    }
+}
+
+fn copy_match(
+    output: &mut Vec<u8>, mut length: usize, distance: usize, window: Option<&[u8]>, window_write: usize,
+) -> Option<()> {
+    if distance > output.len() {
+        let window = window?;
+        let need = distance - output.len();
+        let mut start = (window.len() + window_write - need) % window.len();
+        let mut from_window = length.min(need);
+        length -= from_window;
+        while from_window != 0 {
+            let count = from_window.min(window.len() - start);
+            output.extend_from_slice(&window[start..start + count]);
+            from_window -= count;
+            start = 0;
+        }
+    }
+    if length == 0 {
+        return Some(());
+    }
+    // A match can include bytes produced by the same match. Each extension
+    // makes the newly produced part available for the next, larger copy.
+    let start = output.len() - distance;
+    while length != 0 {
+        let count = length.min(output.len() - start);
+        output.extend_from_within(start..start + count);
+        length -= count;
+    }
+    Some(())
+}
+
 impl Bits<'_> {
     fn append(&mut self, bytes: usize) -> Option<()> {
         if self.count + 8 * bytes as u32 > 32 {
@@ -93,12 +151,10 @@ impl Bits<'_> {
         Some(value)
     }
 
-    fn code(&mut self, mem: &Memory, table: u32, root: u32) -> Option<(u8, u32)> {
-        let mut index = self.hold & mask(root);
+    fn code(&mut self, mem: &Memory, table: &Codes) -> Option<(u8, u32)> {
+        let mut index = self.hold & mask(table.root);
         for _ in 0..2 {
-            let mut bytes = [0; 4];
-            read(mem, table.checked_add(index.checked_mul(4)?)?, &mut bytes)?;
-            let [operation, used, low, high] = bytes;
+            let [operation, used, low, high] = table.get(mem, index)?;
             let used = u32::from(used);
             if used == 0 || used > self.count || used > 15 {
                 return None;
@@ -254,9 +310,12 @@ pub(crate) fn prepare(cpu: &Cpu) -> Option<Inflation> {
     };
     let mut window = None;
     let mut end_of_block = false;
+    let cache_root = in_len >= 512 && out_len >= 1024;
+    let literals = Codes::new(mem, lencode, lenroot, cache_root);
+    let distances = Codes::new(mem, distcode, distroot, cache_root);
     while bits.at < in_len - 5 && output.len() < start_out - 257 {
         bits.prime()?;
-        let (operation, value) = bits.code(mem, lencode, lenroot)?;
+        let (operation, value) = bits.code(mem, &literals)?;
         if operation == 0 {
             output.push(u8::try_from(value).ok()?);
         } else if operation & 16 != 0 {
@@ -265,7 +324,7 @@ pub(crate) fn prepare(cpu: &Cpu) -> Option<Inflation> {
                 return None;
             }
             bits.prime()?;
-            let (operation, value) = bits.code(mem, distcode, distroot)?;
+            let (operation, value) = bits.code(mem, &distances)?;
             if operation & 16 == 0 {
                 return None;
             }
@@ -278,16 +337,7 @@ pub(crate) fn prepare(cpu: &Cpu) -> Option<Inflation> {
                 read(mem, window_addr, &mut bytes)?;
                 window = Some(bytes);
             }
-            for _ in 0..length {
-                let byte = if let Some(index) = output.len().checked_sub(distance) {
-                    output[index]
-                } else {
-                    let back = distance - output.len();
-                    let offset = (window_size + window_write - back) % window_size;
-                    window.as_ref()?[offset]
-                };
-                output.push(byte);
-            }
+            copy_match(&mut output, length, distance, window.as_deref(), window_write)?;
         } else if operation & 32 != 0 {
             end_of_block = true;
             break;
@@ -319,4 +369,20 @@ pub(crate) fn prepare(cpu: &Cpu) -> Option<Inflation> {
         state_addr,
         state,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_match;
+
+    #[test]
+    fn match_copies_repeat_existing_bytes_and_wrap_the_window() {
+        let mut output = b"abc".to_vec();
+        copy_match(&mut output, 10, 3, None, 0).unwrap();
+        assert_eq!(output, b"abcabcabcabca");
+
+        let mut output = b"X".to_vec();
+        copy_match(&mut output, 9, 4, Some(b"abcdef"), 1).unwrap();
+        assert_eq!(output, b"XefaXefaXe");
+    }
 }

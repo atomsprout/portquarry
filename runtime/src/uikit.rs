@@ -58,7 +58,6 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
         (0x32ce_b8b4, native::BITMAP_GRAY),
     ];
     let notes_routines: &[_] = if optimize_notes { &notes_routines } else { &[] };
-    #[cfg(target_os = "android")]
     {
         let addr = 0x32ca_bcf0;
         let mut signature = [0; 10];

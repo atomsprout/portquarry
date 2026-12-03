@@ -27,3 +27,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

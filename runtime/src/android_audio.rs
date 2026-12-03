@@ -1,17 +1,25 @@
 //! Feed the guest's interleaved PCM to Android's shared output device.
 
+mod pcm;
+
 use libloading::Library;
+use pcm::PcmBuffer;
 use std::ffi::c_void;
 use std::ptr;
+use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PCM_I16: i32 = 1;
 const USAGE_GAME: i32 = 14;
-const MAX_PENDING_TIME_MS: usize = 160;
+const PERFORMANCE_LOW_LATENCY: i32 = 12;
 
 type Handle = *mut c_void;
 type BuilderInt = unsafe extern "C" fn(Handle, i32);
 type StreamAction = unsafe extern "C" fn(Handle) -> i32;
+type DataCallback = unsafe extern "C" fn(Handle, *mut c_void, *mut c_void, i32) -> i32;
+type ErrorCallback = unsafe extern "C" fn(Handle, *mut c_void, i32);
 
 struct Api {
     _library: Library,
@@ -20,12 +28,16 @@ struct Api {
     set_sample_rate: BuilderInt,
     set_channels: BuilderInt,
     set_format: BuilderInt,
-    set_capacity: BuilderInt,
+    set_performance_mode: BuilderInt,
     set_usage: Option<BuilderInt>,
+    set_data_callback: unsafe extern "C" fn(Handle, DataCallback, *mut c_void),
+    set_error_callback: unsafe extern "C" fn(Handle, ErrorCallback, *mut c_void),
     open: unsafe extern "C" fn(Handle, *mut Handle) -> i32,
+    rate: StreamAction,
+    channels: StreamAction,
+    format: StreamAction,
     start: StreamAction,
     close: StreamAction,
-    write: unsafe extern "C" fn(Handle, *const c_void, i32, i64) -> i32,
 }
 
 impl Api {
@@ -39,21 +51,55 @@ impl Api {
                 set_sample_rate: *library.get(b"AAudioStreamBuilder_setSampleRate\0").ok()?,
                 set_channels: *library.get(b"AAudioStreamBuilder_setChannelCount\0").ok()?,
                 set_format: *library.get(b"AAudioStreamBuilder_setFormat\0").ok()?,
-                set_capacity: *library
-                    .get(b"AAudioStreamBuilder_setBufferCapacityInFrames\0")
+                set_performance_mode: *library
+                    .get(b"AAudioStreamBuilder_setPerformanceMode\0")
                     .ok()?,
                 set_usage: library
                     .get::<BuilderInt>(b"AAudioStreamBuilder_setUsage\0")
                     .ok()
                     .map(|symbol| *symbol),
+                set_data_callback: *library.get(b"AAudioStreamBuilder_setDataCallback\0").ok()?,
+                set_error_callback: *library
+                    .get(b"AAudioStreamBuilder_setErrorCallback\0")
+                    .ok()?,
                 open: *library.get(b"AAudioStreamBuilder_openStream\0").ok()?,
+                rate: *library.get(b"AAudioStream_getSampleRate\0").ok()?,
+                channels: *library.get(b"AAudioStream_getChannelCount\0").ok()?,
+                format: *library.get(b"AAudioStream_getFormat\0").ok()?,
                 start: *library.get(b"AAudioStream_requestStart\0").ok()?,
                 close: *library.get(b"AAudioStream_close\0").ok()?,
-                write: *library.get(b"AAudioStream_write\0").ok()?,
                 _library: library,
             })
         }
     }
+}
+
+struct CallbackState {
+    pcm: PcmBuffer,
+    disconnected: AtomicBool,
+}
+
+unsafe extern "C" fn play_audio(
+    _: Handle,
+    context: *mut c_void,
+    output: *mut c_void,
+    frames: i32,
+) -> i32 {
+    let state = unsafe { &*context.cast::<CallbackState>() };
+    if frames > 0 {
+        // The stream is opened with exactly this channel count and PCM16 format.
+        let samples = unsafe {
+            slice::from_raw_parts_mut(output.cast::<i16>(), frames as usize * state.pcm.channels())
+        };
+        state.pcm.render(samples);
+    }
+    0 // AAUDIO_CALLBACK_RESULT_CONTINUE
+}
+
+unsafe extern "C" fn disconnect(_: Handle, context: *mut c_void, _: i32) {
+    let state = unsafe { &*context.cast::<CallbackState>() };
+    // AAudio requires closing the stream outside the callback.
+    state.disconnected.store(true, Ordering::Release);
 }
 
 struct Stream {
@@ -61,13 +107,18 @@ struct Stream {
     close: StreamAction,
     rate: u32,
     channels: u32,
-    pending: Vec<u8>,
+    callback: Arc<CallbackState>,
 }
 
 impl Stream {
     fn open(api: &Api, rate: u32, channels: u32) -> Option<Self> {
         let mut builder = ptr::null_mut();
         let mut handle = ptr::null_mut();
+        let callback = Arc::new(CallbackState {
+            pcm: PcmBuffer::new(rate, channels),
+            disconnected: AtomicBool::new(false),
+        });
+        let context = Arc::as_ptr(&callback).cast_mut().cast();
         unsafe {
             if (api.create_builder)(&mut builder) != 0 || builder.is_null() {
                 return None;
@@ -75,16 +126,22 @@ impl Stream {
             (api.set_sample_rate)(builder, rate as i32);
             (api.set_channels)(builder, channels as i32);
             (api.set_format)(builder, PCM_I16);
-            (api.set_capacity)(builder, (rate as usize * MAX_PENDING_TIME_MS / 1000) as i32);
+            (api.set_performance_mode)(builder, PERFORMANCE_LOW_LATENCY);
             if let Some(set_usage) = api.set_usage {
                 set_usage(builder, USAGE_GAME);
             }
+            (api.set_data_callback)(builder, play_audio, context);
+            (api.set_error_callback)(builder, disconnect, context);
             let result = (api.open)(builder, &mut handle);
             (api.delete_builder)(builder);
             if result != 0 || handle.is_null() {
                 return None;
             }
-            if (api.start)(handle) != 0 {
+            if (api.rate)(handle) != rate as i32
+                || (api.channels)(handle) != channels as i32
+                || (api.format)(handle) != PCM_I16
+                || (api.start)(handle) != 0
+            {
                 (api.close)(handle);
                 return None;
             }
@@ -94,33 +151,14 @@ impl Stream {
             close: api.close,
             rate,
             channels,
-            pending: Vec::new(),
+            callback,
         })
-    }
-
-    fn queue(&mut self, api: &Api, samples: &[u8]) -> Result<(), ()> {
-        let frame_bytes = self.channels as usize * 2;
-        let keep = self.rate as usize * MAX_PENDING_TIME_MS / 1000 * frame_bytes;
-        let new = &samples[samples.len().saturating_sub(keep)..];
-        let excess = (self.pending.len() + new.len()).saturating_sub(keep);
-        self.pending.drain(..excess);
-        self.pending.extend_from_slice(new);
-        let frames = self.pending.len() / frame_bytes;
-        let written = unsafe {
-            // The guest's scheduler must never block while the host playback buffer is full.
-            (api.write)(self.handle, self.pending.as_ptr().cast(), frames as i32, 0)
-        };
-        if written < 0 {
-            return Err(());
-        }
-        self.pending
-            .drain(..(written as usize).min(frames) * frame_bytes);
-        Ok(())
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
+        // Close the stream before releasing the callback context it owns.
         unsafe { (self.close)(self.handle) };
     }
 }
@@ -153,6 +191,12 @@ impl PcmStream {
         }
     }
 
+    pub(crate) fn needs_samples(&self) -> bool {
+        self.stream.as_ref().is_some_and(|stream| {
+            stream.callback.pcm.buffered_frames() < stream.rate as usize * 80 / 1000
+        })
+    }
+
     pub(crate) fn submit(&mut self, samples: &[u8], rate: u32, channels: u32) -> bool {
         if !self.enabled
             || samples.is_empty()
@@ -169,11 +213,10 @@ impl PcmStream {
         let Some(api) = self.api.as_ref() else {
             return false;
         };
-        if self
-            .stream
-            .as_ref()
-            .is_some_and(|stream| (stream.rate, stream.channels) != (rate, channels))
-        {
+        if self.stream.as_ref().is_some_and(|stream| {
+            (stream.rate, stream.channels) != (rate, channels)
+                || stream.callback.disconnected.load(Ordering::Acquire)
+        }) {
             self.stream = None;
             self.retry_after = None;
         }
@@ -185,12 +228,9 @@ impl PcmStream {
             self.retry_after = Some(now + Duration::from_secs(1));
             self.stream = Stream::open(api, rate, channels);
         }
-        if let Some(stream) = self.stream.as_mut() {
-            if stream.queue(api, samples).is_ok() {
-                return true;
-            }
-            // An audio route change can disconnect a valid AAudio stream. Reopen on demand.
-            self.stream = None;
+        if let Some(stream) = self.stream.as_ref() {
+            stream.callback.pcm.push(samples);
+            return true;
         }
         false
     }

@@ -34,16 +34,17 @@ pub const BITMAP_ARGB: u32 = 18;
 pub const BITMAP_RGB: u32 = 19;
 pub const IMAGE_CHANNELS: u32 = 20;
 pub const BITMAP_SOURCE_OVER: u32 = 21;
+pub const GUEST_MEMMOVE: u32 = 25;
+pub const GUEST_MEMCMP: u32 = 26;
 #[cfg(target_os = "android")]
 pub const TILED_SOURCE_OVER: u32 = 24;
-#[cfg(target_os = "android")]
 pub const BITMAP_RECTANGLE_FILL: u32 = 22;
 #[cfg(target_os = "android")]
 pub const BITMAP_GRAY: u32 = 23;
 #[cfg(target_os = "android")]
 pub const LAST: u32 = TILED_SOURCE_OVER;
 #[cfg(not(target_os = "android"))]
-pub const LAST: u32 = BITMAP_SOURCE_OVER;
+pub const LAST: u32 = BITMAP_RECTANGLE_FILL;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -51,6 +52,24 @@ pub enum Next {
     Return,
     /// To this address in the same function.
     Continue(u32),
+}
+
+/// The callers verify the iPhone3,1 10A403 shared cache before installing these.
+pub fn install_guest_libc(cpu: &mut Cpu) {
+    let routines = [
+        (0x362f_11c6, GUEST_MEMMOVE, [0x80, 0xb5, 0x6f, 0x46, 0x43, 0x1a, 0x00, 0xf0, 0x4f, 0x81, 0x84, 0x46]),
+        (0x362d_614c, GUEST_MEMCMP, [0x80, 0xb5, 0x6f, 0x46, 0x40, 0xea, 0x01, 0x0c, 0x1c, 0xf0, 0x03, 0x0f]),
+    ];
+    for (entry, native, expected) in routines {
+        let flags = cpu.mem.entry((entry >> PAGE_SHIFT) as usize);
+        let mut bytes = [0; 12];
+        if flags & (crate::mem::PROT_X | PROT_W | WATCH) == crate::mem::PROT_X
+            && cpu.mem.read_raw(entry, &mut bytes) && bytes == expected
+        {
+            cpu.natives.insert(entry, native);
+            cpu.mark(entry);
+        }
+    }
 }
 
 /// Runs routine `id` with the guest's registers as arguments. Returns `None` when it could not
@@ -81,7 +100,6 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         BITMAP_ARGB => return bitmap_draw::<ARGB_BYTES>(cpu).ok().flatten(),
         #[cfg(target_os = "android")]
         BITMAP_RGB => return bitmap_draw::<RGB_BYTES>(cpu).ok().flatten(),
-        #[cfg(target_os = "android")]
         BITMAP_RECTANGLE_FILL => return crate::rectangle_fill::fill_rectangle(cpu).then_some(Next::Return),
         #[cfg(target_os = "android")]
         BITMAP_GRAY => return bitmap_draw::<GRAY_BYTES>(cpu).ok().flatten(),
@@ -89,6 +107,8 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         #[cfg(target_os = "android")]
         TILED_SOURCE_OVER => return tiled_source_over(cpu).ok().flatten(),
         BITMAP_SOURCE_OVER => return bitmap_source_over(cpu).ok().flatten(),
+        GUEST_MEMMOVE => return crate::guest_bytes::move_bytes(cpu).then_some(Next::Return),
+        GUEST_MEMCMP => return crate::guest_bytes::compare_bytes(cpu).then_some(Next::Return),
         SYSTEM_SOUND_SILENT => {
             cpu.st.r[0] = 0;
             return Some(Next::Return);

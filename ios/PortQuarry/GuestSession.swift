@@ -70,6 +70,10 @@ final class GuestSession: ObservableObject {
         rustGuest?.setActive(true)
     }
 
+    func setSound(_ enabled: Bool) {
+        rustGuest?.setSound(enabled)
+    }
+
     func start() {
         guard !started else { return }
         started = true

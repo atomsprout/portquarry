@@ -6,8 +6,8 @@ if [[ -n "$output" && "$output" != /* ]]; then
     output="$PWD/$output"
 fi
 cd "$(dirname "$0")/.."
-version=${2:-0.3.0-dev}
-version_code=${3:-20016}
+version=${2:-0.3.1-dev}
+version_code=${3:-20017}
 release=false
 if [[ -n "$output" ]]; then
     release=true
@@ -54,7 +54,8 @@ CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" CC_aarch64_linux_android="$l
     cargo build "$@"
 cp mobile/target/aarch64-linux-android/release/libportquarry_mobile.so \
     "$stage/package/lib/arm64-v8a/"
-"${linker%/*}/llvm-strip" --strip-unneeded "$stage/package/lib/arm64-v8a/libportquarry_mobile.so"
+bash android/build-openal.sh "$ndk" "$work" "$stage"
+"${linker%/*}/llvm-strip" --strip-unneeded "$stage/package/lib/arm64-v8a/"*.so
 
 if [[ -n ${PQ_BUZZBEE_IPA:-} ]]; then
     cp "$PQ_BUZZBEE_IPA" "$stage/package/assets/BuzzBee.ipa"
@@ -75,8 +76,8 @@ if [[ "$release" == false ]]; then
 fi
 "$tools/aapt2" link "$@" "$stage/resources.zip"
 cp LICENSE THIRD-PARTY-NOTICES.txt "$stage/package/assets/"
-(cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/libportquarry_mobile.so assets/BuzzBee.ipa \
-    && zip -q "$stage/base.apk" assets/LICENSE assets/THIRD-PARTY-NOTICES.txt)
+(cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/*.so assets/*.ipa assets/*.tar.bz2 \
+    && zip -q "$stage/base.apk" assets/LICENSE assets/*NOTICES.txt)
 "$tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 
 if [[ "$release" == true ]]; then

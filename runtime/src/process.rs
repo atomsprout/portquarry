@@ -1131,7 +1131,7 @@ impl Process {
         }
         let optimize_notes = cfg!(target_os = "android") && self.info.process_name() == b"MobileNotes";
         crate::uikit::install_compositor_routines(&mut self.cpu, optimize_notes);
-        #[cfg(target_os = "android")]
+        pqcpu::native::install_guest_libc(&mut self.cpu);
         if crate::guest_inflate::recognized(&self.cpu.mem) {
             let address = crate::guest_inflate::ENTRY;
             self.cpu.breaks.insert(address);
@@ -1324,6 +1324,8 @@ impl Process {
                 }
             } else {
                 self.resume_waiters();
+                #[cfg(target_os = "android")]
+                self.pump_audio_output();
             }
             let remaining = limit - (self.cpu.executed - start);
             let runnable = self.scheduler.has_runnable();
@@ -1396,7 +1398,6 @@ impl Process {
                     self.cpu.skip_break = true;
                     continue;
                 }
-                #[cfg(target_os = "android")]
                 if address == crate::guest_inflate::ENTRY {
                     if let Some(result) = crate::guest_inflate::prepare(&self.cpu) {
                         result.apply(&mut self.cpu.mem)?;
@@ -1445,10 +1446,10 @@ impl Process {
                         continue;
                     }
                     if crate::audio_queue::AudioQueues::is_new_output(address)
-                        && !queues.worker_started
+                        && queues.worker_thread.is_none()
                     {
                         if let Ok(entry) = queues.prepare_worker(&mut self.cpu, &mut self.vm) {
-                            queues.worker_started = self
+                            queues.worker_thread = self
                                 .scheduler
                                 .create_thread(
                                     &mut self.cpu,
@@ -1456,9 +1457,10 @@ impl Process {
                                     &mut self.mach,
                                     [entry, 0, 512 * 1024, 0, 0],
                                 )
-                                .is_ok();
+                                .ok()
+                                .map(|(_, port)| port);
                         }
-                        if !queues.worker_started {
+                        if queues.worker_thread.is_none() {
                             self.return_from_break((-108i32) as u32);
                             continue;
                         }
@@ -1476,7 +1478,7 @@ impl Process {
                 }
                 #[cfg(any(target_vendor = "apple", target_os = "android"))]
                 if let Some(stop) = self.fmod_output.as_mut()
-                    .and_then(|output| output.invoke(&mut self.cpu, address))
+                    .and_then(|output| output.invoke(&mut self.cpu, address, self.scheduler.current.port))
                 {
                     use crate::fmod_output::FmodOutputStop;
                     match stop {
@@ -2008,7 +2010,7 @@ impl Process {
                     &mut self.vm,
                     &mut self.mach,
                     args[..5].try_into().unwrap(),
-                ),
+                ).map(|(pthread, _)| pthread),
                 361 => self
                     .terminate_thread(args[..4].try_into().unwrap())
                     .inspect(|_| action = Action::Terminate),
@@ -2195,6 +2197,8 @@ impl Process {
             check_deadline(wall_deadline)?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
             self.resume_waiters();
+            #[cfg(target_os = "android")]
+            self.pump_audio_output();
             if self
                 .scheduler
                 .dispatch(&mut self.cpu, &mut self.vm, &mut self.mach)
@@ -2213,6 +2217,21 @@ impl Process {
                 (None, None) => return Ok(false),
             };
             std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn pump_audio_output(&mut self) {
+        // Decode on host time even when rendering keeps the guest's audio
+        // thread off the CPU. That thread still owns its legacy callbacks.
+        let thread = self.audio_queues.as_mut().and_then(crate::audio_queue::AudioQueues::poll_output)
+            .or_else(|| self.fmod_output.as_mut().and_then(crate::fmod_output::FmodOutput::audio_thread_to_schedule));
+        if let Some(port) = thread {
+            if self.parked {
+                self.scheduler.prefer_thread(port);
+            } else {
+                self.scheduler.yield_to_ready_thread(port, &mut self.cpu);
+            }
         }
     }
 

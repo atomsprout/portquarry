@@ -90,7 +90,7 @@ pub(crate) struct OpenAl {
 
 impl OpenAl {
     pub(crate) fn install(cpu: &mut Cpu, enabled: bool) -> Option<Self> {
-        if !cfg!(target_vendor = "apple") {
+        if !cfg!(any(target_vendor = "apple", target_os = "android")) {
             return None;
         }
         for &(address, _) in HOOKS {
@@ -413,8 +413,11 @@ macro_rules! host_api {
 
         impl Host {
             fn open() -> io::Result<Self> {
-                // Apple supplies the backend with the iOS and macOS system frameworks.
-                let library = unsafe { Library::new("/System/Library/Frameworks/OpenAL.framework/OpenAL") }
+                #[cfg(target_os = "android")]
+                let name = "libopenal.so";
+                #[cfg(not(target_os = "android"))]
+                let name = "/System/Library/Frameworks/OpenAL.framework/OpenAL";
+                let library = unsafe { Library::new(name) }
                     .map_err(io::Error::other)?;
                 let mut host = Self {
                     $($symbol: *unsafe { library.get(concat!(stringify!($symbol), "\0").as_bytes()) }

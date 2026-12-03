@@ -14,7 +14,7 @@ use std::ptr;
 use std::slice;
 use std::time::Instant;
 
-const SHORT_LEAD_MS: u32 = 52;
+const PLAYBACK_LEAD_MS: u32 = 100;
 const PCM: u32 = u32::from_be_bytes(*b"lpcm");
 const AAC: u32 = u32::from_be_bytes(*b"aac ");
 const MP3: u32 = u32::from_be_bytes(*b".mp3");
@@ -184,7 +184,7 @@ impl Queue {
             return;
         }
         let now = self.frames_now(Instant::now());
-        let lead = u64::from(self.format.rate * SHORT_LEAD_MS / 1000);
+        let lead = u64::from(self.format.rate * PLAYBACK_LEAD_MS / 1000);
         if !self.tried_decoder && self.volume > 0.0 && !self.pending.is_empty() {
             self.tried_decoder = true;
             if let Some(mime) = self.format.mime() {

@@ -258,6 +258,15 @@ impl Scheduler {
         }
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn yield_to_ready_thread(&mut self, port: u32, cpu: &mut Cpu) {
+        if let Some(index) = self.ready.iter().position(|(thread, _)| thread.port == port) {
+            let (thread, context) = self.ready.remove(index).unwrap();
+            self.ready.push_back((self.current, cpu.st));
+            self.resume_thread(cpu, thread, context);
+        }
+    }
+
     pub(crate) fn resume_sleeping(&mut self) {
         let now = Instant::now();
         self.sleeping.retain(|(deadline, thread, state)| {
@@ -808,7 +817,7 @@ impl Scheduler {
         vm: &mut Vm,
         mach: &mut Mach,
         [function, argument, size, custom_pthread, flags]: [u32; 5],
-    ) -> Result<u32, u32> {
+    ) -> Result<(u32, u32), u32> {
         let registration = self.registration.as_ref().ok_or(EINVAL)?;
         let entry = registration.thread_entry;
         if entry == 0 || function == 0 {
@@ -835,7 +844,7 @@ impl Scheduler {
             false,
         );
         self.ready.push_back((thread, context));
-        Ok(pthread)
+        Ok((pthread, thread.port))
     }
 
     pub(crate) fn switch(
@@ -908,15 +917,19 @@ impl Scheduler {
         let next = self
             .take_worker(cpu, vm, mach)?
             .or_else(|| self.ready.pop_front());
-        let Some((thread, mut context)) = next else {
+        let Some((thread, context)) = next else {
             return Ok(false);
         };
+        self.resume_thread(cpu, thread, context);
+        Ok(true)
+    }
+
+    fn resume_thread(&mut self, cpu: &mut Cpu, thread: Thread, mut context: State) {
         if self.current.id != thread.id {
             context.excl_valid = false;
         }
         self.current = thread;
         cpu.st = context;
-        Ok(true)
     }
 
     fn allocate_thread(

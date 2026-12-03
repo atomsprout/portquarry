@@ -124,7 +124,7 @@ impl Profile {
             };
             digest.update(bytes);
         }
-        format!("{:x}", digest.finalize()) == expected
+        crate::hash::matches_hex(&digest.finalize(), expected)
     }
 
     fn callback(&self, address: u32) -> u32 {
@@ -149,6 +149,10 @@ pub(crate) struct FmodOutput {
     formats: HashMap<u32, Format>,
     enabled: bool,
     stream: PcmStream,
+    #[cfg(target_os = "android")]
+    mixer_thread: Option<u32>,
+    #[cfg(target_os = "android")]
+    next_mix_request: std::time::Instant,
 }
 
 impl FmodOutput {
@@ -187,6 +191,10 @@ impl FmodOutput {
             formats: HashMap::new(),
             enabled,
             stream: PcmStream::new(enabled),
+            #[cfg(target_os = "android")]
+            mixer_thread: None,
+            #[cfg(target_os = "android")]
+            next_mix_request: std::time::Instant::now(),
         })
     }
 
@@ -195,7 +203,7 @@ impl FmodOutput {
         self.stream.set_enabled(enabled);
     }
 
-    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, address: u32) -> Option<FmodOutputStop> {
+    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, address: u32, _thread: u32) -> Option<FmodOutputStop> {
         match address {
             address if address == self.profile.descriptor_return => self.connect(cpu),
             address if address == self.profile.init => self.read_format(cpu),
@@ -203,12 +211,32 @@ impl FmodOutput {
                 self.formats.remove(&cpu.st.r[0]);
             }
             address if address == self.unlock => {
-                self.submit(cpu);
+                let _submitted = self.submit(cpu);
+                #[cfg(target_os = "android")]
+                if _submitted {
+                    self.mixer_thread = Some(_thread);
+                }
                 return Some(FmodOutputStop::Return(0)); // FMOD_OK.
             }
             _ => return None,
         }
         Some(FmodOutputStop::PassThrough)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn audio_thread_to_schedule(&mut self) -> Option<u32> {
+        let mixer = self.mixer_thread?;
+        if !self.stream.needs_samples() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        if now < self.next_mix_request {
+            return None;
+        }
+        // Give the mixer a turn when the PCM queue is low. Leave the guest's
+        // normal scheduling in control between requests.
+        self.next_mix_request = now + std::time::Duration::from_millis(8);
+        Some(mixer)
     }
 
     fn connect(&self, cpu: &mut Cpu) {
@@ -264,43 +292,42 @@ impl FmodOutput {
         }
     }
 
-    fn submit(&mut self, cpu: &mut Cpu) {
+    fn submit(&mut self, cpu: &mut Cpu) -> bool {
         if !self.enabled {
-            return;
+            return false;
         }
         let [state, first, second, first_len] = cpu.st.r[..4].try_into().unwrap();
         let Some(format) = self.formats.get(&state).copied() else {
-            return;
+            return false;
         };
         // ARMv7 unlock(state, ptr1, ptr2, len1, len2); lengths are in bytes.
         let Ok(second_len) = cpu.mem.read32(cpu.st.r[13]) else {
-            return;
+            return false;
         };
         let frame_bytes = format.channels * 2;
         if first_len % frame_bytes != 0 || second_len % frame_bytes != 0 {
-            return;
+            return false;
         }
         let first_len = first_len as usize;
         let Some(length) = first_len.checked_add(second_len as usize) else {
-            return;
+            return false;
         };
         if length == 0 || length > MAX_BLOCK_BYTES {
-            return;
+            return false;
         }
         let readable = |address, size| {
             size == 0 || range_allows(&cpu.mem, address, size as u64, PROT_R as u32)
         };
         if !readable(first, first_len) || !readable(second, second_len as usize) {
-            return;
+            return false;
         }
         let mut data = vec![0; length];
         let (leading, trailing) = data.split_at_mut(first_len);
         if (!leading.is_empty() && !cpu.mem.read_raw(first, leading))
             || (!trailing.is_empty() && !cpu.mem.read_raw(second, trailing))
         {
-            return;
+            return false;
         }
-        self.stream
-            .submit(&data, format.sample_rate, format.channels);
+        self.stream.submit(&data, format.sample_rate, format.channels)
     }
 }

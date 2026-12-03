@@ -99,7 +99,7 @@ impl Mach {
         let resource = FIRMWARE_PROGRAMS
             .iter()
             .find(|(path, _, _)| *path == executable)
-            .filter(|(_, digest, _)| format!("{:x}", Sha256::digest(image)) == *digest)
+            .filter(|(_, digest, _)| crate::hash::matches_hex(&Sha256::digest(image), digest))
             .map(|(_, _, resource)| *resource);
         let manager = self.allocate_name()?;
         self.services.insert(SERVICE.to_vec(), manager);

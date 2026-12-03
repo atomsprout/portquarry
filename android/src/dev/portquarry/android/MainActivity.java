@@ -47,6 +47,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
     private static final int ERROR = 0xffffb7b0;
     private static final int TOP_BEZEL = 48;
     private static final int BOTTOM_BEZEL = 70;
+    private static final long FRAME_INTERVAL_NS = 1_000_000_000L / 60;
 
     private final HandlerThread guestThread = new HandlerThread("PortQuarry guest");
     private final Runnable tick = this::renderNext;
@@ -84,6 +86,7 @@ public final class MainActivity extends Activity {
     private int[] presentPixels = new int[PIXEL_WIDTH * PIXEL_HEIGHT];
     private boolean framePending;
     private boolean firstFramePending;
+    private long frameDeadline;
     private Handler worker;
     private CameraFeed camera;
     private SharedPreferences preferences;
@@ -431,7 +434,10 @@ public final class MainActivity extends Activity {
         if (firmwareDownload.active() && (!busy || waitingForDownload)) checkFirmwareDownload();
         worker.post(() -> {
             foreground = true;
-            if (guestOpen) scheduleFrame(0);
+            if (guestOpen) {
+                NativeRuntime.nativeSetSound(true);
+                scheduleFrame(0);
+            }
         });
     }
 
@@ -442,8 +448,10 @@ public final class MainActivity extends Activity {
         screen.cancelTouch();
         worker.post(() -> {
             foreground = false;
+            frameDeadline = 0;
             worker.removeCallbacks(tick);
             camera.stop();
+            if (guestOpen) NativeRuntime.nativeSetSound(false);
         });
         super.onPause();
     }
@@ -693,17 +701,34 @@ public final class MainActivity extends Activity {
         if (root == null || busy) return;
         boolean network = preferences.getBoolean(NETWORK_KEY, false);
         startGuest("IPA", () -> {
-            File archive = File.createTempFile("portquarry-import-", ".ipa", getCacheDir());
             try {
-                copyArchive(getContentResolver().openInputStream(uri), archive);
-                NativeRuntime.nativeOpenApplication(root.getAbsolutePath(), archive.getAbsolutePath(),
-                    getCacheDir().getAbsolutePath(), deviceDataPath(), network);
+                // Local document providers can give Rust direct, seekable access to the ZIP.
+                try (ParcelFileDescriptor source = getContentResolver().openFileDescriptor(uri, "r")) {
+                    if (source != null && openApplication(root, source, network)) return;
+                } catch (FileNotFoundException ignored) {
+                    // Some providers expose only an InputStream, or return a pipe.
+                }
+                File archive = File.createTempFile("portquarry-import-", ".ipa", getCacheDir());
+                try {
+                    copyArchive(getContentResolver().openInputStream(uri), archive);
+                    try (ParcelFileDescriptor source = ParcelFileDescriptor.open(
+                            archive, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                        if (!openApplication(root, source, network)) {
+                            throw new IOException("Unable to seek in the copied IPA");
+                        }
+                    }
+                } finally {
+                    if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary IPA");
+                }
             } catch (SecurityException error) {
                 throw new IOException("Cannot read the selected IPA", error);
-            } finally {
-                if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary IPA");
             }
         });
+    }
+
+    private boolean openApplication(File root, ParcelFileDescriptor source, boolean network) throws IOException {
+        return NativeRuntime.nativeOpenApplication(root.getAbsolutePath(), source.getFd(),
+            getCacheDir().getAbsolutePath(), deviceDataPath(), network);
     }
 
     private void openSafari() {
@@ -763,6 +788,7 @@ public final class MainActivity extends Activity {
             closeGuest();
             try {
                 start.open();
+                if (!foreground) NativeRuntime.nativeSetSound(false);
                 long deadline = SystemClock.uptimeMillis() + 45_000;
                 // Game loaders may need several execution slices before they present.
                 // A single render call also has a guest instruction budget.
@@ -795,12 +821,19 @@ public final class MainActivity extends Activity {
 
     private void renderNext() {
         if (!foreground || !guestOpen) return;
-        long started = SystemClock.uptimeMillis();
         try {
             boolean rendered = NativeRuntime.nativeRender(20, renderPixels);
             camera.update(NativeRuntime.nativeWantsCamera());
-            if (rendered) publishFrame(false);
-            scheduleFrame(rendered ? Math.max(0, 16 - (SystemClock.uptimeMillis() - started)) : 0);
+            if (rendered) {
+                publishFrame(false);
+                // A frame can span several native render calls. Allow short frames
+                // to use spare time accumulated while earlier frames were slow.
+                long now = SystemClock.elapsedRealtimeNanos();
+                frameDeadline = Math.max(frameDeadline + FRAME_INTERVAL_NS, now - 3 * FRAME_INTERVAL_NS);
+                scheduleFrame(Math.max(0, (frameDeadline - now + 999_999) / 1_000_000));
+            } else {
+                scheduleFrame(0);
+            }
         } catch (IOException error) {
             closeGuest();
             fail("iOS 6", true, error);
@@ -839,6 +872,7 @@ public final class MainActivity extends Activity {
 
     private void closeGuest() {
         worker.removeCallbacks(tick);
+        frameDeadline = 0;
         camera.stop();
         NativeRuntime.nativeClose();
         guestOpen = false;

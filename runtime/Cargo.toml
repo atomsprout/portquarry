@@ -14,7 +14,7 @@ libloading = "0.9"
 plist = { version = "1.10", default-features = false }
 pqcpu = { path = "../cpu" }
 serde_json = "1.0.151"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 socket2 = { version = "0.6.5", features = ["all"] }
 tempfile = "3.27.0"
 rustls-pki-types = "1.14"
