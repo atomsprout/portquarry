@@ -218,11 +218,11 @@ pub struct Process {
     gles: Gles,
     gles_overlay: Option<DisplayFrame>,
     openal: Option<OpenAl>,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
     audio_queues: Option<crate::audio_queue::AudioQueues>,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
     can_forward_audio_queues: bool,
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
     fmod_output: Option<crate::fmod_output::FmodOutput>,
     sound_enabled: bool,
     firmware: Option<Firmware>,
@@ -332,9 +332,9 @@ impl Process {
             .filter(|firmware| firmware.commpage == 0xffff1000 && firmware.file_mappings().is_some())
             .and_then(|_| photos::client(args[0], image.bytes()));
         let vm = Vm::default();
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         let mut vm = vm;
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         let mut fmod_output = None;
         if let Some(firmware) = &firmware {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
@@ -381,7 +381,7 @@ impl Process {
                 if !mach.service_is_active(b"com.apple.audio.AudioSession")
                     && crate::system_sound::install_fmod_fallback(&mut cpu.mem, image)
                 {
-                    #[cfg(target_vendor = "apple")]
+                    #[cfg(any(target_vendor = "apple", target_os = "android"))]
                     {
                         fmod_output = crate::fmod_output::FmodOutput::install(
                             &mut cpu, &mut vm, image, true,
@@ -440,11 +440,11 @@ impl Process {
             gles: Gles::default(),
             gles_overlay: None,
             openal: None,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
             audio_queues: None,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
             can_forward_audio_queues: crate::audio_queue::AudioQueues::supports(image),
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
             fmod_output,
             sound_enabled: true,
             firmware,
@@ -1038,11 +1038,11 @@ impl Process {
         if let Some(openal) = &mut self.openal {
             openal.set_enabled(enabled);
         }
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if let Some(queues) = &mut self.audio_queues {
             queues.set_enabled(enabled);
         }
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if let Some(output) = &mut self.fmod_output {
             output.set_enabled(enabled);
         }
@@ -1140,7 +1140,7 @@ impl Process {
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         crate::system_sound::install(&mut self.cpu);
         self.install_openal();
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if self.can_forward_audio_queues
             && !self.mach.service_is_listening(b"com.apple.audio.AudioQueueServer")
         {
@@ -1428,7 +1428,7 @@ impl Process {
                     self.return_from_break(result);
                     continue;
                 }
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", target_os = "android"))]
                 if let Some(queues) = &mut self.audio_queues {
                     if address == queues.worker {
                         if let Some((callback, arguments)) = queues.take_callback() {
@@ -1474,7 +1474,7 @@ impl Process {
                         continue;
                     }
                 }
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", target_os = "android"))]
                 if let Some(stop) = self.fmod_output.as_mut()
                     .and_then(|output| output.invoke(&mut self.cpu, address))
                 {

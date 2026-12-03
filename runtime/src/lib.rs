@@ -1,4 +1,4 @@
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 mod audio_queue;
 mod brightness;
 mod bsd;
@@ -9,7 +9,9 @@ mod dns;
 mod events;
 mod file_lock;
 mod firmware;
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "android")]
+mod android_audio;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 mod fmod_output;
 mod gles;
 mod guest_call;

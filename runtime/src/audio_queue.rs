@@ -9,6 +9,13 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::Mutex;
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+mod android_codec;
+#[cfg(target_os = "android")]
+use android::*;
+
 const BAD_PARAMETER: i32 = -50;
 const NO_MEMORY: i32 = -108;
 const INVALID_PROPERTY: i32 = 0x70726f70; // 'prop'
@@ -135,6 +142,10 @@ impl AudioQueues {
 
     pub(crate) fn take_callback(&mut self) -> Option<(u32, [u32; 3])> {
         for (&id, queue) in &mut self.queues {
+            #[cfg(target_os = "android")]
+            unsafe {
+                android::poll(queue.host);
+            }
             if let Some((callback, context)) = queue.pending_listeners.pop_front() {
                 return Some((callback, [context, id, IS_RUNNING]));
             }
@@ -722,6 +733,7 @@ struct Packet {
     bytes: u32,
 }
 
+#[cfg(target_vendor = "apple")]
 #[link(name = "AudioToolbox", kind = "framework")]
 extern "C" {
     fn AudioQueueNewOutput(

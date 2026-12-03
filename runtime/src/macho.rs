@@ -211,7 +211,7 @@ impl Image {
         &self.bytes[self.slice.start + segment.file.start..self.slice.start + segment.file.end]
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
     pub(crate) fn imported_symbols(&self) -> impl Iterator<Item = &[u8]> {
         let data = &self.bytes[self.slice.clone()];
         self.symbols.iter().flat_map(move |table| {

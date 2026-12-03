@@ -763,8 +763,17 @@ public final class MainActivity extends Activity {
             closeGuest();
             try {
                 start.open();
-                if (!NativeRuntime.nativeRender(45_000, renderPixels)) {
-                    throw new IOException("Timed out waiting for the first iOS frame");
+                long deadline = SystemClock.uptimeMillis() + 45_000;
+                // Game loaders may need several execution slices before they present.
+                // A single render call also has a guest instruction budget.
+                while (true) {
+                    long remaining = deadline - SystemClock.uptimeMillis();
+                    if (remaining <= 0) {
+                        throw new IOException("Timed out waiting for the first iOS frame");
+                    }
+                    if (NativeRuntime.nativeRender((int) Math.min(remaining, 100), renderPixels)) {
+                        break;
+                    }
                 }
                 guestOpen = true;
                 publishFrame(true);

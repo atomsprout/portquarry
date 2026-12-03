@@ -71,7 +71,7 @@ fn fmod_default_selector(image: &Image) -> Option<u32> {
             .arm_text_symbol(b"__ZN4FMOD6System4initEijPv")
             .is_some();
     if !has_symbols {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if crate::fmod_output::subway_fmod_verified(segment.address, bytes)
             && segment.address.checked_add(
                 u32::try_from(unique_arm_pattern(bytes, &FMOD_CORE_AUDIO_DEFAULT)?).ok()?,

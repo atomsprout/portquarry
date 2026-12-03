@@ -1,8 +1,11 @@
 //! Play the original PCM produced by verified FMOD polling backends.
 
+#[cfg(target_os = "android")]
+use crate::android_audio::PcmStream;
+#[cfg(target_vendor = "apple")]
+use crate::openal::PcmStream;
 use crate::{
     macho::Image,
-    openal::PcmStream,
     system_sound,
     vm::{range_allows, Vm},
 };
