@@ -258,7 +258,6 @@ impl Scheduler {
         }
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn yield_to_ready_thread(&mut self, port: u32, cpu: &mut Cpu) {
         if let Some(index) = self.ready.iter().position(|(thread, _)| thread.port == port) {
             let (thread, context) = self.ready.remove(index).unwrap();

@@ -1324,7 +1324,6 @@ impl Process {
                 }
             } else {
                 self.resume_waiters();
-                #[cfg(target_os = "android")]
                 self.pump_audio_output();
             }
             let remaining = limit - (self.cpu.executed - start);
@@ -1424,7 +1423,7 @@ impl Process {
                 if let Some(result) = self
                     .openal
                     .as_mut()
-                    .and_then(|openal| openal.invoke(&mut self.cpu))
+                    .and_then(|openal| openal.invoke(&mut self.cpu, self.scheduler.current.port))
                 {
                     self.return_from_break(result);
                     continue;
@@ -2197,7 +2196,6 @@ impl Process {
             check_deadline(wall_deadline)?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
             self.resume_waiters();
-            #[cfg(target_os = "android")]
             self.pump_audio_output();
             if self
                 .scheduler
@@ -2220,16 +2218,18 @@ impl Process {
         }
     }
 
-    #[cfg(target_os = "android")]
     fn pump_audio_output(&mut self) {
-        // Decode on host time even when rendering keeps the guest's audio
-        // thread off the CPU. That thread still owns its legacy callbacks.
+        // Give the guest's decoder a turn before its host playback queue runs dry.
+        #[cfg(target_os = "android")]
         let thread = self.audio_queues.as_mut().and_then(crate::audio_queue::AudioQueues::poll_output)
             .or_else(|| self.fmod_output.as_mut().and_then(crate::fmod_output::FmodOutput::audio_thread_to_schedule));
+        #[cfg(not(target_os = "android"))]
+        let thread: Option<u32> = None;
+        let thread = thread.or_else(|| self.openal.as_mut().and_then(crate::openal::OpenAl::poll_output));
         if let Some(port) = thread {
             if self.parked {
                 self.scheduler.prefer_thread(port);
-            } else {
+            } else if self.scheduler.current.port != port {
                 self.scheduler.yield_to_ready_thread(port, &mut self.cpu);
             }
         }

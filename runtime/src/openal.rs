@@ -7,6 +7,7 @@ use std::ffi::{c_char, c_void};
 use std::io;
 use std::ptr;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const DEVICE: u32 = 1;
 const CONTEXT: u32 = 2;
@@ -19,6 +20,12 @@ const MAX_OBJECTS: usize = 1024;
 const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const BUFFER_DATA_STATIC: u32 = 0x3443f628;
+const SOURCE_BUFFER: u32 = 0x1009;
+const BUFFERS_QUEUED: i32 = 0x1015;
+const BUFFERS_PROCESSED: i32 = 0x1016;
+const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(4);
+const STREAM_REFILL_SLICE: Duration = Duration::from_millis(8);
+const STREAM_REFILL_BUFFERS: i32 = 3;
 
 // Verified iPhone3,1 10A403 shared-cache addresses. The process validates the image before installing.
 const HOOKS: &[(u32, Call)] = &[
@@ -83,9 +90,18 @@ pub(crate) struct OpenAl {
     host: Option<Host>,
     buffers: HashMap<u32, usize>,
     sources: HashSet<u32>,
+    streams: Vec<Stream>,
+    next_poll: Instant,
+    refill: Option<(u32, Instant)>,
     selected: bool,
     enabled: bool,
     error: i32,
+}
+
+struct Stream {
+    source: u32,
+    thread: u32,
+    playing: bool,
 }
 
 impl OpenAl {
@@ -101,6 +117,9 @@ impl OpenAl {
             host: None,
             buffers: HashMap::new(),
             sources: HashSet::new(),
+            streams: Vec::new(),
+            next_poll: Instant::now(),
+            refill: None,
             selected: false,
             enabled,
             error: 0,
@@ -117,7 +136,38 @@ impl OpenAl {
         }
     }
 
-    pub(crate) fn invoke(&mut self, cpu: &mut Cpu) -> Option<u32> {
+    pub(crate) fn poll_output(&mut self) -> Option<u32> {
+        if !self.enabled || !self.selected || self.streams.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some((thread, end)) = self.refill {
+            if now < end {
+                return Some(thread);
+            }
+            // Keep regular scheduling available between decoder slices, even if
+            // the last guest quantum ran past the end of the refill slice.
+            self.refill = None;
+            self.next_poll = now + STREAM_POLL_INTERVAL;
+            return None;
+        }
+        if now < self.next_poll || !self.streams.iter().any(|stream| stream.playing) {
+            return None;
+        }
+        self.next_poll = now + STREAM_POLL_INTERVAL;
+        let host = self.host.as_ref()?;
+        let _active = host.activate()?;
+        // Rotate among streams with short queues so one producer cannot monopolize refills.
+        let index = self.streams.iter().position(|stream| {
+            stream.playing && host.needs_stream_refill(stream.source)
+        })?;
+        let thread = self.streams[index].thread;
+        self.streams.rotate_left(index + 1);
+        self.refill = Some((thread, now + STREAM_REFILL_SLICE));
+        Some(thread)
+    }
+
+    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, thread: u32) -> Option<u32> {
         let &(_, call) = HOOKS
             .iter()
             .find(|&&(address, _)| address == cpu.st.r[15])?;
@@ -165,6 +215,8 @@ impl OpenAl {
                         self.selected = false;
                         self.buffers.clear();
                         self.sources.clear();
+                        self.streams.clear();
+                        self.refill = None;
                     }
                 }
                 0
@@ -221,7 +273,10 @@ impl OpenAl {
                 if let Some((host, _active)) = host.and_then(|host| Some((host, host.activate()?)))
                 {
                     match invoke_al(host, call, cpu, &mut self.buffers, &mut self.sources) {
-                        Ok(value) => return Some(value),
+                        Ok(value) => {
+                            self.update_stream(call, first, second, thread);
+                            return Some(value);
+                        }
                         Err(error) if self.error == 0 => self.error = error,
                         Err(_) => (),
                     }
@@ -232,6 +287,31 @@ impl OpenAl {
             }
         };
         Some(result)
+    }
+
+    fn update_stream(&mut self, call: Call, source: u32, parameter: u32, thread: u32) {
+        match call {
+            Call::QueueBuffers if parameter != 0 => {
+                if let Some(stream) = self.streams.iter_mut().find(|stream| stream.source == source) {
+                    stream.thread = thread;
+                } else {
+                    self.streams.push(Stream { source, thread, playing: false });
+                }
+            }
+            Call::Play | Call::Pause | Call::Rewind | Call::Stop => {
+                if let Some(stream) = self.streams.iter_mut().find(|stream| stream.source == source) {
+                    stream.playing = matches!(call, Call::Play);
+                    if !stream.playing && self.refill.is_some_and(|(port, _)| port == stream.thread) {
+                        self.refill = None;
+                    }
+                }
+            }
+            Call::SetSourceInt if parameter == SOURCE_BUFFER => {
+                self.streams.retain(|stream| stream.source != source);
+            }
+            Call::DeleteSources => self.streams.retain(|stream| self.sources.contains(&stream.source)),
+            _ => (),
+        }
     }
 }
 
@@ -464,6 +544,16 @@ host_api! {
 }
 
 impl Host {
+    fn needs_stream_refill(&self, source: u32) -> bool {
+        let mut queued = 0;
+        let mut processed = 0;
+        unsafe {
+            (self.alGetSourcei)(source, BUFFERS_QUEUED, &mut queued);
+            (self.alGetSourcei)(source, BUFFERS_PROCESSED, &mut processed);
+        }
+        self.error().is_ok() && queued - processed <= STREAM_REFILL_BUFFERS
+    }
+
     fn has_context(&self) -> bool {
         !self.context.is_null()
     }
