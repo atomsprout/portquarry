@@ -25,7 +25,12 @@ PQ_ANDROID_JIT=0 make android-apk # Interpreter-only comparison build
 
 Android arm64 builds compile frequently executed blocks of guest ARM and Thumb integer and memory instructions to AArch64 by default. The interpreter handles system calls, unsupported instructions, memory faults, and breakpoints. Each block retires at most 16 guest instructions. Generated code is writable during compilation and read-only while executing.
 
-Physical iPhone and iPad builds include the same backend. A development-signed app tries to use it if Xcode or LLDB is already attached at startup. A regular launch uses the interpreter, as does a launch that cannot allocate executable memory. The FPS display shows `JIT` once the visible guest has executed a compiled block. To compare both modes, keep the debugger attached and set `PQ_IOS_JIT=0` in the comparison launch. With `PQ_CAPTURE=1`, `Documents/Diagnostics/jit.log` records the first compiled block that actually executed.
+Physical iPhone and iPad builds include the same backend. For optional JIT, install it with development signing that grants `get-task-allow`.
+
+- On devices that support debugger-only JIT, launch under Xcode or LLDB or use StikDebug without a script. PortQuarry also recognizes a debugger that has already detached.
+- On devices that require a script (TXM), set up StikDebug for your device, then open PortQuarry from the Home Screen. In the gear menu, select **Enable JIT with StikDebug**. Confirm the request in StikDebug if prompted, then return to PortQuarry. This action requests the bundled `universal.js` for the running PortQuarry process. Repeat it after quitting PortQuarry. [StikDebug setup](https://github.com/StikDebug/StikDebug#how-to-enable-jit)
+
+A regular launch uses the interpreter. The FPS display shows `JIT` once the visible guest has executed a compiled block. Set `PQ_IOS_JIT=0` to force the interpreter for a comparison. With `PQ_CAPTURE=1`, `Documents/Diagnostics/jit.log` records the first compiled block that actually executed.
 
 To run the CPU suite with the JIT on Apple Silicon, use `cargo test --locked --release --manifest-path cpu/Cargo.toml --features android-jit`.
 

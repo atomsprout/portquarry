@@ -1,6 +1,8 @@
 //! A small AArch64 tier for hot, straight-line guest code.
 
 mod emit;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(test)]
 mod tests;
 
@@ -109,15 +111,11 @@ fn include_uniform_it(
 }
 
 impl Jit {
-    pub(crate) fn new() -> Self {
-        Self {
-            #[cfg(target_os = "ios")]
-            disabled: std::env::var_os("PQ_IOS_JIT").is_none_or(|value| value != "1"),
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn enabled(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        if !ios::available() {
+            return false;
+        }
         !self.disabled
     }
 
@@ -342,6 +340,8 @@ impl Jit {
 
 struct CodeArena {
     base: NonNull<u8>,
+    #[cfg(target_os = "ios")]
+    prepared: Option<ios::Lease>,
     page_size: usize,
     used: usize,
     capacity: usize,
@@ -353,9 +353,20 @@ impl CodeArena {
         if !page_size.is_power_of_two() || capacity % page_size != 0 {
             return None;
         }
+        #[cfg(target_os = "ios")]
+        let prepared = ios::Lease::acquire(capacity).ok()?;
+        #[cfg(target_os = "ios")]
+        let base = if let Some(lease) = &prepared {
+            lease.executable()
+        } else {
+            NonNull::new(unsafe { host_alloc(capacity) })?
+        };
+        #[cfg(not(target_os = "ios"))]
         let base = NonNull::new(unsafe { host_alloc(capacity) })?;
         Some(Self {
             base,
+            #[cfg(target_os = "ios")]
+            prepared,
             page_size,
             used: 0,
             capacity,
@@ -369,6 +380,13 @@ impl CodeArena {
         if end > self.capacity {
             return Ok(None);
         }
+        let destination = unsafe { self.base.as_ptr().add(start) };
+        #[cfg(target_os = "ios")]
+        if let Some(lease) = &self.prepared {
+            unsafe { lease.publish(start, words, destination) };
+            self.used = end;
+            return Ok(Some(unsafe { std::mem::transmute::<*mut u8, BlockCode>(destination) }));
+        }
         let first_page = start & !(self.page_size - 1);
         let mapped_size = end.next_multiple_of(self.page_size) - first_page;
         // This CPU cannot run another block while publishing. Reused pages are made writable
@@ -378,7 +396,6 @@ impl CodeArena {
             if mprotect(page, mapped_size, READ_WRITE) != 0 {
                 return Err(());
             }
-            let destination = self.base.as_ptr().add(start);
             std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), destination, length);
             flush_icache(destination, length);
             if mprotect(page, mapped_size, READ_EXECUTE) != 0 {
@@ -392,6 +409,10 @@ impl CodeArena {
 
 impl Drop for CodeArena {
     fn drop(&mut self) {
+        #[cfg(target_os = "ios")]
+        if self.prepared.is_some() {
+            return;
+        }
         unsafe { munmap(self.base.as_ptr().cast(), self.capacity) };
     }
 }

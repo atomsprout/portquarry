@@ -1,6 +1,15 @@
 #ifndef PORTQUARRY_BRIDGE_H
 #define PORTQUARRY_BRIDGE_H
 
+#include <TargetConditionals.h>
 #include "../../mobile/PortQuarryMobile.h"
+
+#if !TARGET_OS_SIMULATOR
+#include <sys/types.h>
+int csops(pid_t pid, unsigned int ops, void *address, size_t size);
+void pq_ios_jit_allow_legacy(bool allowed);
+bool pq_ios_jit_available(void);
+bool pq_ios_jit_prepare(void);
+#endif
 
 #endif

@@ -70,7 +70,8 @@ final class GuestSession: ObservableObject {
         rustGuest?.setActive(false)
     }
 
-    func takeUp() {
+    @MainActor func takeUp() {
+        IOSJIT.shared.refresh()
         rustGuest?.setActive(true)
     }
 
@@ -78,15 +79,14 @@ final class GuestSession: ObservableObject {
         rustGuest?.setSound(enabled)
     }
 
-    func start() {
+    @MainActor func start() {
         guard !started else { return }
         started = true
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
-        let jitRequested = ProcessInfo.processInfo.environment["PQ_IOS_JIT"] != "0"
-        setenv("PQ_IOS_JIT", jitRequested && Self.debuggerAttached() ? "1" : "0", 1)
+        IOSJIT.shared.refresh()
         // No guest is running yet. Clear bundles left by a terminated session.
         let scratch = FileManager.default.temporaryDirectory
         let abandoned = (try? FileManager.default.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)) ?? []
@@ -101,19 +101,6 @@ final class GuestSession: ObservableObject {
             startCapture()
         }
         phase = .idle
-    }
-
-    private static func debuggerAttached() -> Bool {
-        #if targetEnvironment(simulator)
-        return false
-        #else
-        // Only opt into publishing native code during an authorized debug session.
-        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
-        var process = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        return sysctl(&query, u_int(query.count), &process, &size, nil, 0) == 0
-            && size == MemoryLayout<kinfo_proc>.stride && process.kp_proc.p_flag & P_TRACED != 0
-        #endif
     }
 
     var diagnosticsDirectory: URL { documents.appendingPathComponent("Diagnostics", isDirectory: true) }
@@ -181,7 +168,7 @@ final class GuestSession: ObservableObject {
                                          "token": token, "rust": self.rustGuest != nil, "frame_saved": savedFrame,
                                          "script_done": self.completedScript, "script_error": self.scriptError ?? "",
                                          "script_timings_ms": self.scriptTimings,
-                                         "jit_allowed": getenv("PQ_IOS_JIT").map { String(cString: $0) } == "1",
+                                         "jit_allowed": IOSJIT.available,
                                          "jit_active": self.jitActive,
                                          "removal_requested": self.requestedRemoval?.lastPathComponent ?? "",
                                          "camera_frames": self.rustGuest?.cameraFrames ?? 0,

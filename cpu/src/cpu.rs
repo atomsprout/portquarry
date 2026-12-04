@@ -305,7 +305,7 @@ impl Cpu {
             executed: 0,
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
-            jit: crate::jit::Jit::new(),
+            jit: crate::jit::Jit::default(),
             cache_misses: 0,
             check: None,
         }

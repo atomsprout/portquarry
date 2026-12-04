@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var updates = UpdateChecker.shared
     @ObservedObject private var installer = FirmwareInstaller.shared
+    @ObservedObject private var jit = IOSJIT.shared
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
     @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
@@ -101,6 +102,16 @@ struct SettingsView: View {
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("Guest network access", isOn: $network)
                 Toggle("Game sound", isOn: $sound)
+            }
+            if jit.showsStikDebug {
+                Section {
+                    Button("Enable JIT with StikDebug") { jit.enableWithStikDebug() }
+                        .disabled(!jit.canRequest)
+                } header: {
+                    Text("JIT")
+                } footer: {
+                    Text(jit.status)
+                }
             }
             Section("Firmware") {
                 if let firmware = session.firmware {
