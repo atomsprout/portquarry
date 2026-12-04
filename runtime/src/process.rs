@@ -593,6 +593,11 @@ impl Process {
         }
     }
 
+    #[cfg(target_os = "ios")]
+    pub fn jit_active(&self) -> bool {
+        self.cpu.jit_active()
+    }
+
     pub fn is_imported_application(&self) -> bool {
         self.firmware.as_ref().is_some_and(|firmware| {
             firmware.is_imported_application(Path::new(OsStr::from_bytes(self.info.executable())))

@@ -136,7 +136,7 @@ impl Memory {
         unsafe { *self.table.add(page) }
     }
 
-    #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
     pub(crate) fn jit_table(&self) -> *const usize {
         self.table
     }
@@ -359,7 +359,7 @@ impl Memory {
         if (first..first + count).any(|page| self.entry(page) == 0) {
             return false;
         }
-        let mut invalidates_code = !cfg!(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")));
+        let mut invalidates_code = !cfg!(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")));
         for page in first..first + count {
             // Every decoded or translated instruction marks its source page. A data-only
             // unmap cannot invalidate these blocks and need not discard the JIT cache.

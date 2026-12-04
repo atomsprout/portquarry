@@ -424,7 +424,15 @@ struct ScreenView: View {
         VStack(spacing: 12) {
             HStack {
                 Text(title).font(.headline)
-                Text("\(session.framesPerSecond) fps").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text("\(session.framesPerSecond) fps").font(.caption.monospacedDigit())
+                    if session.jitActive {
+                        Text("JIT").font(.caption2.weight(.semibold))
+                            .accessibilityLabel("JIT active")
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
                 Spacer()
                 SettingsButton(showsSettings: $showsSettings)
             }

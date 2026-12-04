@@ -6,6 +6,7 @@ publish = false
 
 [features]
 android-jit = ["pqcpu/android-jit"]
+ios-jit = ["pqcpu/jit"]
 
 [dependencies]
 flate2 = "1.1.10"

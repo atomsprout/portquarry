@@ -11,7 +11,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32, *mut c_void);
+type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32, *mut c_void, bool);
 type ImportProgress = extern "C" fn(*mut c_void, f64);
 type IpswProgress = extern "C" fn(*mut c_void, u32, f64);
 
@@ -336,22 +336,23 @@ unsafe extern "C" fn pq_guest_render(
         );
         return -1;
     };
-    let result = SESSION.with(|session| {
+    let result: io::Result<_> = SESSION.with(|session| {
         let mut session = session.borrow_mut();
         let guest = session
             .as_mut()
             .ok_or_else(|| io::Error::other("no active guest session"))?;
         let timeout = Duration::from_millis(u64::from(timeout_ms.clamp(1, 45_000)));
-        GUEST_LOG.with(|log| match log.borrow_mut().as_mut() {
+        let rendered = GUEST_LOG.with(|log| match log.borrow_mut().as_mut() {
             Some((stdout, stderr)) => guest.render_with_output(timeout, stdout, stderr),
             None => guest.render(timeout),
-        })
+        })?;
+        Ok(rendered.map(|pixels| (pixels, guest.jit_active())))
     });
     match result {
-        Ok(Some(pixels)) => {
+        Ok(Some((pixels, jit_active))) => {
             let data = pixels.argb.as_ptr();
             let owner = Arc::into_raw(pixels.argb).cast_mut().cast();
-            frame(context, data, pixels.width, pixels.height, owner);
+            frame(context, data, pixels.width, pixels.height, owner, jit_active);
             1
         }
         Ok(None) => 0,

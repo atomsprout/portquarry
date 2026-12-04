@@ -113,12 +113,12 @@ pub enum Stop {
 const CACHE_BITS: u32 = 19;
 const CACHE_TAG_BITS: u32 = 32 - CACHE_BITS;
 const CACHE_TAG_MASK: u32 = (1 << CACHE_TAG_BITS) - 1;
-#[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+#[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
 const CACHE_ENDS_BLOCK: u32 = 1 << 31;
 const PACK_JIT_CACHE_TAGS: bool = cfg!(all(
-    feature = "android-jit",
+    feature = "jit",
     target_arch = "aarch64",
-    any(target_os = "android", target_os = "macos")
+    any(target_os = "android", target_os = "ios", target_os = "macos")
 ));
 
 #[inline(always)]
@@ -163,7 +163,7 @@ pub struct Cpu {
     pub last_word: u32,
     pub executed: u64,
     cache: Vec<Cached>,
-    #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
     jit: crate::jit::Jit,
     pub cache_misses: u64,
     /// Set while native routines are being compared with the guest code they stand for.
@@ -304,8 +304,8 @@ impl Cpu {
             last_word: 0,
             executed: 0,
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
-            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
-            jit: crate::jit::Jit::default(),
+            #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
+            jit: crate::jit::Jit::new(),
             cache_misses: 0,
             check: None,
         }
@@ -328,12 +328,19 @@ impl Cpu {
         }
     }
 
-    #[cfg(all(test, feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
-    pub(crate) fn jit_started(&self) -> bool {
-        self.jit.started
+    /// Whether a native block has run and the CPU is still using the JIT.
+    pub fn jit_active(&self) -> bool {
+        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        {
+            self.jit.started && self.jit.enabled()
+        }
+        #[cfg(not(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos"))))]
+        {
+            false
+        }
     }
 
-    #[cfg(all(test, feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    #[cfg(all(test, feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
     pub(crate) fn jit_restored(&self) -> u64 {
         self.jit.restored()
     }
@@ -562,11 +569,12 @@ impl Cpu {
             self.stop_requested.store(false, Relaxed);
         }
         let mut left = budget;
-        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
-        let jit_allowed = self.link.is_null() && !self.side && self.check.is_none() && self.mem.write_log.is_none();
-        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        let jit_allowed = self.jit.enabled() && self.link.is_null() && !self.side
+            && self.check.is_none() && self.mem.write_log.is_none();
+        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
         let mut block_entry = true;
-        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
         let mut reentry = false;
         // The page of the instructions being run, once it is known to hold no break address.
         let mut clear_page = u32::MAX;
@@ -587,7 +595,7 @@ impl Cpu {
                     if self.mark_bits[slot - 1][bit >> 6] >> (bit & 63) & 1 != 0 {
                         if self.st.thumb && self.st.it == 0 {
                             if let Some(&id) = self.natives.get(&pc) {
-                                #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+                                #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
                                 { block_entry = true; reentry = false; }
                                 if self.check.is_some() {
                                     match self.checked_native(pc, id) {
@@ -649,13 +657,13 @@ impl Cpu {
                 // Writes to these pages now take the slow path, which bumps the epoch.
                 self.mem.set_page_flag(pc, inst.len as u64, CODE, true);
                 let inst = specialize(inst);
-                #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+                #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
                 let key = key | if crate::jit::restart_after(&inst, self.st.thumb) {
                     CACHE_ENDS_BLOCK
                 } else {
                     0
                 };
-                #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+                #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
                 let key = if jit_allowed && self.st.it == 0 {
                     key | (self.jit.restore(pc, self.st.thumb, code_epoch).unwrap_or(0) << CACHE_TAG_BITS)
                 } else {
@@ -664,11 +672,11 @@ impl Cpu {
                 self.cache[index] = Cached { key, epoch, inst };
                 inst
             };
-            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             let entry_key = self.cache[index].key;
-            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             let previous_it = self.st.it;
-            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             if jit_allowed && previous_it == 0 {
                 use crate::jit::{EXTRA_DECLINED, FIRST_BLOCK, HOT_VISITS};
                 let mut tier = (entry_key & !CACHE_ENDS_BLOCK) >> CACHE_TAG_BITS;
@@ -702,7 +710,7 @@ impl Cpu {
                 break self.trap(trap);
             }
             left -= 1;
-            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             {
                 // A failed emitter can leave a hot tail in the interpreter. Profile
                 // its first unpredicated instruction as its own block entry.
@@ -717,12 +725,12 @@ impl Cpu {
             }
         };
         self.executed += budget - left;
-        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
         self.jit.report(self.executed);
         stop
     }
 
-    #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
     #[inline]
     fn run_cached_jit(&mut self, mut tier: u32, mut epoch: u64, mut left: u64, until: u32) -> u64 {
         let budget = left;

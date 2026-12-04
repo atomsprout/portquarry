@@ -49,7 +49,7 @@ fn warm(cpu: &mut Cpu, instructions: u64) {
         );
     }
     assert!(
-        cpu.jit_started(),
+        cpu.jit_active(),
         "the repeated block should have been compiled"
     );
 }
@@ -82,7 +82,7 @@ fn compiled_neon_arithmetic_preserves_float_rules_in_arm_and_thumb() {
             assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 7));
             assert_eq!(cpu.st.d, expected);
         }
-        assert!(cpu.jit_started());
+        assert!(cpu.jit_active());
     }
 }
 
@@ -116,7 +116,7 @@ fn compiled_vfp_transfers_flags_and_neon_logic_match_cold_execution() {
         assert_eq!(cpu.mem.read32(DATA + 44).unwrap(), 0x8765_4321);
         assert_eq!(cpu.mem.read64(DATA + 48).unwrap(), 0xff00_5a10_1234_abcd);
     }
-    assert!(cpu.jit_started());
+    assert!(cpu.jit_active());
     cpu.st = initial;
     cpu.st.r[0] = DATA + PAGE as u32 - 4;
     assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Fault, 0));
@@ -320,7 +320,7 @@ fn compiled_immediate_writeback_handles_pre_and_post_indexing() {
             assert_eq!((cpu.st.r[0], cpu.st.r[2]), (DATA + 1, 0x80));
             assert_eq!((cpu.st.r[5], cpu.st.r[6]), (0xffee_4512, DATA + 5));
         }
-        assert!(cpu.jit_started());
+        assert!(cpu.jit_active());
     }
 }
 
@@ -435,7 +435,7 @@ fn compiled_multiple_transfers_preserve_order_and_writeback() {
                 }
             }
         }
-        assert!(cpu.jit_started());
+        assert!(cpu.jit_active());
     }
 }
 
@@ -716,7 +716,7 @@ fn compiled_branch_keeps_precise_budgets_and_conditions() {
             (Stop::Svc, 7)
         );
     }
-    assert!(cpu.jit_started());
+    assert!(cpu.jit_active());
 
     cpu.st.r[0] = 0;
     cpu.st.r[1] = 2;
@@ -753,7 +753,7 @@ fn cached_block_chain_respects_target_breakpoints_and_interior_stops() {
         );
         assert_eq!(cpu.st.r[15], CODE);
     }
-    assert!(cpu.jit_started());
+    assert!(cpu.jit_active());
 
     cpu.st.r[..2].fill(0);
     assert_eq!(
@@ -825,7 +825,7 @@ fn compiled_link_and_exchange_preserve_pc_alignment_and_old_lr() {
                 (Stop::Svc, 4)
             );
         }
-        assert!(cpu.jit_started());
+        assert!(cpu.jit_active());
 
         for (target, thumb, exit) in [(CODE + 14, false, CODE + 16), (CODE + 19, true, CODE + 20)] {
             cpu.st.thumb = false;
@@ -859,7 +859,7 @@ fn compiled_immediate_calls_link_before_branching() {
                 (Stop::Svc, 4)
             );
         }
-        assert!(cpu.jit_started());
+        assert!(cpu.jit_active());
         assert_eq!(
             (cpu.st.r[0], cpu.st.r[14], cpu.st.r[15]),
             (3, CODE + 12, exit)

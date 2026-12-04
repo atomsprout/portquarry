@@ -374,6 +374,14 @@ impl GuestSession {
         Ok(())
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn jit_active(&self) -> bool {
+        let visible_app = self.foreground.as_ref().filter(|app| {
+            app.startup_remaining.is_none() && self.returning_home.is_none()
+        });
+        visible_app.map_or(&self.process, |app| &app.process).jit_active()
+    }
+
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
         self.render_with_output(timeout, &mut io::sink(), &mut io::sink())
     }

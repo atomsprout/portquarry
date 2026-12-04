@@ -35,9 +35,9 @@ final class RustGuest {
     private var active = true
     private var sound: Bool
     private var liveCameraFrames = 0
-    private let frame: (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer) -> Void
+    private let frame: (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer, Bool) -> Void
 
-    init(sound: Bool, frame: @escaping (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer) -> Void) {
+    init(sound: Bool, frame: @escaping (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer, Bool) -> Void) {
         self.sound = sound
         self.frame = frame
     }
@@ -153,12 +153,12 @@ final class RustGuest {
             }
         }
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let draw: pq_frame_handler = { context, pixels, width, height, owner in
+        let draw: pq_frame_handler = { context, pixels, width, height, owner, jitActive in
             guard let context, let pixels, let owner else {
                 pq_guest_release_frame(owner)
                 return
             }
-            Unmanaged<RustGuest>.fromOpaque(context).takeUnretainedValue().frame(pixels, Int(width), Int(height), owner)
+            Unmanaged<RustGuest>.fromOpaque(context).takeUnretainedValue().frame(pixels, Int(width), Int(height), owner, jitActive)
         }
         var firstFrame = true
         var firstFrameTimeRemaining = 45.0

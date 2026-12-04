@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 typedef void (*pq_frame_handler)(void *context, const uint32_t *pixels,
-                                 uint32_t width, uint32_t height, void *owner);
+                                 uint32_t width, uint32_t height, void *owner, bool jit_active);
 typedef void (*pq_import_progress)(void *context, double fraction);
 typedef void (*pq_ipsw_progress)(void *context, uint32_t stage, double fraction);
 

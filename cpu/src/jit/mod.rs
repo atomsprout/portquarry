@@ -109,6 +109,18 @@ fn include_uniform_it(
 }
 
 impl Jit {
+    pub(crate) fn new() -> Self {
+        Self {
+            #[cfg(target_os = "ios")]
+            disabled: std::env::var_os("PQ_IOS_JIT").is_none_or(|value| value != "1"),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        !self.disabled
+    }
+
     pub(crate) fn compile(
         &mut self,
         mem: &mut Memory,
@@ -211,7 +223,7 @@ impl Jit {
         }
         if !self.started {
             self.started = true;
-            log_status(c"Android JIT executed its first ARMv7 block");
+            log_status(c"JIT executed its first ARMv7 block");
         }
         Some(((result >> 32) as u32, retired))
     }
@@ -324,7 +336,7 @@ impl Jit {
         self.published.clear();
         self.arena = None;
         self.extra = None;
-        log_status(c"Android JIT could not allocate executable code. Using the interpreter.");
+        log_status(c"JIT could not allocate executable code. Using the interpreter.");
     }
 }
 
@@ -409,7 +421,7 @@ unsafe fn flush_icache(address: *mut u8, size: usize) {
     asm!("dsb ish", "isb", options(nostack, preserves_flags));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 unsafe fn flush_icache(address: *mut u8, size: usize) {
     extern "C" {
         fn sys_icache_invalidate(address: *mut c_void, size: usize);
@@ -428,6 +440,19 @@ fn log_status(message: &std::ffi::CStr) {
         ) -> i32;
     }
     unsafe { __android_log_write(4, c"PortQuarryJit".as_ptr(), message.as_ptr()) };
+}
+
+#[cfg(target_os = "ios")]
+fn log_status(message: &std::ffi::CStr) {
+    use std::io::Write;
+
+    let message = message.to_string_lossy();
+    let _ = writeln!(std::io::stderr(), "PortQuarry: {message}");
+    if let Some(path) = std::env::var_os("PQ_JIT_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{message}");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

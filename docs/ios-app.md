@@ -102,6 +102,8 @@ On macOS, `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` checks persiste
 | `PQ_AUTOPLAY=buzzbee` | Enable BuzzBee autoplay. |
 | `PQ_SCRIPT` | Script inputs in guest coordinates, such as `wait-frame:60;tap:87,366,500;capture:settings`, where `500` is the press duration in milliseconds. |
 | `PQ_CAPTURE` | Write status, screenshots, and guest logs to `Documents/Diagnostics`. |
+| `PQ_IOS_JIT=0` | Use the interpreter during a debugger-attached launch for a matched [JIT comparison](interpreter.md#arm64-jit). |
+| `PQ_BENCHMARK=1` | With `PQ_CAPTURE=1`, use fresh guest data and record OpenAL stream events. Script inputs such as `benchmark:menu;wait:30;benchmark:end` save frame timestamps and sample boundaries. |
 
 ```sh
 ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings \

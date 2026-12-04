@@ -9,6 +9,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 android-jit = ["portquarry-runtime/android-jit"]
+ios-jit = ["portquarry-runtime/ios-jit"]
 
 [dependencies]
 aes = "0.8.4"

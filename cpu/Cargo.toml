@@ -9,7 +9,8 @@ license = "Apache-2.0"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
-android-jit = []
+android-jit = ["jit"]
+jit = []
 
 [profile.release]
 opt-level = 3

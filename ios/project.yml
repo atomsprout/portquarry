@@ -6,8 +6,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "0.3.3"
-    CURRENT_PROJECT_VERSION: "27"
+    MARKETING_VERSION: "0.3.4"
+    CURRENT_PROJECT_VERSION: "28"
     SWIFT_VERSION: "5.0"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
     # The mobile runtime is built for arm64.
@@ -38,6 +38,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         "PQ_RUST_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
         "PQ_RUST_TARGET[sdk=iphoneos*]": aarch64-apple-ios
+        "PQ_RUST_FEATURES[sdk=iphoneos*]": "--features ios-jit"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - '"$(PROJECT_DIR)/../mobile/target/$(PQ_RUST_TARGET)/release/libportquarry_mobile.a"'
@@ -47,7 +48,7 @@ targets:
           set -e
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
           env -u MACOSX_DEPLOYMENT_TARGET cargo build --locked --release --lib \
-            --manifest-path "$PROJECT_DIR/../mobile/Cargo.toml" --target "$PQ_RUST_TARGET"
+            --manifest-path "$PROJECT_DIR/../mobile/Cargo.toml" --target "$PQ_RUST_TARGET" $PQ_RUST_FEATURES
         basedOnDependencyAnalysis: false
     postBuildScripts:
       - name: Install the guest runtime

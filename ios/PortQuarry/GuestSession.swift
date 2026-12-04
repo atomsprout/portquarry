@@ -20,6 +20,7 @@ final class GuestSession: ObservableObject {
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var image: CGImage?
     @Published private(set) var framesPerSecond = 0
+    @Published private(set) var jitActive = false
     @Published private(set) var firmware: URL?
     @Published var shortcutError: String?
     @Published var requestedRemoval: URL?
@@ -29,7 +30,7 @@ final class GuestSession: ObservableObject {
     private var rustGuest: RustGuest?
     private let frameLock = NSLock()
     private let displayColorSpace = CGColorSpaceCreateDeviceRGB()
-    private var pendingFrame: CGImage?
+    private var pendingFrame: (image: CGImage, jitActive: Bool)?
     private var frameScheduled = false
     private var lastSample: (time: Double, spent: Double)?
     private var frameCount = 0
@@ -41,6 +42,9 @@ final class GuestSession: ObservableObject {
     private var scriptError: String?
     private var scriptTimings: [String: Int] = [:]
     private var photosAtCaptureStart = Set<URL>()
+    private var benchmarkMarks: [String: Double] = [:]
+    private var benchmarkFrames: [Double] = []
+    private var recordingBenchmark = false
 
     let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -81,11 +85,15 @@ final class GuestSession: ObservableObject {
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        let jitRequested = ProcessInfo.processInfo.environment["PQ_IOS_JIT"] != "0"
+        setenv("PQ_IOS_JIT", jitRequested && Self.debuggerAttached() ? "1" : "0", 1)
         // No guest is running yet. Clear bundles left by a terminated session.
         let scratch = FileManager.default.temporaryDirectory
         let abandoned = (try? FileManager.default.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)) ?? []
         DispatchQueue.global(qos: .utility).async {
-            for item in abandoned where item.lastPathComponent.range(of: #"^portquarry-app-[A-Za-z0-9]{6}$"#, options: .regularExpression) != nil {
+            for item in abandoned where item.lastPathComponent.range(
+                of: #"^portquarry-(app-[A-Za-z0-9]{6}|benchmark-[A-F0-9-]{36})$"#, options: .regularExpression
+            ) != nil {
                 try? FileManager.default.removeItem(at: item)
             }
         }
@@ -93,6 +101,19 @@ final class GuestSession: ObservableObject {
             startCapture()
         }
         phase = .idle
+    }
+
+    private static func debuggerAttached() -> Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        // Only opt into publishing native code during an authorized debug session.
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        var process = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        return sysctl(&query, u_int(query.count), &process, &size, nil, 0) == 0
+            && size == MemoryLayout<kinfo_proc>.stride && process.kp_proc.p_flag & P_TRACED != 0
+        #endif
     }
 
     var diagnosticsDirectory: URL { documents.appendingPathComponent("Diagnostics", isDirectory: true) }
@@ -106,6 +127,16 @@ final class GuestSession: ObservableObject {
             try? files.removeItem(at: item)
         }
         setenv("PQ_GUEST_LOG", diagnosticsDirectory.appendingPathComponent("guest.log").path, 1)
+        let jitLog = diagnosticsDirectory.appendingPathComponent("jit.log")
+        try? files.removeItem(at: jitLog)
+        setenv("PQ_JIT_LOG", jitLog.path, 1)
+        let benchmarking = ProcessInfo.processInfo.environment["PQ_BENCHMARK"] == "1"
+        if benchmarking {
+            let audioLog = diagnosticsDirectory.appendingPathComponent("openal.csv")
+            try? files.removeItem(at: audioLog)
+            try? files.removeItem(at: diagnosticsDirectory.appendingPathComponent("benchmark.json"))
+            setenv("PQ_OPENAL_BENCHMARK", audioLog.path, 1)
+        }
         let token = ProcessInfo.processInfo.environment["PQ_CAPTURE_TOKEN"] ?? ""
         photosAtCaptureStart = cameraPhotoFiles()
         captureTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
@@ -142,7 +173,7 @@ final class GuestSession: ObservableObject {
                 }
             }
             let footprint = result == KERN_SUCCESS ? Int(memory.phys_footprint >> 20) : 0
-            let savedFrame = self.saveCapture("frame.png")
+            let savedFrame = !self.recordingBenchmark && self.saveCapture("frame.png")
             let photos = self.cameraPhotoFiles().subtracting(self.photosAtCaptureStart)
             let status: [String: Any] = ["phase": phase, "fps": self.framesPerSecond, "frames": self.totalFrames,
                                          "peak_fps": self.peakFramesPerSecond, "cpu": Int((load * 100).rounded()),
@@ -150,6 +181,8 @@ final class GuestSession: ObservableObject {
                                          "token": token, "rust": self.rustGuest != nil, "frame_saved": savedFrame,
                                          "script_done": self.completedScript, "script_error": self.scriptError ?? "",
                                          "script_timings_ms": self.scriptTimings,
+                                         "jit_allowed": getenv("PQ_IOS_JIT").map { String(cString: $0) } == "1",
+                                         "jit_active": self.jitActive,
                                          "removal_requested": self.requestedRemoval?.lastPathComponent ?? "",
                                          "camera_frames": self.rustGuest?.cameraFrames ?? 0,
                                          "new_jpegs": photos.filter(Self.isCompleteJPEG).count]
@@ -212,6 +245,22 @@ final class GuestSession: ObservableObject {
                     Thread.sleep(forTimeInterval: Double(parts.last ?? "1") ?? 1)
                 case "mark":
                     marked = ProcessInfo.processInfo.systemUptime
+                case "benchmark":
+                    guard parts.count == 2, ProcessInfo.processInfo.environment["PQ_BENCHMARK"] == "1" else { continue }
+                    let label = parts[1]
+                    DispatchQueue.main.sync {
+                        self.benchmarkMarks[label] = Date().timeIntervalSince1970
+                        self.recordingBenchmark = label != "end"
+                        if label == "end" {
+                            let result: [String: Any] = ["marks": self.benchmarkMarks, "frames": self.benchmarkFrames]
+                            do {
+                                let data = try JSONSerialization.data(withJSONObject: result)
+                                try data.write(to: self.diagnosticsDirectory.appendingPathComponent("benchmark.json"), options: .atomic)
+                            } catch {
+                                self.scriptError = "Could not save benchmark results: \(error.localizedDescription)"
+                            }
+                        }
+                    }
                 case "wait-colors":
                     // A label, a timeout in seconds, and a sequence of x,y,RRGGBB,tolerance checks.
                     let values = (parts.last ?? "").split(separator: ",")
@@ -460,19 +509,27 @@ final class GuestSession: ObservableObject {
 
     private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String, sound: Bool = false) {
         requestedRemoval = nil
-        let guest = RustGuest(sound: sound) { [weak self] pixels, width, height, owner in
+        jitActive = false
+        let guest = RustGuest(sound: sound) { [weak self] pixels, width, height, owner, jitActive in
             guard let self else { pq_guest_release_frame(owner); return }
-            self.receiveRustFrame(pixels, width: width, height: height, owner: owner)
+            self.receiveRustFrame(pixels, width: width, height: height, owner: owner, jitActive: jitActive)
         }
         rustGuest = guest
         phase = .running(title)
-        guest.start(firmware: firmware, data: rustDataDirectory, legacyData: legacyDataDirectory, source: source) {
+        let benchmarkData = captureTimer != nil && ProcessInfo.processInfo.environment["PQ_BENCHMARK"] == "1"
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("portquarry-benchmark-\(UUID())")
+            : nil
+        let data = benchmarkData ?? rustDataDirectory
+        let legacyData = benchmarkData ?? legacyDataDirectory
+        guest.start(firmware: firmware, data: data, legacyData: legacyData, source: source) {
             [weak self, weak guest] application in
             guard let self, let guest, self.rustGuest === guest, self.isRemovableApplication(application) else { return }
             self.requestedRemoval = application
         } finished: { [weak self] error in
+            if let benchmarkData { try? FileManager.default.removeItem(at: benchmarkData) }
             guard let self else { return }
             self.rustGuest = nil
+            self.jitActive = false
             let start = self.pendingStart
             self.pendingStart = nil
             self.phase = error.map(Phase.failed) ?? .idle
@@ -627,7 +684,8 @@ final class GuestSession: ObservableObject {
         rustGuest?.returnHome()
     }
 
-    private func receiveRustFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, owner: UnsafeMutableRawPointer) {
+    private func receiveRustFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int,
+                                  owner: UnsafeMutableRawPointer, jitActive: Bool) {
         let stride = width * 4
         guard let provider = CGDataProvider(dataInfo: owner, data: pixels, size: stride * height,
                                             releaseData: { owner, _, _ in pq_guest_release_frame(owner) }) else {
@@ -640,7 +698,7 @@ final class GuestSession: ObservableObject {
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return }
         frameLock.lock()
-        pendingFrame = frame
+        pendingFrame = (frame, jitActive)
         let schedule = !frameScheduled
         frameScheduled = true
         frameLock.unlock()
@@ -650,7 +708,12 @@ final class GuestSession: ObservableObject {
             let latest = self.pendingFrame
             self.frameScheduled = false
             self.frameLock.unlock()
-            self.image = latest
+            guard let latest else { return }
+            if self.jitActive != latest.jitActive { self.jitActive = latest.jitActive }
+            self.image = latest.image
+            if self.recordingBenchmark {
+                self.benchmarkFrames.append(Date().timeIntervalSince1970)
+            }
             self.frameCount += 1
             self.totalFrames += 1
             let elapsed = Date().timeIntervalSince(self.frameWindow)

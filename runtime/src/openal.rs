@@ -4,7 +4,11 @@ use pqcpu::cpu::Cpu;
 use pqcpu::mem::{PROT_R, PROT_W};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void};
+#[cfg(target_os = "ios")]
+use std::fs::{File, OpenOptions};
 use std::io;
+#[cfg(target_os = "ios")]
+use std::io::Write;
 use std::ptr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -23,6 +27,10 @@ const BUFFER_DATA_STATIC: u32 = 0x3443f628;
 const SOURCE_BUFFER: u32 = 0x1009;
 const BUFFERS_QUEUED: i32 = 0x1015;
 const BUFFERS_PROCESSED: i32 = 0x1016;
+#[cfg(target_os = "ios")]
+const SOURCE_STATE: i32 = 0x1010;
+#[cfg(target_os = "ios")]
+const SOURCE_STOPPED: i32 = 0x1014;
 const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(4);
 const STREAM_REFILL_SLICE: Duration = Duration::from_millis(8);
 const STREAM_REFILL_BUFFERS: i32 = 3;
@@ -96,6 +104,8 @@ pub(crate) struct OpenAl {
     selected: bool,
     enabled: bool,
     error: i32,
+    #[cfg(target_os = "ios")]
+    benchmark: Option<File>,
 }
 
 struct Stream {
@@ -123,6 +133,9 @@ impl OpenAl {
             selected: false,
             enabled,
             error: 0,
+            #[cfg(target_os = "ios")]
+            benchmark: std::env::var_os("PQ_OPENAL_BENCHMARK")
+                .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok()),
         })
     }
 
@@ -272,8 +285,27 @@ impl OpenAl {
                 let host = self.host.as_ref().filter(|_| self.selected);
                 if let Some((host, _active)) = host.and_then(|host| Some((host, host.activate()?)))
                 {
+                    #[cfg(target_os = "ios")]
+                    let restarting_stream = self.benchmark.is_some()
+                        && matches!(call, Call::Play)
+                        && self.streams.iter().any(|stream| stream.source == first && stream.playing)
+                        && host.stream_stopped(first);
                     match invoke_al(host, call, cpu, &mut self.buffers, &mut self.sources) {
                         Ok(value) => {
+                            #[cfg(target_os = "ios")]
+                            if let Some(log) = &mut self.benchmark {
+                                let event = match call {
+                                    Call::QueueBuffers if second != 0 => Some("queue"),
+                                    Call::Play if restarting_stream => Some("restart"),
+                                    _ => None,
+                                };
+                                if let Some(event) = event {
+                                    let time = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default();
+                                    let _ = writeln!(log, "{:.6},{event},{first}", time.as_secs_f64());
+                                }
+                            }
                             self.update_stream(call, first, second, thread);
                             return Some(value);
                         }
@@ -544,6 +576,13 @@ host_api! {
 }
 
 impl Host {
+    #[cfg(target_os = "ios")]
+    fn stream_stopped(&self, source: u32) -> bool {
+        let mut state = 0;
+        unsafe { (self.alGetSourcei)(source, SOURCE_STATE, &mut state) };
+        self.error().is_ok() && state == SOURCE_STOPPED
+    }
+
     fn needs_stream_refill(&self, source: u32) -> bool {
         let mut queued = 0;
         let mut processed = 0;
