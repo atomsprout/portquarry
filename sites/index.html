@@ -83,7 +83,7 @@
     background: rgba(16, 21, 30, .56); color: #f0f3f9;
   }
   .download h3 { margin: 0 0 5px; font-size: 17px; line-height: 1.25; }
-  .download .requirements { display: block; min-height: 34px; margin-bottom: 8px; font-size: 13px; line-height: 1.3; color: #d5dce7; }
+  .download .requirements { display: block; min-height: 3.9em; margin-bottom: 8px; font-size: 13px; line-height: 1.3; color: #d5dce7; }
   .download .glossy {
     display: flex; align-items: center; justify-content: center; height: auto; min-height: 46px;
     padding: 4px 8px; font-size: 15px; line-height: 1.2; text-align: center;
@@ -320,23 +320,23 @@
       <span data-lang="en">The original iOS 6 on iPhone and Android.</span>
       <span data-lang="zh">在 iPhone 和 Android 上运行原版 iOS 6。</span>
     </h2>
-    <p data-lang="en">Slide to unlock, open the original Settings or Photos app, and play BuzzBee. PortQuarry runs iPhone 4 firmware through a Rust ARMv7 interpreter.</p>
-    <p data-lang="zh">滑动解锁，打开原版「设置」或「照片」，再玩一局 BuzzBee。PortQuarry 用 Rust ARMv7 解释器运行 iPhone 4 固件。</p>
+    <p data-lang="en">Slide to unlock, open the original Settings or Photos app, and play BuzzBee.</p>
+    <p data-lang="zh">滑动解锁，打开原版「设置」或「照片」，再玩一局 BuzzBee。</p>
     <p class="experiment-note" data-lang="en"><strong>PortQuarry is an experimental project.</strong> It runs iOS 6 and can open some of its original apps. Performance and app compatibility are still limited.</p>
     <p class="experiment-note" data-lang="zh"><strong>PortQuarry 是一个实验项目。</strong> 目前已能运行 iOS 6，并打开部分原版 App。操作可能卡顿，应用兼容性也有限。</p>
     <div class="downloads">
       <div class="download" id="download-ios">
         <h3>iPhone <span data-lang="en">and</span><span data-lang="zh">和</span> iPad</h3>
-        <span class="requirements" data-lang="en">iOS or iPadOS 17+ · Sign and sideload</span>
-        <span class="requirements" data-lang="zh">iOS 或 iPadOS 17+ · 签名后侧载</span>
+        <span class="requirements" data-lang="en">iOS or iPadOS 17+<br>Sign and sideload<br>Optional JIT</span>
+        <span class="requirements" data-lang="zh">iOS 或 iPadOS 17+<br>签名后侧载<br>JIT 可选</span>
         <a class="glossy" href="https://github.com/atomsprout/portquarry/releases">
           <span data-lang="en">Get IPA</span><span data-lang="zh">获取 IPA</span></a>
         <a class="steps" href="#install-ios"><span data-lang="en">iOS setup</span><span data-lang="zh">iOS 安装步骤</span></a>
       </div>
       <div class="download" id="download-android">
         <h3>Android</h3>
-        <span class="requirements" data-lang="en">Android 7+ · arm64</span>
-        <span class="requirements" data-lang="zh">Android 7+ · arm64</span>
+        <span class="requirements" data-lang="en">Android 7+ · arm64<br>JIT on by default</span>
+        <span class="requirements" data-lang="zh">Android 7+ · arm64<br>默认启用 JIT</span>
         <a class="glossy" href="https://github.com/atomsprout/portquarry/releases">
           <span data-lang="en">Get APK</span><span data-lang="zh">获取 APK</span></a>
         <a class="steps" href="#install-android"><span data-lang="en">Android setup</span><span data-lang="zh">Android 安装步骤</span></a>
@@ -414,7 +414,7 @@
       </article>
     </div>
 
-    <div class="group-header"><span data-lang="en">Settings benchmarks</span><span data-lang="zh">设置性能实测</span></div>
+    <div class="group-header"><span data-lang="en">Settings benchmarks · 0.2.5</span><span data-lang="zh">「设置」性能实测 · 0.2.5</span></div>
     <div class="group figures">
       <div class="figure"><b>2.03 s</b>
         <span data-lang="en">iPhone 14 · Settings first frame</span><span data-lang="zh">iPhone 14 ·「设置」首帧</span></div>
@@ -425,8 +425,8 @@
       <div class="figure"><b>8.94 s</b>
         <span data-lang="en">Pixel 6 · Home screen to General</span><span data-lang="zh">Pixel 6 · 从主屏进入「通用」</span></div>
     </div>
-    <div class="group-footer" data-lang="en">Measured in November 2026 on physical devices with iPhone 4 firmware build 10A403. <a href="https://github.com/atomsprout/portquarry#performance">Benchmark method and version comparison</a></div>
-    <div class="group-footer" data-lang="zh">2026 年 11 月在真机上测得，使用 iPhone 4 固件 10A403。<a href="https://github.com/atomsprout/portquarry/blob/main/README.zh-CN.md#性能实测">计时方法与版本对比</a></div>
+    <div class="group-footer" data-lang="en">Measured in November 2026 on physical devices with iPhone 4 firmware build 10A403. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#portquarry-025">Benchmark method and version comparison</a></div>
+    <div class="group-footer" data-lang="zh">2026 年 11 月在真机上测得，使用 iPhone 4 固件 10A403。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#portquarry-025">计时方法与版本对比</a></div>
 
     <div class="group-header"><span data-lang="en">What runs</span><span data-lang="zh">能运行什么</span></div>
     <ul class="group">
@@ -441,9 +441,9 @@
           <div class="sub" data-lang="zh">原版图库守护进程建立数据库，可以新建并重新打开相簿。</div></div>
         <div class="switch on"><span>ON</span></div></li>
       <li class="cell"><div class="icon i-green">▶</div>
-        <div class="text"><div class="title">Flappy Bird 1.2</div>
-          <div class="sub" data-lang="en">Bring your own decrypted copy. OpenGL ES and OpenAL calls go to the host. Touch &amp; Go 1.1, an OpenGL ES 1 game from 2009, also plays at 60 fps.</div>
-          <div class="sub" data-lang="zh">需自备未加密的副本。OpenGL ES 和 OpenAL 调用交给宿主。2009 年的 OpenGL ES 1 游戏 Touch &amp; Go 1.1 同样以 60 帧／秒运行。</div></div>
+        <div class="text"><div class="title"><span data-lang="en">Classic iOS games</span><span data-lang="zh">经典 iOS 游戏</span></div>
+          <div class="sub" data-lang="en">Eleven games, including Flappy Bird and Fruit Ninja: Puss in Boots, reached gameplay on iPhone 14 and Pixel 6. All eleven were also tested on iPhone 14 in interpreter mode. Bring your own unencrypted IPA for third-party games. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#gameplay-checks-for-portquarry-050">Tested games</a></div>
+          <div class="sub" data-lang="zh">Flappy Bird、《水果忍者：穿靴子的猫》等 11 款游戏已在 iPhone 14 和 Pixel 6 上实测进入游戏。iPhone 14 也用解释器模式复测了这 11 款。第三方游戏需自行提供未加密的 IPA。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#gameplay-checks-for-portquarry-050">测试游戏清单</a></div></div>
         <div class="switch on"><span>ON</span></div></li>
       <li class="cell"><div class="icon i-orange">✺</div>
         <div class="text"><div class="title">BuzzBee</div>
@@ -538,8 +538,8 @@
     <ul class="group">
       <li class="cell"><div class="icon i-teal">λ</div>
         <div class="text"><div class="title"><span data-lang="en">Rust ARMv7 CPU core</span><span data-lang="zh">Rust ARMv7 CPU 核心</span></div>
-          <div class="sub" data-lang="en">Both hosts share an interpreter for ARM, Thumb-2, VFPv3, and NEON. Android also compiles frequently executed blocks to arm64.</div>
-          <div class="sub" data-lang="zh">两端共用一套解释器，执行 ARM、Thumb-2、VFPv3 和 NEON 指令。Android 也会把热点代码块编译为 arm64 指令。</div></div></li>
+          <div class="sub" data-lang="en">Both hosts share an ARMv7 interpreter and an arm64 JIT. On iPhone and iPad, regular launches use the interpreter. A development-signed launch with Xcode or LLDB attached can use JIT. The FPS display shows JIT after the guest runs compiled code. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">JIT details</a></div>
+          <div class="sub" data-lang="zh">两端共用 ARMv7 解释器和 arm64 JIT。iPhone 和 iPad 普通启动时使用解释器，开发签名版本在启动时已连接 Xcode 或 LLDB 调试器可使用 JIT。来宾实际执行编译后的代码后，帧率旁会显示 JIT。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">JIT 说明</a></div></div></li>
       <li class="cell"><div class="icon i-red">⌁</div>
         <div class="text"><div class="title"><span data-lang="en">Darwin compatibility layer</span><span data-lang="zh">Darwin 兼容层</span></div>
           <div class="sub" data-lang="en">Rust handles the Darwin interfaces used by the original SpringBoard, UIKit, and system apps.</div>

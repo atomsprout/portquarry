@@ -43,7 +43,7 @@
   <img src="docs/ios-device-settings.png" width="190" alt="PortQuarry 中运行的原版 iOS 6 设置">
 </p>
 
-iPhone 14 和 Pixel 6 都已实测解锁、主屏操作、设置和 BuzzBee。0.2.2 另测了 24 个原版应用，两台手机都能从主屏打开这 24 个应用。每个应用能用到哪一步，见[兼容性清单](docs/compatibility.md)。
+iPhone 14 和 Pixel 6 已实测 11 款游戏，均进入实玩。在 iPhone 14 上，这 11 款游戏也用解释器模式复测过。两台真机还验证了解锁、主屏操作和「设置」。0.2.2 另测了 24 个原版应用，两台手机均可从主屏打开。[兼容性清单及测试游戏](docs/compatibility.md)
 
 两台真机的 Safari 都打开过 `example.com`。可以从齿轮菜单打开 **Safari**，也可以启用 **Guest network access**、重启来宾后，从主屏 Safari 图标上网。iOS 6 的 WebKit 对现代网页兼容有限，部分 Apple 服务、音频和相机功能也还有缺口。
 
@@ -52,7 +52,12 @@ iPhone 14 和 Pixel 6 都已实测解锁、主屏操作、设置和 BuzzBee。0.
 
 ## 性能实测
 
-以下是真机上原版「设置」和 Home 键在 2026 年 11 月测得的耗时。两台手机均使用 10A403 固件，单位为秒。
+- **iOS 和 iPadOS** 普通启动时使用解释器。JIT 是可选的，开发签名版本在启动时已连接 Xcode 或 LLDB 调试器即可尝试启用。当前来宾实际执行编译后的代码后，帧率旁会显示 **JIT**。
+- **Android** 的 arm64 安装包默认启用 JIT。解释器负责执行 JIT 未编译的指令。
+
+在 iPhone 14 上，《水果忍者：穿靴子的猫》的一次 3.52 秒脚本实玩对照中，解释器平均约 25 FPS，启用 JIT 后约 60 FPS。[JIT 对照测试条件](docs/compatibility.md#iphone-14-jit-comparison)
+
+下表是 2026 年 11 月在真机上测得的原版「设置」和 Home 键历史耗时。两台手机均使用 10A403 固件，单位为秒。
 
 | 设备 | 操作 | 0.2.4 | 0.2.5 |
 | --- | --- | ---: | ---: |
@@ -71,7 +76,7 @@ Pixel 6 每版取三次中位数，包含截图采集耗时。iPhone 14 每版�
 
 ![PortQuarry 架构图。iOS 和 Android 共用 Rust 会话、ARMv7 CPU 核心和 Darwin 运行时，运行原版 iOS 6。](sites/assets/architecture.svg)
 
-两个平台共用同一套 Rust 会话，由它把触摸交给前台来宾进程，再把原版程序画出的画面交给宿主显示。运行时从 iPhone 4 固件加载原版 Mach-O 可执行文件，并响应它们调用的 Darwin 接口。Android 将热点 ARMv7 指令编译成 AArch64 执行，其余指令和 iOS 版由解释器执行。
+两个平台共用同一套 Rust 会话，由它把触摸交给前台来宾进程，再把原版程序画出的画面交给宿主显示。运行时从 iPhone 4 固件加载原版 Mach-O 可执行文件，并响应它们调用的 Darwin 接口。两端共用解释器和 JIT 后端，JIT 将热点 ARMv7 代码块编译成 AArch64。
 
 [解释器内部实现](docs/interpreter.md) · [移动端宿主与固件](docs/ios-app.md)
 
@@ -85,7 +90,7 @@ Pixel 6 每版取三次中位数，包含截图采集耗时。iPhone 14 每版�
 
 Android 正式包使用发布密钥签名。在 Linux 上构建 Android 时，用 `PQ_BUZZBEE_IPA` 指向同一份源码在 macOS 上构建的 BuzzBee IPA。
 
-对比 [Android JIT 性能](docs/interpreter.md#android-jit) 时，可运行 `PQ_ANDROID_JIT=0 make android-apk` 构建纯解释器 APK。
+运行 `PQ_ANDROID_JIT=0 make android-apk` 可构建纯解释器 APK。在 iOS 上用调试器做对照时，在启动环境中设置 `PQ_IOS_JIT=0` 即可使用解释器。[JIT 测试说明](docs/interpreter.md#arm64-jit)
 
 固件已解包时，可在 macOS 上运行来宾冒烟测试。
 

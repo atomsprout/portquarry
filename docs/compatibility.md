@@ -1,5 +1,22 @@
 # Compatibility
 
+## Gameplay checks for PortQuarry 0.5.0
+
+Eleven games reached gameplay and responded to input on iPhone 14 (iOS 17.3.1) with JIT and on Pixel 6 (Android 17) with the default JIT-enabled APK. All eleven also reached gameplay on iPhone 14 in interpreter mode. The checks covered opening games and exercising their controls.
+
+The tested versions were Beach Buggy Blitz 1.0, the bundled BuzzBee, Flappy Bird 1.2, Fruit Ninja Lite 1.8.4, Fruit Ninja: Puss in Boots 1.0.4, Jetpack Joyride 1.4.3, Subway Surfers 1.4.0, Tekken Bowl 1.0, Temple Run 1.6, Touch & Go 1.1, and Where’s My Water? Free 1.0.2.
+
+### iPhone 14 JIT comparison
+
+One paired test used the same development build, Fruit Ninja: Puss in Boots 1.0.4 IPA, iPhone 4 firmware (10A403), and scripted touches. Each run started with fresh guest data. LLDB was attached in both runs, and the interpreter run set `PQ_IOS_JIT=0`.
+
+| Mean frame rate | Interpreter | JIT |
+| --- | ---: | ---: |
+| Main menu, 30.01 seconds | 36.4 FPS | 60.0 FPS |
+| Gameplay, 3.52 seconds | 25.3 FPS | 60.0 FPS |
+
+The rate is measured from frames delivered to the iOS host UI during those sample windows. [How the iOS and Android JIT modes work](interpreter.md#arm64-jit)
+
 ## PortQuarry 0.2.5
 
 Rust accelerates two bitmap drawing paths in the original Core Graphics. The runtime skips intermediate frames in Settings while UIKit suspends interaction. It keeps the foreground app visible until the workspace handoff completes, so the Home Screen appears when it can accept taps. The `settings-home` device regression test covers opening General for the first time, pressing Home, and reopening Settings on the first tap.

@@ -43,7 +43,7 @@ The public IPA and APK ship without Apple firmware. See the [firmware import gui
   <img src="docs/ios-device-settings.png" width="190" alt="Original iOS 6 Settings running in PortQuarry">
 </p>
 
-Physical-device checks cover unlocking, Home-screen navigation, Settings, and BuzzBee on iPhone 14 and Pixel 6. A separate 0.2.2 test opened 24 of 24 stock apps on both phones. Feature coverage varies by app. The [compatibility notes](docs/compatibility.md) record which actions were tested.
+Eleven games reached gameplay on iPhone 14 and Pixel 6. The same eleven were also tested on iPhone 14 in interpreter mode. Physical-device checks cover unlocking, Home-screen navigation, and Settings. A separate 0.2.2 test opened 24 stock apps on both phones. [Compatibility notes and tested games](docs/compatibility.md)
 
 Safari loaded `example.com` on both devices. Open **Safari** from the gear menu, or enable **Guest network access** and restart the guest to browse from the Home screen icon. Modern websites can fail in iOS 6 WebKit. Several Apple services and some audio and camera features remain limited.
 
@@ -52,7 +52,12 @@ Safari loaded `example.com` on both devices. Open **Safari** from the gear menu,
 
 ## Performance
 
-Settings and Home timings recorded in November 2026 on physical phones using iOS 6.0 build 10A403. All times are in seconds.
+- **iOS and iPadOS** use the interpreter on a normal launch. JIT is optional and can run when Xcode or LLDB is attached at startup to a development-signed build. The FPS display shows **JIT** once the current guest has executed compiled code.
+- **Android** enables JIT by default in the arm64 APK. The interpreter handles the remaining instructions.
+
+On iPhone 14, *Fruit Ninja: Puss in Boots* averaged about 25 FPS with the interpreter and 60 FPS with JIT over matched 3.52-second gameplay samples. [JIT test conditions](docs/compatibility.md#iphone-14-jit-comparison)
+
+The historical Settings and Home timings below were recorded in November 2026 on physical phones using iOS 6.0 build 10A403. All times are in seconds.
 
 | Device | Action | 0.2.4 | 0.2.5 |
 | --- | --- | ---: | ---: |
@@ -71,7 +76,7 @@ Pixel 6 results are medians of three runs per version and include screenshot cap
 
 ![PortQuarry architecture. The iOS and Android hosts share a Rust session, ARMv7 CPU core, and Darwin runtime for the original iOS 6 guest.](sites/assets/architecture.svg)
 
-The shared Rust session passes touches to the foreground guest and returns frames to either host. The runtime loads the original Mach-O executables from the iPhone 4 firmware and supplies the Darwin interfaces they call. Android compiles hot ARMv7 blocks to AArch64. The interpreter handles the rest and runs the guest on iOS.
+The shared Rust session passes touches to the foreground guest and returns frames to either host. The runtime loads the original Mach-O executables from the iPhone 4 firmware and supplies the Darwin interfaces they call. Both platforms share the interpreter and the JIT backend, which compiles hot ARMv7 blocks to AArch64.
 
 [Interpreter internals](docs/interpreter.md) · [Mobile host and firmware notes](docs/ios-app.md)
 
@@ -85,7 +90,7 @@ The shared Rust session passes touches to the foreground guest and returns frame
 
 Android release artifacts use the release signing key. For Linux Android builds, set `PQ_BUZZBEE_IPA` to a BuzzBee IPA built from the same checkout on macOS.
 
-Use `PQ_ANDROID_JIT=0 make android-apk` for an interpreter-only build when comparing [Android JIT performance](docs/interpreter.md#android-jit).
+Use `PQ_ANDROID_JIT=0 make android-apk` to build an interpreter-only APK. For an iOS comparison under the debugger, set `PQ_IOS_JIT=0` in the launch environment. [JIT testing details](docs/interpreter.md#arm64-jit)
 
 With the supported firmware already unpacked, run the guest smoke tests on macOS.
 

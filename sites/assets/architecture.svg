@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1056" height="300" viewBox="0 0 1056 300" role="img" aria-labelledby="title description">
   <title id="title">PortQuarry architecture</title>
-  <desc id="description">The iOS SwiftUI and Android Java apps share a Rust mobile session that receives touch events and returns screen frames. The ARMv7 interpreter, Android JIT, and Darwin runtime run the original iOS 6 userland from read-only iPhone 4 firmware. Guest data is stored separately.</desc>
+  <desc id="description">The iOS SwiftUI and Android Java apps share a Rust mobile session that receives touch events and returns screen frames. The ARMv7 CPU core includes an interpreter and a JIT. JIT is optional on iOS and on by default on Android. The Darwin runtime runs the original iOS 6 userland from read-only iPhone 4 firmware. Guest data is stored separately.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2="1">
       <stop stop-color="#192b46"/>
@@ -67,7 +67,7 @@
 
     <rect x="334" y="184" width="177" height="62" rx="9" fill="#152739" stroke="#395b70"/>
     <text x="346" y="209" class="component module">ARMv7 CPU core</text>
-    <text x="346" y="230" class="small">Interpreter · Android JIT</text>
+    <text x="346" y="230" class="small">Interpreter · JIT</text>
 
     <rect x="521" y="184" width="159" height="62" rx="9" fill="#152739" stroke="#395b70"/>
     <text x="533" y="209" class="component module">Darwin runtime</text>
