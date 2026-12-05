@@ -469,13 +469,20 @@ fn log_status(message: &std::ffi::CStr) {
 
 #[cfg(target_os = "ios")]
 fn log_status(message: &std::ffi::CStr) {
-    use std::io::Write;
+    log_ios_text(&message.to_string_lossy());
+}
 
-    let message = message.to_string_lossy();
+#[cfg(target_os = "ios")]
+fn log_ios_text(message: &str) {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     let _ = writeln!(std::io::stderr(), "PortQuarry: {message}");
     if let Some(path) = std::env::var_os("PQ_JIT_LOG") {
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{message}");
+            let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let line = format!("{}.{:03} {message}\n", time.as_secs(), time.subsec_millis());
+            let _ = file.write_all(line.as_bytes());
         }
     }
 }

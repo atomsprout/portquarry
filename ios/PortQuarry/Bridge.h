@@ -10,6 +10,7 @@ int csops(pid_t pid, unsigned int ops, void *address, size_t size);
 void pq_ios_jit_allow_legacy(bool allowed);
 bool pq_ios_jit_available(void);
 bool pq_ios_jit_prepare(void);
+void pq_ios_jit_log(const char *message);
 #endif
 
 #endif

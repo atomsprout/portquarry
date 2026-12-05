@@ -86,6 +86,7 @@ final class GuestSession: ObservableObject {
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        IOSJIT.shared.startDiagnostics(in: diagnosticsDirectory)
         IOSJIT.shared.refresh()
         // No guest is running yet. Clear bundles left by a terminated session.
         let scratch = FileManager.default.temporaryDirectory
@@ -114,9 +115,6 @@ final class GuestSession: ObservableObject {
             try? files.removeItem(at: item)
         }
         setenv("PQ_GUEST_LOG", diagnosticsDirectory.appendingPathComponent("guest.log").path, 1)
-        let jitLog = diagnosticsDirectory.appendingPathComponent("jit.log")
-        try? files.removeItem(at: jitLog)
-        setenv("PQ_JIT_LOG", jitLog.path, 1)
         let benchmarking = ProcessInfo.processInfo.environment["PQ_BENCHMARK"] == "1"
         if benchmarking {
             let audioLog = diagnosticsDirectory.appendingPathComponent("openal.csv")

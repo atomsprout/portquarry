@@ -23,11 +23,14 @@ struct PortQuarryApp: App {
         .onChange(of: keepsScreenOn, initial: true) { _, keepsScreenOn in
             UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
         }
-        .onChange(of: scenePhase) { phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             // In the background the Home screen is saved, so that a later launch can go on from it.
             switch phase {
             case .background: session.putAway()
-            case .active: session.takeUp()
+            case .active:
+                session.start()
+                session.takeUp()
+                IOSJIT.shared.startAutomatedRequest()
             default: break
             }
         }

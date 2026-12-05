@@ -10,8 +10,10 @@ final class IOSJIT: ObservableObject {
     }
 
     @Published private var request = RequestState.idle
+    @Published private(set) var diagnosticsLog: URL?
     private let disabled = ProcessInfo.processInfo.environment["PQ_IOS_JIT"] == "0"
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var legacyAllowed: Bool?
 
     let requiresScript: Bool = {
         #if targetEnvironment(simulator)
@@ -64,7 +66,33 @@ final class IOSJIT: ObservableObject {
 
     func refresh() {
         #if !targetEnvironment(simulator)
-        pq_ios_jit_allow_legacy(!disabled && !requiresScript && Self.debugged())
+        let allowed = !disabled && !requiresScript && Self.debugged()
+        if legacyAllowed != allowed {
+            Self.log("Debugger-only JIT eligibility: \(allowed)")
+            legacyAllowed = allowed
+        }
+        pq_ios_jit_allow_legacy(allowed)
+        #endif
+    }
+
+    func startDiagnostics(in directory: URL) {
+        #if !targetEnvironment(simulator)
+        let file = directory.appendingPathComponent("jit.log")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let files = FileManager.default
+            let size = (try? files.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
+            if !files.fileExists(atPath: file.path) || size >= 64 * 1024 ||
+                ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
+                try Data().write(to: file, options: .atomic)
+            }
+            setenv("PQ_JIT_LOG", file.path, 1)
+            diagnosticsLog = file
+        } catch {
+            Self.log("Could not open the JIT diagnostics file (code \((error as NSError).code))")
+        }
+        Self.log("PortQuarry \(Report.version), \(Report.model), iOS \(UIDevice.current.systemVersion)")
+        Self.log("JIT startup: script required=\(requiresScript), explicitly disabled=\(disabled)")
         #endif
     }
 
@@ -73,6 +101,7 @@ final class IOSJIT: ObservableObject {
         guard canRequest, let bundleID = Bundle.main.bundleIdentifier else { return }
         let getTaskAllow: UInt32 = 0x00000004 // CS_GET_TASK_ALLOW
         guard Self.signingFlags() & getTaskAllow != 0 else {
+            Self.log("StikDebug request rejected: development signing does not grant get-task-allow")
             request = .failed("This installation cannot be debugged. Sign PortQuarry with a development profile that grants get-task-allow.")
             return
         }
@@ -80,8 +109,10 @@ final class IOSJIT: ObservableObject {
             // An ordinary debugger cannot handle the script's requests. Ask the user to
             // confirm they selected universal.js before using an existing attachment.
             if case .attached = request {
+                Self.log("User confirmed universal.js for the existing attachment")
                 prepare(opening: nil)
             } else {
+                Self.log("Debugger already attached: waiting for universal.js confirmation")
                 request = .attached
             }
             return
@@ -97,33 +128,56 @@ final class IOSJIT: ObservableObject {
         #endif
     }
 
+    func startAutomatedRequest() {
+        guard ProcessInfo.processInfo.environment["PQ_STIKDEBUG"] == "1", case .idle = request else { return }
+        enableWithStikDebug()
+    }
+
     #if !targetEnvironment(simulator)
+    nonisolated private static func log(_ message: String) {
+        message.withCString { pq_ios_jit_log($0) }
+    }
+
     private func prepare(opening url: URL?) {
         request = .waiting
         Task {
             let application = UIApplication.shared
             defer { endBackgroundTask() }
             if let url {
+                Self.log("Opening StikDebug with universal.js for the current process")
                 backgroundTask = application.beginBackgroundTask(withName: "Prepare PortQuarry JIT") {
+                    Self.log("iOS background time expired while waiting for StikDebug")
                     self.endBackgroundTask()
                 }
                 guard await application.open(url) else {
+                    Self.log("iOS could not open the StikDebug request URL")
                     request = .failed("Could not open StikDebug. Install StikDebug and complete its device setup first.")
                     return
                 }
+                Self.log("iOS accepted the StikDebug request URL")
             }
             let prepared = await Task.detached(priority: .userInitiated) {
                 // Leave time to confirm the request or set up the tunnel in StikDebug.
                 // iOS may suspend this task until the user returns to PortQuarry.
                 var foregroundChecksRemaining = 250
+                var lastFlags: (Bool, Bool)?
                 while foregroundChecksRemaining > 0 {
-                    if Self.traced(), Self.debugged() { return pq_ios_jit_prepare() }
-                    guard url != nil else { return false }
+                    let flags = (Self.traced(), Self.debugged())
+                    if lastFlags.map({ $0 != flags }) ?? true {
+                        Self.log("Debugger state: attached=\(flags.0), debugged=\(flags.1)")
+                        lastFlags = flags
+                    }
+                    if flags.0 && flags.1 { return pq_ios_jit_prepare() }
+                    guard url != nil else {
+                        Self.log("Existing debugger was not ready to prepare JIT")
+                        return false
+                    }
                     if await UIApplication.shared.applicationState == .active {
                         foregroundChecksRemaining -= 1
                     }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
+                Self.log("Timed out waiting for a JIT-ready debugger in the foreground")
                 return false
             }.value
             request = prepared ? .ready : .failed("JIT is still off. Check the connection and script in StikDebug, then try again from this PortQuarry session.")

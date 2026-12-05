@@ -107,6 +107,9 @@ struct SettingsView: View {
                 Section {
                     Button(jit.actionTitle) { jit.enableWithStikDebug() }
                         .disabled(!jit.canRequest)
+                    if let log = jit.diagnosticsLog {
+                        ShareLink(item: log) { Label("Share JIT Log…", systemImage: "square.and.arrow.up") }
+                    }
                 } header: {
                     Text("JIT")
                 } footer: {
