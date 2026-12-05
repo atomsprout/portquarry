@@ -15,8 +15,10 @@ const SCRIPT_ADDRESS_LIMIT: usize = 1 << 36;
 const MAP_PRIVATE_ANON: i32 = 0x0002 | 0x1000;
 const VM_FLAGS_ANYWHERE: i32 = 1;
 const VM_INHERIT_NONE: u32 = 2;
+const VM_REGION_BASIC_INFO_64: i32 = 9;
 
 static LEGACY_ALLOWED: AtomicBool = AtomicBool::new(false);
+static LEGACY_DENIED: AtomicBool = AtomicBool::new(false);
 static POOL: OnceLock<Pool> = OnceLock::new();
 
 struct Pool {
@@ -26,7 +28,8 @@ struct Pool {
 }
 
 pub(super) fn available() -> bool {
-    LEGACY_ALLOWED.load(Ordering::Relaxed) || POOL.get().is_some()
+    POOL.get().is_some()
+        || (LEGACY_ALLOWED.load(Ordering::Relaxed) && !LEGACY_DENIED.load(Ordering::Relaxed))
 }
 
 #[no_mangle]
@@ -37,6 +40,47 @@ pub extern "C" fn pq_ios_jit_allow_legacy(allowed: bool) {
 #[no_mangle]
 pub extern "C" fn pq_ios_jit_available() -> bool {
     available()
+}
+
+// A successful mprotect can still leave a page without execute permission on iOS.
+// Inspect the task's actual mapping before returning a pointer to generated code.
+pub(super) unsafe fn check_legacy_executable(address: *mut c_void, length: usize) -> bool {
+    let task = mach_task_self_;
+    let mut current = address as usize;
+    let end = current + length;
+    while current < end {
+        let mut region = current;
+        let mut size = 0;
+        let mut object = 0;
+        // vm_region_basic_info_64 is packed to four bytes in the Mach public ABI.
+        // Its first integer contains the current protections.
+        let mut info = [0i32; 9];
+        let mut count = info.len() as u32;
+        let result = vm_region_64(
+            task,
+            &mut region,
+            &mut size,
+            VM_REGION_BASIC_INFO_64,
+            info.as_mut_ptr(),
+            &mut count,
+            &mut object,
+        );
+        if object != 0 {
+            mach_port_deallocate(task, object);
+        }
+        let region_end = region.saturating_add(size);
+        if result != 0
+            || count == 0
+            || region > current
+            || region_end <= current
+            || info[0] & READ_EXECUTE != READ_EXECUTE
+        {
+            LEGACY_DENIED.store(true, Ordering::Relaxed);
+            return false;
+        }
+        current = region_end;
+    }
+    true
 }
 
 /// The caller must have requested universal.js and observed an active debug session.
@@ -204,5 +248,15 @@ extern "C" {
     fn vm_protect(task: u32, address: usize, size: usize, set_maximum: i32, protection: i32)
         -> i32;
     fn vm_deallocate(task: u32, address: usize, size: usize) -> i32;
+    fn vm_region_64(
+        task: u32,
+        address: *mut usize,
+        size: *mut usize,
+        flavor: i32,
+        info: *mut i32,
+        count: *mut u32,
+        object: *mut u32,
+    ) -> i32;
+    fn mach_port_deallocate(task: u32, port: u32) -> i32;
     fn sys_dcache_flush(address: *mut u8, size: usize);
 }

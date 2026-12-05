@@ -334,7 +334,7 @@ impl Jit {
         self.published.clear();
         self.arena = None;
         self.extra = None;
-        log_status(c"JIT could not allocate executable code. Using the interpreter.");
+        log_status(c"JIT could not publish executable code. Using the interpreter.");
     }
 }
 
@@ -399,6 +399,10 @@ impl CodeArena {
             std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), destination, length);
             flush_icache(destination, length);
             if mprotect(page, mapped_size, READ_EXECUTE) != 0 {
+                return Err(());
+            }
+            #[cfg(target_os = "ios")]
+            if !ios::check_legacy_executable(page, mapped_size) {
                 return Err(());
             }
             self.used = end;
