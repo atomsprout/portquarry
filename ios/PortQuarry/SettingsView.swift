@@ -105,7 +105,7 @@ struct SettingsView: View {
             }
             if jit.showsStikDebug {
                 Section {
-                    Button("Enable JIT with StikDebug") { jit.enableWithStikDebug() }
+                    Button(jit.actionTitle) { jit.enableWithStikDebug() }
                         .disabled(!jit.canRequest)
                 } header: {
                     Text("JIT")

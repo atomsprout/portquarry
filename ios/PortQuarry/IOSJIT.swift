@@ -6,7 +6,7 @@ final class IOSJIT: ObservableObject {
     static let shared = IOSJIT()
 
     private enum RequestState {
-        case idle, waiting, ready, failed(String)
+        case idle, attached, waiting, ready, failed(String)
     }
 
     @Published private var request = RequestState.idle
@@ -32,10 +32,16 @@ final class IOSJIT: ObservableObject {
 
     var showsStikDebug: Bool { requiresScript && !disabled }
 
+    var actionTitle: String {
+        if case .attached = request { return "Prepare JIT with Attached StikDebug" }
+        return "Enable JIT with StikDebug"
+    }
+
     var status: String {
         switch request {
         case .idle: return "JIT is off. StikDebug uses universal.js to prepare JIT for this launch."
-        case .waiting: return "Waiting for StikDebug to prepare JIT…"
+        case .attached: return "A debugger is attached. Continue only if you selected universal.js for this PortQuarry process in StikDebug. Otherwise, end that debug session and try again."
+        case .waiting: return "Waiting for StikDebug. Confirm the request if prompted, then return to PortQuarry."
         case .ready: return "JIT is ready for this launch. It appears next to fps once the guest runs compiled code."
         case .failed(let message): return message
         }
@@ -44,7 +50,7 @@ final class IOSJIT: ObservableObject {
     var canRequest: Bool {
         switch request {
         case .waiting, .ready: return false
-        case .idle, .failed: return showsStikDebug
+        case .idle, .attached, .failed: return showsStikDebug
         }
     }
 
@@ -70,8 +76,14 @@ final class IOSJIT: ObservableObject {
             request = .failed("This installation cannot be debugged. Sign PortQuarry with a development profile that grants get-task-allow.")
             return
         }
-        guard !Self.traced() else {
-            request = .failed("A debugger is already attached. Quit and reopen PortQuarry, then try again here.")
+        if Self.traced() {
+            // An ordinary debugger cannot handle the script's requests. Ask the user to
+            // confirm they selected universal.js before using an existing attachment.
+            if case .attached = request {
+                prepare(opening: nil)
+            } else {
+                request = .attached
+            }
             return
         }
         var parts = URLComponents()
@@ -81,32 +93,43 @@ final class IOSJIT: ObservableObject {
                             URLQueryItem(name: "pid", value: String(getpid())),
                             URLQueryItem(name: "script-name", value: "universal.js")]
         guard let url = parts.url else { return }
-        request = .waiting
-        Task {
-            let application = UIApplication.shared
-            backgroundTask = application.beginBackgroundTask(withName: "Prepare PortQuarry JIT") {
-                self.endBackgroundTask()
-            }
-            defer { endBackgroundTask() }
-            guard await application.open(url) else {
-                request = .failed("Could not open StikDebug. Install StikDebug and complete its device setup first.")
-                return
-            }
-            let prepared = await Task.detached(priority: .userInitiated) {
-                // The guest and the settings stay usable while StikDebug connects.
-                let deadline = ContinuousClock.now + .seconds(25)
-                while ContinuousClock.now < deadline {
-                    if Self.traced(), Self.debugged() { return pq_ios_jit_prepare() }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                return false
-            }.value
-            request = prepared ? .ready : .failed("JIT could not be prepared. Check StikDebug’s connection and universal.js, then try again.")
-        }
+        prepare(opening: url)
         #endif
     }
 
     #if !targetEnvironment(simulator)
+    private func prepare(opening url: URL?) {
+        request = .waiting
+        Task {
+            let application = UIApplication.shared
+            defer { endBackgroundTask() }
+            if let url {
+                backgroundTask = application.beginBackgroundTask(withName: "Prepare PortQuarry JIT") {
+                    self.endBackgroundTask()
+                }
+                guard await application.open(url) else {
+                    request = .failed("Could not open StikDebug. Install StikDebug and complete its device setup first.")
+                    return
+                }
+            }
+            let prepared = await Task.detached(priority: .userInitiated) {
+                // Leave time to confirm the request or set up the tunnel in StikDebug.
+                // iOS may suspend this task until the user returns to PortQuarry.
+                var foregroundChecksRemaining = 250
+                while foregroundChecksRemaining > 0 {
+                    if Self.traced(), Self.debugged() { return pq_ios_jit_prepare() }
+                    guard url != nil else { return false }
+                    if await UIApplication.shared.applicationState == .active {
+                        foregroundChecksRemaining -= 1
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                return false
+            }.value
+            request = prepared ? .ready : .failed("JIT is still off. Check the connection and script in StikDebug, then try again from this PortQuarry session.")
+        }
+    }
+
     private func endBackgroundTask() {
         guard backgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTask)
