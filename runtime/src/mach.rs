@@ -1627,6 +1627,11 @@ impl Mach {
         self.publish_notification(name);
     }
 
+    /// The system-wide notifications this process posted since the last call.
+    pub(crate) fn take_system_notifications(&mut self) -> Vec<Vec<u8>> {
+        self.notify.take_outgoing()
+    }
+
     pub(crate) fn publish_notification(&mut self, name: &[u8]) {
         for (port, token) in self.notify.publish(name) {
             self.post_notification(port, token);

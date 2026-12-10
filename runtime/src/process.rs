@@ -260,6 +260,7 @@ pub struct Process {
     guest_pvrtc: bool,
     network_online: bool,
     parked: bool,
+    exited: bool,
 }
 
 struct CalendarSession {
@@ -539,6 +540,7 @@ impl Process {
             guest_pvrtc,
             network_online,
             parked: false,
+            exited: false,
         })
     }
 
@@ -710,6 +712,13 @@ impl Process {
             snapshot.frame = frame;
         }
         self.input.press_home();
+    }
+
+    /// Carries the system-wide notifications `app` posted to this process, as notifyd would.
+    pub fn hear_system_notifications(&mut self, app: &mut Self) {
+        for name in app.mach.take_system_notifications() {
+            self.mach.publish_notification(&name);
+        }
     }
 
     pub fn workspace_application_active(&self) -> bool {
@@ -1616,6 +1625,31 @@ impl Process {
     }
 
     fn run_until(
+        &mut self,
+        limit: u64,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+        boundary: Boundary<'_>,
+    ) -> io::Result<Completion> {
+        let completion = self.run_until_stop(limit, stdout, stderr, trace, boundary);
+        if matches!(completion, Ok(Completion::Exit(_))) {
+            self.exited = true;
+        }
+        completion
+    }
+
+    /// Whether the guest has ended its process, as SpringBoard does to relaunch itself.
+    pub fn has_exited(&self) -> bool {
+        self.exited
+    }
+
+    /// The firmware and data volume this process runs on, with the apps mounted into it.
+    pub fn firmware(&self) -> Option<&Firmware> {
+        self.firmware.as_ref()
+    }
+
+    fn run_until_stop(
         &mut self,
         limit: u64,
         stdout: &mut dyn Write,

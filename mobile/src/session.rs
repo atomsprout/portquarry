@@ -209,6 +209,25 @@ impl GuestSession {
         autoplay: bool,
     ) -> io::Result<Self> {
         let home = executable == Path::new(SPRINGBOARD);
+        let process = Self::start(firmware, executable, autoplay)?;
+        Ok(Self {
+            process,
+            touches: Arc::default(),
+            foreground: None,
+            suspended: None,
+            frames,
+            _bundles: bundles,
+            home,
+            returning_home: None,
+            settling_home: false,
+            home_frame: None,
+            present_home_frame: false,
+            pending_shortcut: None,
+        })
+    }
+
+    fn start(firmware: Firmware, executable: &Path, autoplay: bool) -> io::Result<Process> {
+        let home = executable == Path::new(SPRINGBOARD);
         let firmware = if home {
             prepare_launch_services(firmware, false)?
         } else {
@@ -237,20 +256,31 @@ impl GuestSession {
             &mut io::sink(),
             false,
         )?;
-        Ok(Self {
-            process,
-            touches: Arc::default(),
-            foreground: None,
-            suspended: None,
-            frames,
-            _bundles: bundles,
-            home,
-            returning_home: None,
-            settling_home: false,
-            home_frame: None,
-            present_home_frame: false,
-            pending_shortcut: None,
-        })
+        Ok(process)
+    }
+
+    /// SpringBoard ends itself to come back in another language, as launchd would restart it on
+    /// a phone. The apps end with it. The new one runs on the same firmware, so it finds the
+    /// imported apps that are mounted there.
+    fn relaunch_springboard(&mut self) -> io::Result<()> {
+        let firmware = self
+            .process
+            .firmware()
+            .cloned()
+            .ok_or_else(|| io::Error::other("SpringBoard has no firmware"))?;
+        self.foreground = None;
+        self.suspended = None;
+        self.returning_home = None;
+        self.pending_shortcut = None;
+        self.home_frame = None;
+        self.present_home_frame = false;
+        self.settling_home = false;
+        self.process = Self::start(firmware, Path::new(SPRINGBOARD), false)?;
+        Ok(())
+    }
+
+    fn springboard_exited(&self) -> bool {
+        self.home && self.process.has_exited()
     }
 
     pub fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
@@ -321,6 +351,10 @@ impl GuestSession {
     }
 
     pub fn return_home(&mut self) -> io::Result<bool> {
+        if self.springboard_exited() {
+            self.relaunch_springboard()?;
+            return Ok(true);
+        }
         self.receive_touches();
         self.pending_shortcut = None;
         self.leave_foreground()
@@ -494,6 +528,25 @@ impl GuestSession {
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
     ) -> io::Result<Option<ScreenFrame>> {
+        if self.springboard_exited() {
+            self.relaunch_springboard()?;
+            return Ok(None);
+        }
+        match self.render_frame(timeout, stdout, stderr) {
+            Err(_) if self.springboard_exited() => {
+                self.relaunch_springboard()?;
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    fn render_frame(
+        &mut self,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+    ) -> io::Result<Option<ScreenFrame>> {
         if self.returning_home.is_none() {
             if let Some(shortcut) = self.pending_shortcut.take() {
                 if let Err(error) = self.launch_shortcut(shortcut, true) {
@@ -587,6 +640,7 @@ impl GuestSession {
                 stderr,
                 false,
             );
+            self.process.hear_system_notifications(&mut app.process);
             match &frame {
                 Ok(frame) => {
                     if app.startup_remaining.take().is_some() {

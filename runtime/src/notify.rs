@@ -16,10 +16,21 @@ struct Subscription {
     changed: bool,
 }
 
+/// Posts that the whole system hears on a phone, where one notifyd serves every process. Here
+/// each process has its own notification center, so the session carries these to SpringBoard.
+/// Preferences posts the first one when the user picks another language, and SpringBoard
+/// answers it by relaunching itself in that language.
+pub(crate) const SYSTEM_WIDE: &[&[u8]] = &[
+    b"AppleLanguagePreferencesChangedNotification",
+    b"com.apple.language.changed",
+];
+
 pub(crate) struct Notify {
     next: u32,
     subscriptions: BTreeMap<u32, Subscription>,
     states: BTreeMap<Vec<u8>, u64>,
+    /// System-wide posts by this process that its peers have not heard yet.
+    outgoing: Vec<Vec<u8>>,
 }
 
 pub(crate) struct Reply {
@@ -33,7 +44,12 @@ impl Notify {
             next: 1,
             subscriptions: BTreeMap::new(),
             states: BTreeMap::new(),
+            outgoing: Vec::new(),
         }
+    }
+
+    pub(crate) fn take_outgoing(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.outgoing)
     }
 
     pub(crate) fn remove_port(&mut self, port: u32) {
@@ -153,6 +169,9 @@ impl Notify {
         reply.body.extend(0u32.to_le_bytes());
         if operation == 0 {
             if status == 0 {
+                if SYSTEM_WIDE.contains(&name.as_slice()) && !self.outgoing.contains(&name) {
+                    self.outgoing.push(name.clone());
+                }
                 reply.posts = self.publish(&name);
             }
         } else {
@@ -180,5 +199,62 @@ impl Notify {
         }
         reply.body.extend(status.to_le_bytes());
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NAME: u32 = 0x1000;
+
+    /// A `notify_post` (operation 0) or `notify_register_mach_port` (5) request for `name`.
+    fn request(notify: &mut Notify, memory: &mut Memory, operation: u32, name: &[u8]) -> Reply {
+        assert!(memory.write_raw(NAME, name));
+        let length = name.len() as u32;
+        let with_port = operation == 5;
+        let mut body = Vec::new();
+        body.extend((1 + u32::from(with_port)).to_le_bytes());
+        body.extend(NAME.to_le_bytes());
+        body.extend(length.to_le_bytes());
+        body.extend([0, 0, 0, 1]);
+        if with_port {
+            body.extend(0x55u32.to_le_bytes());
+            body.extend([0; 8]);
+        }
+        body.extend(NDR);
+        body.extend(length.to_le_bytes());
+        if with_port {
+            body.extend(7u32.to_le_bytes());
+        }
+        notify
+            .request(BASE + operation, &body, memory, |port| port == 0x55)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_language_change_is_carried_to_the_other_processes() {
+        let mut memory = Memory::new();
+        assert!(memory.map(0, 0x2000, 3));
+        let mut preferences = Notify::new();
+        let mut springboard = Notify::new();
+        request(&mut springboard, &mut memory, 5, b"com.apple.language.changed");
+
+        request(&mut preferences, &mut memory, 0, b"AppleKeyboardsPreferencesChangedNotification");
+        request(&mut preferences, &mut memory, 0, b"AppleLanguagePreferencesChangedNotification");
+        request(&mut preferences, &mut memory, 0, b"com.apple.language.changed");
+        request(&mut preferences, &mut memory, 0, b"com.apple.language.changed");
+        let outgoing = preferences.take_outgoing();
+        assert_eq!(
+            outgoing,
+            [
+                b"AppleLanguagePreferencesChangedNotification".to_vec(),
+                b"com.apple.language.changed".to_vec(),
+            ]
+        );
+        assert!(preferences.take_outgoing().is_empty());
+
+        let posts: Vec<_> = outgoing.iter().flat_map(|name| springboard.publish(name)).collect();
+        assert_eq!(posts, [(0x55, 7)]);
     }
 }
