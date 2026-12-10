@@ -159,6 +159,7 @@ impl AudioQueues {
                             .find(|(_, buffer)| buffer.host as usize == host)
                         {
                             buffer.queued = false;
+                            crate::audio_tap::record(crate::audio_tap::AudioPath::QueueBufferPlayed, id, 0, false);
                             return Some((queue.callback, [queue.context, id, address]));
                         }
                     }
@@ -290,7 +291,14 @@ impl AudioQueues {
                     }
                     options.timestamp = timestamp(memory, time)?;
                 }
-                queue.enqueue(memory, second, third, fourth, options)
+                queue.enqueue(memory, second, third, fourth, options)?;
+                if crate::audio_tap::recording() {
+                    let size = read_word(memory, second.wrapping_add(8)).unwrap_or(0);
+                    let samples = read_bytes(memory, second + BUFFER_HEADER, size).unwrap_or_default();
+                    let audible = !queue.linear_pcm || crate::audio_tap::audible_pcm16(&samples);
+                    crate::audio_tap::record(crate::audio_tap::AudioPath::QueueBuffer, id, size, audible);
+                }
+                Ok(())
             }
             Call::Start => {
                 let time = timestamp(memory, second)?;
@@ -444,10 +452,15 @@ struct Queue {
     timelines: HashMap<u32, *mut c_void>,
     next_timeline: u32,
     volume: f32,
+    /// 16-bit linear PCM, which the audio tap can look into.
+    linear_pcm: bool,
 }
 
 impl Queue {
     fn open(format: &[u8; 40], callback: u32, context: u32) -> Result<Self, i32> {
+        // 'lpcm' with 16-bit integer samples; the ASBD's words are little-endian.
+        let linear_pcm =
+            format[8..12] == *b"mcpl" && format[12] & 1 == 0 && format[32..36] == 16u32.to_le_bytes();
         let format = align_record(*format);
         let mut queue = Self {
             host: ptr::null_mut(),
@@ -460,6 +473,7 @@ impl Queue {
             timelines: HashMap::new(),
             next_timeline: 1,
             volume: 1.0,
+            linear_pcm,
         };
         let data = (&mut *queue.completed as *mut Mutex<VecDeque<Event>>).cast();
         status(unsafe {

@@ -15,6 +15,14 @@ pub(crate) const RATE: u32 = 44_100;
 pub(crate) const CHANNELS: u32 = 2;
 /// The longest sound worth playing: ringtones and alarms loop on a phone and are not wanted here.
 const LONGEST_SECONDS: usize = 4;
+/// iOS plays system sounds that apps create for up to 30 seconds.
+const LONGEST_CREATED_SECONDS: usize = 30;
+/// The first ID iOS gives a sound an app creates.
+const FIRST_CREATED: u32 = 4096;
+/// Decoded sounds one app may hold, in bytes.
+const MAX_CREATED_BYTES: usize = 64 * 1024 * 1024;
+/// AudioServicesCreateSystemSoundID's error for a file it cannot use.
+pub(crate) const UNSPECIFIED_ERROR: i32 = -1500;
 
 /// The sound file for one of iOS 6's predefined system sound IDs.
 pub(crate) fn file(id: u32) -> Option<&'static str> {
@@ -69,78 +77,17 @@ pub(crate) fn file(id: u32) -> Option<&'static str> {
     })
 }
 
-/// Reads a CAF file of 16-bit linear PCM, the format of every iOS 6 interface sound, as
-/// little-endian samples at `RATE` in `CHANNELS`.
-pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.get(..4)? != b"caff" {
-        return None;
-    }
-    let mut format = None;
-    let mut data = None;
-    let mut offset = 8;
-    while offset + 12 <= bytes.len() {
-        let kind = &bytes[offset..offset + 4];
-        let size = i64::from_be_bytes(bytes[offset + 4..offset + 12].try_into().ok()?);
-        let start = offset + 12;
-        // A data chunk of size -1 runs to the end of the file.
-        let end = if size < 0 { bytes.len() } else { start.checked_add(usize::try_from(size).ok()?)? };
-        let chunk = bytes.get(start..end.min(bytes.len()))?;
-        match kind {
-            b"desc" if chunk.len() >= 32 => {
-                let rate = f64::from_be_bytes(chunk[0..8].try_into().ok()?);
-                let id = &chunk[8..12];
-                let flags = u32::from_be_bytes(chunk[12..16].try_into().ok()?);
-                let channels = u32::from_be_bytes(chunk[24..28].try_into().ok()?);
-                let bits = u32::from_be_bytes(chunk[28..32].try_into().ok()?);
-                if id != b"lpcm" || bits != 16 || flags & 1 != 0 || !matches!(channels, 1 | 2) {
-                    return None;
-                }
-                format = Some((rate, channels as usize, flags & 2 != 0));
-            }
-            // The data chunk starts with an edit count.
-            b"data" if chunk.len() >= 4 => data = Some(&chunk[4..]),
-            _ => (),
-        }
-        offset = end;
-    }
-    let (rate, channels, little_endian) = format?;
-    if !(8_000.0..=96_000.0).contains(&rate) {
-        return None;
-    }
-    let frames: Vec<[i16; 2]> = data?
-        .chunks_exact(2 * channels)
-        .map(|frame| {
-            let sample = |index: usize| {
-                let pair = [frame[2 * index], frame[2 * index + 1]];
-                if little_endian { i16::from_le_bytes(pair) } else { i16::from_be_bytes(pair) }
-            };
-            [sample(0), sample(channels - 1)]
-        })
-        .collect();
-    if frames.is_empty() {
-        return None;
-    }
-    // Linear resampling is enough for short interface sounds.
-    let count = ((frames.len() as f64 * f64::from(RATE) / rate) as usize).clamp(1, RATE as usize * LONGEST_SECONDS);
-    let step = rate / f64::from(RATE);
-    let mut output = Vec::with_capacity(count * 4);
-    for index in 0..count {
-        let position = index as f64 * step;
-        let before = (position as usize).min(frames.len() - 1);
-        let after = (before + 1).min(frames.len() - 1);
-        let weight = position - before as f64;
-        for channel in 0..2 {
-            let value = f64::from(frames[before][channel]) * (1.0 - weight)
-                + f64::from(frames[after][channel]) * weight;
-            output.extend((value.round() as i16).to_le_bytes());
-        }
-    }
-    Some(output)
+/// Reads a sound file as little-endian samples at `RATE` in `CHANNELS`, at most `seconds` long.
+pub(crate) fn decode(bytes: &[u8], seconds: usize) -> Option<Vec<u8>> {
+    Some(crate::sound_file::decode(bytes)?.resample(RATE, RATE as usize * seconds))
 }
 
 /// Plays interface sounds on the host, each file decoded once.
 pub(crate) struct UiSounds {
     decoded: HashMap<&'static str, Option<Vec<u8>>>,
+    /// The sounds the app made from its own files, by the IDs it was given.
+    created: HashMap<u32, Vec<u8>>,
+    next_created: u32,
     enabled: bool,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     output: Option<PcmStream>,
@@ -150,6 +97,8 @@ impl UiSounds {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
             decoded: HashMap::new(),
+            created: HashMap::new(),
+            next_created: FIRST_CREATED,
             enabled,
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             output: None,
@@ -164,23 +113,56 @@ impl UiSounds {
         }
     }
 
-    /// Plays a predefined system sound, reading its file from the firmware through `read`.
-    /// Returns whether the host took it.
+    /// Makes a system sound of a sound file the app gave, as AudioServicesCreateSystemSoundID
+    /// does. Returns its new ID, or `None` if the file isn't a sound this can play.
+    pub(crate) fn create(&mut self, file: &[u8]) -> Option<u32> {
+        let samples = decode(file, LONGEST_CREATED_SECONDS)?;
+        let held: usize = self.created.values().map(Vec::len).sum();
+        if held + samples.len() > MAX_CREATED_BYTES {
+            return None;
+        }
+        let id = self.next_created;
+        self.next_created = self.next_created.checked_add(1)?;
+        self.created.insert(id, samples);
+        Some(id)
+    }
+
+    /// Forgets a sound the app created. Returns whether it had.
+    pub(crate) fn dispose(&mut self, id: u32) -> bool {
+        self.created.remove(&id).is_some()
+    }
+
+    /// Plays a system sound: one the app created, or a predefined one read from the firmware
+    /// through `read`. Returns whether the host took it.
     pub(crate) fn play(&mut self, id: u32, read: impl FnOnce(&str) -> Option<Vec<u8>>) -> bool {
         if !self.enabled {
             return false;
         }
-        let Some(name) = file(id) else {
-            return false;
+        let samples = if let Some(samples) = self.created.get(&id) {
+            samples
+        } else {
+            let Some(name) = file(id) else {
+                return false;
+            };
+            let Some(samples) = self
+                .decoded
+                .entry(name)
+                .or_insert_with(|| {
+                    read(&format!("/System/Library/Audio/UISounds/{name}"))
+                        .and_then(|bytes| decode(&bytes, LONGEST_SECONDS))
+                })
+                .as_deref()
+            else {
+                return false;
+            };
+            samples
         };
-        let Some(samples) = self
-            .decoded
-            .entry(name)
-            .or_insert_with(|| read(&format!("/System/Library/Audio/UISounds/{name}")).as_deref().and_then(decode))
-            .as_deref()
-        else {
-            return false;
-        };
+        crate::audio_tap::record(
+            crate::audio_tap::AudioPath::SystemSound,
+            id,
+            samples.len() as u32,
+            crate::audio_tap::audible_pcm16(samples),
+        );
         #[cfg(any(target_vendor = "apple", target_os = "android"))]
         {
             let output = self.output.get_or_insert_with(|| PcmStream::new(true));
@@ -222,14 +204,28 @@ mod tests {
     fn decodes_both_byte_orders_into_stereo_at_the_output_rate() {
         // Little-endian stereo at the output rate passes through unchanged.
         let stereo: Vec<u8> = [100i16, -100, 200, -200].iter().flat_map(|s| s.to_le_bytes()).collect();
-        assert_eq!(decode(&caf(44_100.0, 2, 2, &stereo)).unwrap(), stereo);
+        assert_eq!(decode(&caf(44_100.0, 2, 2, &stereo), 4).unwrap(), stereo);
         // Big-endian mono is copied to both channels.
         let mono: Vec<u8> = [300i16, -300].iter().flat_map(|s| s.to_be_bytes()).collect();
         let expected: Vec<u8> = [300i16, 300, -300, -300].iter().flat_map(|s| s.to_le_bytes()).collect();
-        assert_eq!(decode(&caf(44_100.0, 1, 0, &mono)).unwrap(), expected);
+        assert_eq!(decode(&caf(44_100.0, 1, 0, &mono), 4).unwrap(), expected);
         // Half the rate gives twice the frames.
-        assert_eq!(decode(&caf(22_050.0, 1, 0, &mono)).unwrap().len(), 4 * 4);
-        // Floating-point samples aren't an interface sound format.
-        assert!(decode(&caf(44_100.0, 1, 1, &mono)).is_none());
+        assert_eq!(decode(&caf(22_050.0, 1, 0, &mono), 4).unwrap().len(), 4 * 4);
+    }
+
+    #[test]
+    fn plays_sounds_the_app_created_until_it_disposes_them() {
+        let mono: Vec<u8> = [3000i16, -3000].iter().flat_map(|s| s.to_be_bytes()).collect();
+        let mut sounds = UiSounds::new(true);
+        let first = sounds.create(&caf(44_100.0, 1, 0, &mono)).unwrap();
+        let second = sounds.create(&caf(22_050.0, 2, 2, &[0; 8])).unwrap();
+        assert_eq!((first, second), (FIRST_CREATED, FIRST_CREATED + 1));
+        assert!(sounds.create(b"not a sound").is_none());
+        crate::audio_tap::record_audio(true);
+        sounds.play(first, |_| None);
+        let events = crate::audio_tap::take_audio_events();
+        assert!(events.iter().any(|event| event.id == first && event.audible));
+        assert!(sounds.dispose(first));
+        assert!(!sounds.dispose(first));
     }
 }

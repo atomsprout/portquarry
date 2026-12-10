@@ -1,4 +1,6 @@
 use crate::macho::Image;
+use crate::vm::Vm;
+use pqcpu::mem::{PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{cpu::Cpu, mem::Memory, native};
 use sha2::{Digest, Sha256};
 
@@ -107,18 +109,42 @@ fn unique_arm_pattern(bytes: &[u8], pattern: &[u32]) -> Option<usize> {
 }
 
 /// The calls that play a system sound by its ID, the first argument. The runtime plays the
-/// predefined interface sounds itself (see `ui_sound`).
+/// predefined interface sounds and the ones apps create (see `ui_sound`).
 pub(crate) const PLAY: [u32; 3] = [
     0x37753464, // AudioServicesPlaySystemSound
     0x37752d70, // AudioServicesPlayAlertSound
     0x377534bc, // AudioServicesPlaySystemSoundWithVibration
 ];
+/// AudioServicesCreateSystemSoundID(CFURLRef, SystemSoundID *).
+pub(crate) const CREATE: u32 = 0x377539f4;
+/// AudioServicesDisposeSystemSoundID(SystemSoundID).
+pub(crate) const DISPOSE: u32 = 0x37754084;
+/// CFURLGetFileSystemRepresentation in the same cache, a Thumb function.
+const URL_PATH: u32 = 0x321bb4f5;
+/// Where `CREATE_STUB` stops for the runtime, with the path in r1.
+pub(crate) const CREATED: u32 = 0x30;
+/// AudioServicesCreateSystemSoundID continues here, in Thumb code: it asks CoreFoundation for the
+/// URL's path in a buffer on its stack, then calls `CREATED` with r0 the result, r1 the path and
+/// r2 the caller's ID pointer, and returns what the runtime returns.
+///
+/// ```text
+/// push {r4, r5, r7, lr}; add r7, sp, #8; sub.w sp, sp, #1024
+/// mov r4, r1; movs r1, #1; mov r2, sp; mov.w r3, #1024
+/// ldr.w r12, [URL_PATH]; blx r12
+/// mov r1, sp; mov r2, r4; ldr.w r12, [CREATED]; blx r12
+/// add.w sp, sp, #1024; pop {r4, r5, r7, pc}
+/// ```
+const CREATE_STUB: [u32; 10] = [
+    0xaf02b5b0, 0x6d80f5ad, 0x2101460c, 0xf44f466a, 0xf8df6380, 0x47e0c014, 0x46224669,
+    0xc00cf8df, 0xf50d47e0, 0xbdb06d80,
+];
+pub(crate) const PATH_BYTES: u32 = 1024;
 
 /// The verified iOS 6 cache's alert and key-click calls normally contact the system sound daemon.
-/// The calls in `PLAY` stop for the runtime. The other operations complete silently at once, and
-/// sound creation is reported as unavailable.
-pub(crate) fn install(cpu: &mut Cpu) {
-    for address in PLAY {
+/// The calls in `PLAY`, `CREATE` and `DISPOSE` stop for the runtime. The other operations
+/// complete silently at once. Returns the address of the code `CREATE` continues in.
+pub(crate) fn install(cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
+    for address in PLAY.into_iter().chain([CREATE, DISPOSE]) {
         cpu.breaks.insert(address);
         cpu.mark(address);
     }
@@ -129,7 +155,6 @@ pub(crate) fn install(cpu: &mut Cpu) {
                 0x377534a0, // AudioServicesPlaySoundWithBehavior
                 0x37753610, // AudioServicesStartSystemSound
                 0x3775364c, // AudioServicesStopSystemSound
-                0x37754084, // AudioServicesDisposeSystemSoundID
                 0x37754f08, // AudioServicesAddSystemSoundCompletion
                 0x377552b8, // AudioServicesRemoveSystemSoundCompletion
             ],
@@ -137,7 +162,6 @@ pub(crate) fn install(cpu: &mut Cpu) {
         (
             native::SYSTEM_SOUND_CREATE_UNAVAILABLE,
             &[
-                0x377539f4, // AudioServicesCreateSystemSoundID
                 0x3775388c, // AudioServicesCreateSystemSoundIDWithPath
             ],
         ),
@@ -156,6 +180,30 @@ pub(crate) fn install(cpu: &mut Cpu) {
             cpu.mark(address);
         }
     }
+    let stub = vm.allocate(&mut cpu.mem, PAGE_SIZE, (PROT_R | PROT_W) as u32).ok()?;
+    let code: Vec<u8> = CREATE_STUB
+        .into_iter()
+        .chain([URL_PATH, (stub + CREATED) | 1, 0xbf00_bf00])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    if !cpu.mem.write_raw(stub, &code) || !cpu.mem.protect(stub, u64::from(PAGE_SIZE), 5) {
+        return None;
+    }
+    cpu.breaks.insert(stub + CREATED);
+    cpu.mark(stub + CREATED);
+    Some(stub)
+}
+
+/// The NUL-terminated path the stub left at `address`.
+pub(crate) fn read_path(memory: &mut Memory, address: u32) -> Option<Vec<u8>> {
+    let mut path = Vec::new();
+    for offset in 0..PATH_BYTES {
+        match memory.read8(address.checked_add(offset)?).ok()? {
+            0 => return Some(path),
+            byte => path.push(byte),
+        }
+    }
+    None
 }
 
 #[cfg(test)]

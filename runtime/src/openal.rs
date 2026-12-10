@@ -21,6 +21,7 @@ const INVALID_OPERATION: i32 = 0xa004;
 const OUT_OF_MEMORY: i32 = 0xa005;
 const LISTENER_GAIN: i32 = 0x100a;
 const MAX_OBJECTS: usize = 1024;
+const MAX_CONTEXT_ATTRIBUTES: u32 = 64;
 const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const BUFFER_DATA_STATIC: u32 = 0x3443f628;
@@ -209,10 +210,7 @@ impl OpenAl {
             }
             Call::CreateContext => {
                 if let Some(host) = &mut self.host {
-                    if first == DEVICE
-                        && (second == 0 || matches!(cpu.mem.read32(second), Ok(0)))
-                        && host.create()
-                    {
+                    if first == DEVICE && context_attributes_valid(cpu, second) && host.create() {
                         if let Some(_active) = host.activate() {
                             host.set_enabled(self.enabled);
                         }
@@ -306,6 +304,9 @@ impl OpenAl {
                                     let _ = writeln!(log, "{:.6},{event},{first}", time.as_secs_f64());
                                 }
                             }
+                            if matches!(call, Call::Play) {
+                                crate::audio_tap::record(crate::audio_tap::AudioPath::OpenAlPlay, first, 0, true);
+                            }
                             self.update_stream(call, first, second, thread);
                             return Some(value);
                         }
@@ -345,6 +346,24 @@ impl OpenAl {
             _ => (),
         }
     }
+}
+
+/// Whether a context attribute list is readable and ends within a sane length. Games ask for
+/// a mixing rate (SPY mouse: `ALC_FREQUENCY` 22050) or source counts. The host's own defaults
+/// serve them as well, so the context is created without them.
+fn context_attributes_valid(cpu: &mut Cpu, attributes: u32) -> bool {
+    if attributes == 0 {
+        return true;
+    }
+    for pair in 0..MAX_CONTEXT_ATTRIBUTES {
+        let address = attributes.wrapping_add(pair * 8);
+        match cpu.mem.read32(address) {
+            Ok(0) => return true,
+            Ok(_) if cpu.mem.read32(address.wrapping_add(4)).is_ok() => (),
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn invoke_al(

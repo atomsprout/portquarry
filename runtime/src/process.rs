@@ -238,9 +238,16 @@ pub struct Process {
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     fmod_output: Option<crate::fmod_output::FmodOutput>,
     ui_sounds: crate::ui_sound::UiSounds,
+    /// Where AudioServicesCreateSystemSoundID continues to get its URL's path.
+    system_sound_stub: Option<u32>,
+    audio_session: Option<crate::audio_session::AudioSession>,
     sound_enabled: bool,
     /// When each thread whose Mach message waits for room in a full queue first tried to send it.
     blocked_sends: HashMap<u32, Instant>,
+    /// The running thread and the instruction count when its time slice began. A slice spans the
+    /// runtime's breaks and system calls, so a thread that calls into the runtime often (a game
+    /// drawing with GL) still gives the other runnable threads their turn.
+    slice: (u32, u64),
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
     scheduler: Scheduler,
@@ -522,8 +529,11 @@ impl Process {
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             fmod_output,
             ui_sounds: crate::ui_sound::UiSounds::new(true),
+            system_sound_stub: None,
+            audio_session: None,
             sound_enabled: true,
             blocked_sends: HashMap::new(),
+            slice: (0, 0),
             firmware,
             cache: None,
             scheduler,
@@ -1566,7 +1576,10 @@ impl Process {
             self.cpu.mark(address);
         }
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
-        crate::system_sound::install(&mut self.cpu);
+        self.system_sound_stub = crate::system_sound::install(&mut self.cpu, &mut self.vm);
+        if !self.mach.service_is_listening(b"com.apple.audio.AudioSession") {
+            self.audio_session = Some(crate::audio_session::AudioSession::install(&mut self.cpu));
+        }
         self.install_openal();
         #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if self.can_forward_audio_queues
@@ -1783,9 +1796,25 @@ impl Process {
             }
             let remaining = limit - (self.cpu.executed - start);
             let runnable = self.scheduler.has_runnable();
-            let quantum = if runnable && self.scheduler.current.background {
-                remaining.min(THREAD_QUANTUM / 2)
-            } else if deadline.is_some() || runnable || self.next_deadline().is_some() {
+            if self.slice.0 != self.scheduler.current.id {
+                self.slice = (self.scheduler.current.id, self.cpu.executed);
+            }
+            let slice = if runnable && self.scheduler.current.background {
+                THREAD_QUANTUM / 2
+            } else {
+                THREAD_QUANTUM
+            };
+            let used = self.cpu.executed - self.slice.1;
+            // A break the guest is to run through again belongs to this thread.
+            if runnable && used >= slice && !self.cpu.skip_break {
+                self.resume_waiters();
+                self.slice.1 = self.cpu.executed;
+                self.switch_thread(Action::Yield, boundary, stderr, trace)?;
+                continue;
+            }
+            let quantum = if runnable {
+                remaining.min(slice.saturating_sub(used).max(1))
+            } else if deadline.is_some() || self.next_deadline().is_some() {
                 remaining.min(THREAD_QUANTUM)
             } else {
                 remaining
@@ -1943,6 +1972,52 @@ impl Process {
                     self.return_from_break(0);
                     continue;
                 }
+                if let Some(status) =
+                    self.audio_session.as_mut().and_then(|session| session.call(&mut self.cpu, address))
+                {
+                    self.return_from_break(status);
+                    continue;
+                }
+                if address == crate::system_sound::CREATE {
+                    let [url, output, ..] = self.cpu.st.r;
+                    match self.system_sound_stub {
+                        Some(stub) if url != 0 && output != 0 => {
+                            state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(stub | 1));
+                        }
+                        _ => self.return_from_break((-50i32) as u32),
+                    }
+                    continue;
+                }
+                if self
+                    .system_sound_stub
+                    .is_some_and(|stub| address == stub + crate::system_sound::CREATED)
+                {
+                    let [converted, path, output, ..] = self.cpu.st.r;
+                    let firmware = self.firmware.as_ref();
+                    let id = (converted != 0)
+                        .then(|| crate::system_sound::read_path(&mut self.cpu.mem, path))
+                        .flatten()
+                        .and_then(|path| std::fs::read(firmware?.resolve(Path::new(OsStr::from_bytes(&path))).ok()?).ok())
+                        .and_then(|file| self.ui_sounds.create(&file));
+                    if trace {
+                        writeln!(stderr, "[guest] AudioServicesCreateSystemSoundID gave {id:?}")?;
+                    }
+                    let status = if self.cpu.mem.write32(output, id.unwrap_or(0)).is_err() {
+                        -50
+                    } else if id.is_some() {
+                        0
+                    } else {
+                        crate::ui_sound::UNSPECIFIED_ERROR
+                    };
+                    self.return_from_break(status as u32);
+                    continue;
+                }
+                if address == crate::system_sound::DISPOSE {
+                    let id = self.cpu.st.r[0];
+                    self.ui_sounds.dispose(id);
+                    self.return_from_break(0);
+                    continue;
+                }
                 if address == crate::guest_inflate::ENTRY {
                     if let Some(result) = crate::guest_inflate::prepare(&self.cpu) {
                         result.apply(&mut self.cpu.mem)?;
@@ -2087,6 +2162,7 @@ impl Process {
             }
             if stop == Stop::Count && quantum < remaining {
                 self.resume_waiters();
+                self.slice.1 = self.cpu.executed;
                 self.switch_thread(Action::Yield, boundary, stderr, trace)?;
                 continue;
             }
