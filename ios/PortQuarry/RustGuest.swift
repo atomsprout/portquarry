@@ -20,7 +20,19 @@ final class RustGuest {
         let failed: (String) -> Void
     }
 
+    /// An imported app added to or removed from the running Home screen.
+    enum ApplicationChange {
+        case install(URL, documents: URL)
+        case uninstall(URL)
+    }
+
+    private struct PendingChange {
+        let change: ApplicationChange
+        let failed: (String) -> Void
+    }
+
     private let lock = NSCondition()
+    private var pendingChanges: [PendingChange] = []
     private var stopping = false
     private var returningHome = false
     private var releasingMemory = false
@@ -90,12 +102,25 @@ final class RustGuest {
         lock.unlock()
     }
 
+    /// Adds or removes an app on the running Home screen; `failed` runs on the main queue.
+    func changeApplication(_ change: ApplicationChange, failed: @escaping (String) -> Void) {
+        lock.lock()
+        pendingChanges.append(PendingChange(change: change, failed: failed))
+        lock.unlock()
+    }
+
     func setActive(_ active: Bool, onPause: (@MainActor () -> Void)? = nil) {
         lock.lock()
         self.active = active
         if let onPause { pauseCompletion = onPause }
         lock.signal()
         lock.unlock()
+    }
+
+    var playsSound: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sound
     }
 
     func setSound(_ sound: Bool) {
@@ -189,7 +214,9 @@ final class RustGuest {
             wasActive = active
             let playSound = sound && active
             let shortcut = active ? pendingShortcut : nil
+            let changes = active ? pendingChanges : []
             if active {
+                pendingChanges.removeAll()
                 returningHome = false
                 pendingShortcut = nil
             }
@@ -216,6 +243,21 @@ final class RustGuest {
                 }
                 pq_guest_set_sound(playSound)
                 playingSound = playSound
+            }
+            for pending in changes {
+                let applied: Bool
+                switch pending.change {
+                case .install(let application, let documents):
+                    applied = pq_guest_install_application(application.path, NSTemporaryDirectory(), documents.path,
+                                                           &error, error.count)
+                case .uninstall(let application):
+                    error[0] = 0
+                    applied = pq_guest_uninstall_application(application.path)
+                }
+                if !applied {
+                    let reason = String(cString: error)
+                    DispatchQueue.main.async { pending.failed(reason) }
+                }
             }
             if active {
                 if home { _ = pq_guest_return_home() }

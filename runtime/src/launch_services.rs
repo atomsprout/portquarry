@@ -14,6 +14,14 @@ const SERVICE: &[u8] = b"com.apple.lsd";
 const GET_STORE: u32 = 14007;
 const STORE_MAGIC: [u8; 4] = [0xd0, 0xfa, 0xd0, 0xda];
 
+/// The store lsd wrote last, for LaunchServices clients that ask lsd for it.
+pub(crate) fn current_store(firmware: &Firmware) -> Vec<u8> {
+    firmware
+        .resolve(Path::new(CACHE))
+        .and_then(fs::read)
+        .unwrap_or_default()
+}
+
 pub fn prepare_launch_services(firmware: Firmware, trace: bool) -> io::Result<Firmware> {
     let cache = Path::new(CACHE);
     let inventory = Path::new(INVENTORY);

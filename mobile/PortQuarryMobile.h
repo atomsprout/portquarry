@@ -66,6 +66,8 @@ bool pq_guest_camera_frame(const uint8_t *pixels, size_t count);
 bool pq_guest_return_home(void);
 /// Reads a pending SpringBoard removal request for an imported document copy.
 bool pq_guest_take_application_removal(char *path, size_t capacity);
+bool pq_guest_install_application(const char *application, const char *scratch, const char *documents, char *error, size_t capacity);
+bool pq_guest_uninstall_application(const char *application);
 void pq_guest_close(void);
 
 #endif

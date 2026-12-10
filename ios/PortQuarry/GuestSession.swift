@@ -397,6 +397,35 @@ final class GuestSession: ObservableObject {
                     }
                     let elapsed = Int((ProcessInfo.processInfo.systemUptime - marked) * 1000)
                     DispatchQueue.main.sync { self.scriptTimings[remove ? "uninstall-removed" : "uninstall-cancelled"] = elapsed }
+                case "app":
+                    // app:add,NAME imports tmp/NAME as the file picker would; app:remove,NAME removes Apps/NAME.
+                    let values = (parts.last ?? "").split(separator: ",", maxSplits: 1).map(String.init)
+                    guard values.count == 2, ["add", "remove"].contains(values[0]),
+                          !values[1].contains("/"), values[1].lowercased().hasSuffix(".ipa") else { continue }
+                    let failure: String? = DispatchQueue.main.sync {
+                        do {
+                            if values[0] == "add" {
+                                let source = FileManager.default.temporaryDirectory.appendingPathComponent(values[1])
+                                try self.addApplication(source)
+                            } else {
+                                let application = self.documents.appendingPathComponent("Apps").appendingPathComponent(values[1])
+                                try self.removeApplication(application, network: network, sound: sound)
+                            }
+                            return nil
+                        } catch {
+                            return error.localizedDescription
+                        }
+                    }
+                    DispatchQueue.main.sync {
+                        self.scriptTimings["app-\(values[0])"] = Int((ProcessInfo.processInfo.systemUptime - marked) * 1000)
+                    }
+                    if let failure {
+                        DispatchQueue.main.async {
+                            self.scriptError = "Could not \(values[0]) \(values[1]): \(failure)"
+                            self.completedScript = true
+                        }
+                        return
+                    }
                 case "capture":
                     let label = parts.last ?? ""
                     guard !label.isEmpty, label.utf8.count <= 32, label.utf8.allSatisfy({
@@ -524,9 +553,13 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = true
+        homeNetwork = network
         runRustGuest(firmware, source: .home(applications, documents: documents, network: network),
                      title: "iOS 6", sound: sound)
     }
+
+    /// Whether the running Home screen was started with networking.
+    private var homeNetwork = false
 
     func runSettings(network: Bool) {
         guard let firmware else { return }
@@ -616,6 +649,20 @@ final class GuestSession: ObservableObject {
         if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
         try FileManager.default.copyItem(at: source, to: target)
         objectWillChange.send()
+        changeRunningHome(.install(target, documents: documents))
+    }
+
+    /// Shows an added or removed app on the running Home screen at once, as iOS does.
+    /// If the guest cannot, the Home screen starts again with the current apps.
+    private func changeRunningHome(_ change: RustGuest.ApplicationChange) {
+        guard runsHome, case .running = phase, let rustGuest else { return }
+        let sound = rustGuest.playsSound
+        rustGuest.changeApplication(change) { [weak self, weak rustGuest] reason in
+            guard let self, let rustGuest, self.rustGuest === rustGuest, self.runsHome else { return }
+            NSLog("PortQuarry: live app change failed: %@", reason)
+            let network = self.homeNetwork
+            self.switchTo { [weak self] in self?.runHome(network: network, sound: sound) }
+        }
     }
 
     func isRemovableApplication(_ application: URL) -> Bool {
@@ -630,9 +677,7 @@ final class GuestSession: ObservableObject {
         guard isRemovableApplication(application) else { throw CocoaError(.fileWriteNoPermission) }
         try FileManager.default.removeItem(at: application)
         objectWillChange.send()
-        if runsHome {
-            switchTo { [weak self] in self?.runHome(network: network, sound: sound) }
-        }
+        changeRunningHome(.uninstall(application))
     }
 
     func confirmApplicationRemoval(_ application: URL, network: Bool, sound: Bool) {

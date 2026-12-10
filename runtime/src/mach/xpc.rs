@@ -8,7 +8,7 @@ pub(super) const REPLY: u32 = 0x20000000;
 pub(super) const MAGIC: u32 = 0x58504321;
 pub(super) const VERSION: u32 = 3;
 pub(super) const DICTIONARY: u32 = 0xf000;
-const ARRAY: u32 = 0xe000;
+pub(super) const ARRAY: u32 = 0xe000;
 pub(super) const NULL: u32 = 0x1000;
 pub(super) const BOOL: u32 = 0x2000;
 pub(super) const INTEGER: u32 = 0x3000;
@@ -187,6 +187,7 @@ impl Mach {
                         .is_some_and(|service| service.owns(port))
                     || self.web_bookmarks.as_ref().is_some_and(|service| service.owns(port))
                     || self.search.as_ref().is_some_and(|service| service.owns(port))
+                    || self.distnote.as_ref().is_some_and(|service| service.owns(port))
                     || self
                         .workspace
                         .as_ref()

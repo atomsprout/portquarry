@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod configd;
+pub(crate) mod distnote;
+mod lsd;
 mod installation;
 mod hid_events;
 mod iokit;
@@ -151,8 +153,11 @@ pub(crate) struct Mach {
     installation: Option<installation::Installation>,
     privacy: Option<tcc::Privacy>,
     trust_port: Option<u32>,
+    lsd_port: Option<u32>,
+    lsd_store: Option<Vec<u8>>,
     web_bookmarks: Option<web_bookmarks::WebBookmarks>,
     search: Option<search::Search>,
+    distnote: Option<distnote::Distnote>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
     memory_entries: HashMap<u32, memory_entry::MemoryEntry>,
@@ -199,8 +204,11 @@ impl Mach {
             installation: None,
             privacy: None,
             trust_port: None,
+            lsd_port: None,
+            lsd_store: None,
             web_bookmarks: None,
             search: None,
+            distnote: None,
             workspace: None,
             photo_proxy: None,
             memory_entries: HashMap::new(),
@@ -482,6 +490,9 @@ impl Mach {
         }
         if let Some(search) = &mut self.search {
             search.remove_port(name);
+        }
+        if let Some(distnote) = &mut self.distnote {
+            distnote.remove_port(name);
         }
         if let Some(workspace) = &mut self.workspace {
             for (alias, reply) in workspace.remove_port(name) {
@@ -1015,6 +1026,9 @@ impl Mach {
         if word(request, 20) == 40002 {
             self.display_commit();
         }
+        if self.lsd_port.is_some() && self.lsd_port == Some(destination) {
+            return self.lsd_message(destination, request, memory, vm);
+        }
         if self.trust_port == Some(destination) {
             return self.trust_message(destination, request, memory, vm);
         }
@@ -1026,6 +1040,9 @@ impl Mach {
         }
         if self.search.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.search_message(destination, request);
+        }
+        if self.distnote.as_ref().is_some_and(|service| service.owns(destination)) {
+            return self.distnote_message(destination, request);
         }
         if self
             .photo_proxy
