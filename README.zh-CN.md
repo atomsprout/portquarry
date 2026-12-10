@@ -102,7 +102,7 @@ make firmware-ios6-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 
 ## 参与项目
 
-提交 [GitHub issue](https://github.com/atomsprout/portquarry/issues) 时，请附上 PortQuarry 版本、手机型号、宿主系统版本和复现步骤。齿轮菜单的 **Report a Problem** 会自动填入设备和版本信息。也可以在 [Discord](https://discord.gg/eGzEaP6TzR) 或 [Telegram](https://t.me/atomsprout) 交流。
+提交 [GitHub issue](https://github.com/atomsprout/portquarry/issues) 时，请附上 PortQuarry 版本、手机型号、宿主系统版本和复现步骤。齿轮菜单的 **Report a Problem** 会自动填入设备和版本信息。如果应用闪退或 PortQuarry 自己关掉，请打开 **Record diagnostic log**，复现问题后用 **Export Log…** 导出文件附上。也可以在 [Discord](https://discord.gg/eGzEaP6TzR) 或 [Telegram](https://t.me/atomsprout) 交流。
 
 ## 许可证
 
