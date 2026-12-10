@@ -111,7 +111,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke
+	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke spotlight-swipe-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -213,6 +213,13 @@ app-switcher-kill-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-switcher-kill-smoke -- \
 		"$(FIRMWARE_ROOT)" build/app-switcher-kill
+
+# Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
+.PHONY: spotlight-swipe-smoke
+spotlight-swipe-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spotlight-swipe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/spotlight-swipe
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke
