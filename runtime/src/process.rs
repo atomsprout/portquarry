@@ -21,6 +21,7 @@ use crate::{calendar, checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -34,6 +35,9 @@ const STACK_BASE: u32 = STACK_TOP - STACK_SIZE;
 const MAX_SEGMENT_SIZE: u32 = 128 * 1024 * 1024;
 pub(crate) const PID: u32 = 42;
 const THREAD_QUANTUM: u64 = 250_000;
+/// How long a Mach send without a timeout waits for room in a full queue. XNU waits forever, but
+/// a port that nothing in the runtime receives from must not hang the thread for good.
+const BLOCKED_SEND_LIMIT: Duration = Duration::from_secs(2);
 const PRIO_DARWIN_THREAD: u32 = 3;
 const PRIO_DARWIN_PROCESS: u32 = 4;
 const PRIO_DARWIN_BG: u32 = 0x1000;
@@ -235,6 +239,8 @@ pub struct Process {
     fmod_output: Option<crate::fmod_output::FmodOutput>,
     ui_sounds: crate::ui_sound::UiSounds,
     sound_enabled: bool,
+    /// When each thread whose Mach message waits for room in a full queue first tried to send it.
+    blocked_sends: HashMap<u32, Instant>,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
     scheduler: Scheduler,
@@ -509,6 +515,7 @@ impl Process {
             fmod_output,
             ui_sounds: crate::ui_sound::UiSounds::new(true),
             sound_enabled: true,
+            blocked_sends: HashMap::new(),
             firmware,
             cache: None,
             scheduler,
@@ -2027,14 +2034,40 @@ impl Process {
                     )
                 } else if number == -31 {
                     let running = self.cpu.st;
-                    match self.mach.message(
+                    let thread = self.scheduler.current.port;
+                    let result = self.mach.message(
                         registers[..6].try_into().unwrap(),
                         &mut self.cpu.mem,
                         &mut self.vm,
                         |port| self.scheduler.thread_state(port, running),
-                    ) {
+                    );
+                    let first_try = match result {
+                        MessageResult::SendFull { .. } => {
+                            *self.blocked_sends.entry(thread).or_insert_with(Instant::now)
+                        }
+                        _ => self.blocked_sends.remove(&thread).unwrap_or_else(Instant::now),
+                    };
+                    match result {
                         MessageResult::Complete(status) => (status, Action::Continue),
                         MessageResult::Pending(wait) => (0, Action::WaitMach(wait)),
+                        // Core Animation sends every layer tree commit this way. Failing the
+                        // send would drop the commit, and the screen would keep the last state
+                        // the render server saw, such as a page halfway through scrolling.
+                        MessageResult::SendFull { timeout } => {
+                            if first_try.elapsed() >= timeout.unwrap_or(BLOCKED_SEND_LIMIT) {
+                                self.blocked_sends.remove(&thread);
+                                (crate::mach::SEND_TIMED_OUT, Action::Continue)
+                            } else {
+                                // Run the call again once the receiver has had a chance to run.
+                                self.cpu.st.r[15] -= if self.cpu.st.thumb { 2 } else { 4 };
+                                let action = if self.scheduler.has_runnable() {
+                                    Action::Yield
+                                } else {
+                                    Action::SleepUntil(Instant::now() + Duration::from_millis(1))
+                                };
+                                (registers[0], action)
+                            }
+                        }
                     }
                 } else {
                     let result = self
