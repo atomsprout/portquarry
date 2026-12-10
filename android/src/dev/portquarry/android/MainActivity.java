@@ -351,15 +351,17 @@ public final class MainActivity extends Activity {
         versionPosition.topMargin = dp(3);
         panel.addView(version, versionPosition);
         File installed = firmwareRoot();
-        if (installed != null && !new File(installed, "System/Library/TextInput/TextInput_zh.bundle").isDirectory()) {
-            // Firmware installed before 0.5.33 left out the Chinese keyboards, which iOS 6 needs
-            // to type at all once its language is Chinese.
-            TextView chinese = text(13, 0xFFFFA726, false);
-            chinese.setText("Installed by an older PortQuarry without the Chinese keyboards. With iOS 6 set "
-                + "to Chinese, typing doesn't work. Use Replace Firmware… with the iOS 6.0 file to add them.");
-            LinearLayout.LayoutParams chinesePosition = new LinearLayout.LayoutParams(-1, -2);
-            chinesePosition.topMargin = dp(6);
-            panel.addView(chinese, chinesePosition);
+        if (installed != null && !new File(installed, "System/Library/TextInput/TextInput_ja.bundle").isDirectory()) {
+            // Firmware installed before 0.5.34 left out the keyboards for languages other than
+            // English and Chinese (and before 0.5.33 Chinese too, which iOS 6 needs to type at all
+            // once its language is Chinese). The Japanese keyboard is one of those newly kept.
+            TextView keyboards = text(13, 0xFFFFA726, false);
+            keyboards.setText("Installed by an older PortQuarry without the keyboards for other languages. "
+                + "They type English instead, and installs from before 0.5.33 can't type at all with iOS 6 "
+                + "set to Chinese. Use Replace Firmware… with the iOS 6.0 file to add them.");
+            LinearLayout.LayoutParams keyboardsPosition = new LinearLayout.LayoutParams(-1, -2);
+            keyboardsPosition.topMargin = dp(6);
+            panel.addView(keyboards, keyboardsPosition);
         }
 
         ScrollView scroll = new ScrollView(this);
