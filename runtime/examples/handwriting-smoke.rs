@@ -16,7 +16,9 @@ const NOTES: &str = "/Applications/MobileNotes.app/MobileNotes";
 fn main() -> io::Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let [root, output] = arguments.as_slice() else {
-        return Err(io::Error::other("usage: handwriting-smoke FIRMWARE_ROOT OUTPUT"));
+        return Err(io::Error::other(
+            "usage: handwriting-smoke FIRMWARE_ROOT OUTPUT",
+        ));
     };
     let (root, output) = (Path::new(root), Path::new(output));
     fs::create_dir_all(output)?;
