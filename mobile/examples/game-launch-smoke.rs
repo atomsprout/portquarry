@@ -1,7 +1,8 @@
 //! Opens imported games from the second Home screen page again and again, each time afresh, as
 //! after the host released the suspended app. Every launch must stay open instead of falling back
 //! to the Home screen (#57). Usage: game-launch-smoke FIRMWARE_ROOT OUTPUT_DIRECTORY ROUNDS APP.ipa...
-//! List one or two apps, in the order SpringBoard puts their icons on the second page.
+//! List one or two apps, in the order SpringBoard puts their icons on the second page. Then the
+//! first app, Angry Birds Rio, is opened, left with Home and opened again: it must resume.
 //!
 //! With PQ_SLOW_HOST=N the guest runs about N times slower than on this Mac, as on a slow phone
 //! or one in Low Power Mode: a helper stops and continues this process while the games open.
@@ -73,15 +74,63 @@ fn main() -> io::Result<()> {
             device.run(Duration::from_secs(1))?;
         }
     }
+    // Home leaves the first app suspended; opening it again must bring it back where it was
+    // instead of starting it afresh, which shows Angry Birds' white splash screens again.
+    let name = apps[0].file_stem().unwrap().to_string_lossy().into_owned();
+    device.tap(ICONS[0])?;
+    let seconds = if slowdown.is_some() { 600 } else { 120 };
+    let started = device.wait(&name, seconds, |frame| !same(frame, &page))?;
+    device.wait(&format!("the menu of {name}"), seconds - started.as_secs(), sky)?;
+    device.run(Duration::from_secs(if slowdown.is_some() { 30 } else { 3 }))?;
+    device.save(&format!("{name}-before-home"))?;
+    device.session.return_home()?;
+    device.wait("the second Home screen page", 120, |frame| same(frame, &page))?;
+    device.run(Duration::from_secs(1))?;
+    device.tap(ICONS[0])?;
+    device.wait(&name, 120, |frame| !same(frame, &page))?;
+    let mut resumed = true;
+    for _ in 0..if slowdown.is_some() { 360 } else { 120 } {
+        device.run(Duration::from_millis(250))?;
+        if device.frame.as_ref().is_some_and(|frame| same(frame, &page) || splash(frame)) {
+            resumed = false;
+            break;
+        }
+    }
+    device.save(&format!("{name}-reopened"))?;
+    if resumed && device.frame.as_ref().is_some_and(sky) {
+        println!("PASS: {name} came back where it was after Home");
+    } else {
+        println!("FAIL: {name} started afresh or fell back after Home");
+        failures.push(format!("{name} did not resume"));
+    }
     if let Some(mut helper) = slowdown {
         // The helper continues this process before it exits.
         Command::new("kill").arg(helper.id().to_string()).status()?;
         helper.wait()?;
     }
     if !failures.is_empty() {
-        return Err(io::Error::other(format!("fell back to the Home screen: {}", failures.join(", "))));
+        return Err(io::Error::other(format!("failed: {}", failures.join(", "))));
     }
     Ok(())
+}
+
+/// A white splash screen, as Angry Birds shows while it starts.
+fn splash(frame: &ScreenFrame) -> bool {
+    [(50, 50), (590, 50), (50, 910), (590, 910)].iter().all(|&(x, y)| frame.rgb_pixel(x, y).iter().all(|&value| value > 240))
+}
+
+/// Angry Birds Rio's menu: light blue sky over much of the screen.
+fn sky(frame: &ScreenFrame) -> bool {
+    let mut blue = 0;
+    for y in (0..960).step_by(40) {
+        for x in (0..640).step_by(40) {
+            let [red, green, blue_value] = frame.rgb_pixel(x, y);
+            if blue_value > 200 && green > 170 && red < 190 {
+                blue += 1;
+            }
+        }
+    }
+    blue > 24 * 16 / 4
 }
 
 /// Stops this process for most of every 200 ms, so the guest gets about 1/`factor` of the host.
