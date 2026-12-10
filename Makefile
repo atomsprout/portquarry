@@ -228,6 +228,15 @@ app-switcher-kill-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-switcher-kill-smoke -- \
 		"$(FIRMWARE_ROOT)" build/app-switcher-kill
 
+# Each given SPY mouse IPA gets from a fresh Home screen to its main menu without aborting.
+# Not part of firmware-ios6-smoke: the IPAs are not in the repository.
+.PHONY: spymouse-smoke
+spymouse-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spymouse-smoke -- \
+		"$(FIRMWARE_ROOT)" build/spymouse-smoke $(SPYMOUSE_IPAS)
+
 # Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
 .PHONY: spotlight-swipe-smoke
 spotlight-swipe-smoke: | build
