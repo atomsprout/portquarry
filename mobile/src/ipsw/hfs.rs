@@ -505,6 +505,9 @@ fn essential(path: &Path) -> bool {
     let path = path.to_str().unwrap();
     // Chinese keyboards stay: without TextInput_zh, its Mecabra dictionaries and the Chinese
     // language model, UIKit drops Pinyin and the other Chinese input modes and keeps English.
+    // The handwriting keyboard needs all of CoreHandwriting's models (both its CDModel-bin and
+    // hant-unicode sets, even for Simplified Chinese); without them the recognizer hands NULL to
+    // CoreFoundation, whose NULL check traps (udf) and stops the app.
     const OPTIONAL: &[&str] = &[
         "private/var/mobile/Library/PreinstalledAssets",
         "usr/standalone",
@@ -513,7 +516,6 @@ fn essential(path: &Path) -> bool {
         "System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources",
         "System/Library/PrivateFrameworks/VoiceServices.framework/RecognitionResources",
         "System/Library/PrivateFrameworks/SportsWorkout.framework",
-        "System/Library/PrivateFrameworks/CoreHandwriting.framework",
     ];
     if OPTIONAL.iter().any(|prefix| {
         path == *prefix
@@ -556,7 +558,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn keeps_the_chinese_pinyin_keyboard_data() {
+    fn keeps_the_chinese_keyboard_data() {
         for path in [
             "System/Library/TextInput/TextInput_en.bundle/Unigrams-en_US.dat",
             "System/Library/TextInput/TextInput_zh.bundle",
@@ -567,6 +569,10 @@ mod tests {
             "usr/share/mecabra/zh/Hans/sys.dic",
             "usr/share/mecabra/zh/Hant/sys.dic",
             "System/Library/LinguisticData/zh/lm.dat",
+            "System/Library/PrivateFrameworks/CoreHandwriting.framework/Info.plist",
+            "System/Library/PrivateFrameworks/CoreHandwriting.framework/TNG.config",
+            "System/Library/PrivateFrameworks/CoreHandwriting.framework/CDModel-bin/RecognizerTest",
+            "System/Library/PrivateFrameworks/CoreHandwriting.framework/hant-unicode/FTQTables.dat",
         ] {
             assert!(essential(Path::new(path)), "{path} was dropped");
         }
