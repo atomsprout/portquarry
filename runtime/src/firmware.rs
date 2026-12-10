@@ -405,10 +405,6 @@ impl Firmware {
         Ok(executable)
     }
 
-    pub(crate) fn has_managed_applications(&self) -> bool {
-        self.bundles.iter().any(|bundle| bundle.removable.is_some())
-    }
-
     pub(crate) fn managed_application_source(&self, identifier: &str) -> Option<&Path> {
         let source = self
             .bundles

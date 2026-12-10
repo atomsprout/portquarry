@@ -1523,9 +1523,8 @@ impl Process {
         firmware.validate_ios6_window_server_cache()?;
         if let Some(snapshot) = &mut self.workspace_snapshot {
             snapshot.install(&mut self.cpu, &mut self.vm)?;
-            if firmware.has_managed_applications() {
-                self.springboard_uninstall = Some(SpringBoardUninstall::install(&mut self.cpu, &mut self.vm)?);
-            }
+            // Also with no imported app yet: one can be added while SpringBoard runs.
+            self.springboard_uninstall = Some(SpringBoardUninstall::install(&mut self.cpu, &mut self.vm)?);
         }
         self.mach.declare_service(WINDOW_SERVER.to_vec());
         self.mach.declare_service(b"PurpleSystemAppPort".to_vec());

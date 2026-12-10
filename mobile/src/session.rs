@@ -385,8 +385,8 @@ impl GuestSession {
         }
     }
 
-    #[cfg(target_os = "ios")]
-    pub(crate) fn take_application_removal(&mut self) -> Option<PathBuf> {
+    /// The imported app whose delete button was tapped on the Home screen, once.
+    pub fn take_application_removal(&mut self) -> Option<PathBuf> {
         self.process.take_application_removal()
     }
 
