@@ -528,7 +528,8 @@ impl GuestSession {
         self.render_with_output(timeout, &mut io::sink(), &mut io::sink())
     }
 
-    pub(crate) fn render_with_output(
+    /// Like `render`, with the guest's standard output and error written to the given streams.
+    pub fn render_with_output(
         &mut self,
         timeout: Duration,
         stdout: &mut dyn Write,

@@ -14,6 +14,8 @@ pub struct Device {
     pub session: GuestSession,
     pub frame: Option<ScreenFrame>,
     pub output: PathBuf,
+    /// Where the guest's standard output and error go, if anywhere.
+    pub log: Option<BufWriter<File>>,
 }
 
 impl Device {
@@ -29,7 +31,7 @@ impl Device {
         }
         portquarry_runtime::set_uikit_window_server(std::env::var_os("PQ_BITMAP_CAPTURE").is_none());
         let session = GuestSession::open_home(root, &scratch.join("data"), scratch, apps, false)?;
-        let mut device = Device { session, frame: None, output: output.to_owned() };
+        let mut device = Device { session, frame: None, output: output.to_owned(), log: None };
         device.wait("the lock screen", 600, |frame| frame.rgb_pixel(60, 860).iter().all(|&value| value > 170))?;
         device.run(Duration::from_secs(2))?;
         device.drag((50.0, 430.0), (250.0, 430.0), 24)?;
@@ -43,7 +45,18 @@ impl Device {
     pub fn run(&mut self, time: Duration) -> io::Result<()> {
         let end = Instant::now() + time;
         while Instant::now() < end {
-            if let Some(frame) = self.session.render(Duration::from_millis(20))? {
+            let frame = match self.log.as_mut() {
+                Some(log) => {
+                    let mut stdout = Vec::new();
+                    let mut stderr = Vec::new();
+                    let frame = self.session.render_with_output(Duration::from_millis(20), &mut stdout, &mut stderr);
+                    log.write_all(&stdout)?;
+                    log.write_all(&stderr)?;
+                    frame?
+                }
+                None => self.session.render(Duration::from_millis(20))?,
+            };
+            if let Some(frame) = frame {
                 self.frame = Some(frame);
             }
         }

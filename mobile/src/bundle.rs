@@ -1,5 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read};
+use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 use zip::ZipArchive;
@@ -21,6 +22,7 @@ pub(crate) fn unpack_file(ipa: File, scratch: &Path) -> io::Result<(TempDir, Pat
         .tempdir_in(scratch)?;
     let mut bundle: Option<PathBuf> = None;
     let mut expanded = 0u64;
+    let mut links = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let path = entry
@@ -37,7 +39,7 @@ pub(crate) fn unpack_file(ipa: File, scratch: &Path) -> io::Result<(TempDir, Pat
         if app.extension().is_none_or(|extension| extension != "app") {
             continue;
         }
-        if parts.any(|component| !matches!(component, Component::Normal(_))) || entry.is_symlink() {
+        if parts.any(|component| !matches!(component, Component::Normal(_))) {
             return Err(invalid("the IPA bundle contains an unsafe entry"));
         }
         if bundle.as_ref().is_some_and(|previous| previous != app) {
@@ -47,6 +49,17 @@ pub(crate) fn unpack_file(ipa: File, scratch: &Path) -> io::Result<(TempDir, Pat
         }
         bundle.get_or_insert_with(|| app.to_owned());
         let output = directory.path().join(relative);
+        if entry.is_symlink() {
+            // Older apps link CodeResources to _CodeSignature/CodeResources. Links are made
+            // last, and only those that stay inside the bundle; the rest are left out.
+            let mut target = String::new();
+            entry.by_ref().take(1024).read_to_string(&mut target)?;
+            let target = PathBuf::from(target);
+            if stays_inside(relative, &target) {
+                links.push((target, output));
+            }
+            continue;
+        }
         if entry.is_dir() {
             fs::create_dir_all(output)?;
         } else {
@@ -66,8 +79,29 @@ pub(crate) fn unpack_file(ipa: File, scratch: &Path) -> io::Result<(TempDir, Pat
         }
     }
     let app = bundle.ok_or_else(|| invalid("the IPA has no application bundle"))?;
+    for (target, link) in links {
+        fs::create_dir_all(link.parent().unwrap())?;
+        if link.symlink_metadata().is_err() {
+            symlink(target, link)?;
+        }
+    }
     let app = directory.path().join(app);
     Ok((directory, app))
+}
+
+/// Whether a relative link at `link` (APP.app/...) to `target` resolves within APP.app.
+fn stays_inside(link: &Path, target: &Path) -> bool {
+    // The depth below Payload; the bundle itself is at depth 1.
+    let mut depth = link.components().count() - 1;
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => (),
+            Component::ParentDir if depth > 1 => depth -= 1,
+            _ => return false,
+        }
+    }
+    depth > 1
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -96,6 +130,25 @@ mod tests {
         assert!(!session.path().join("iTunesMetadata.plist").exists());
         drop(session);
         assert!(!app.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn links_inside_the_bundle_are_kept_and_others_left_out() -> io::Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let source = scratch.path().join("Old.ipa");
+        let mut archive = ZipWriter::new(File::create(&source)?);
+        let options = SimpleFileOptions::default();
+        archive.add_symlink("Payload/Old.app/CodeResources", "_CodeSignature/CodeResources", options)?;
+        archive.add_symlink("Payload/Old.app/Escape", "../../outside", options)?;
+        archive.add_symlink("Payload/Old.app/Absolute", "/etc/passwd", options)?;
+        archive.start_file("Payload/Old.app/_CodeSignature/CodeResources", options)?;
+        archive.write_all(b"seal")?;
+        archive.finish()?;
+        let (_session, app) = unpack(&source, scratch.path())?;
+        assert_eq!(fs::read(app.join("CodeResources"))?, b"seal");
+        assert!(app.join("Escape").symlink_metadata().is_err());
+        assert!(app.join("Absolute").symlink_metadata().is_err());
         Ok(())
     }
 
