@@ -383,6 +383,8 @@ impl Process {
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 mach.install_locationd()
                     .ok_or_else(|| io::Error::other("cannot register the location daemon"))?;
+                mach.install_accounts()
+                    .ok_or_else(|| io::Error::other("cannot register the account store"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
                     mach.install_offline_configd().ok_or_else(|| {
                         io::Error::other("cannot register the guest configuration store")
