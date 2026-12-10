@@ -397,6 +397,35 @@ final class GuestSession: ObservableObject {
                     }
                     let elapsed = Int((ProcessInfo.processInfo.systemUptime - marked) * 1000)
                     DispatchQueue.main.sync { self.scriptTimings[remove ? "uninstall-removed" : "uninstall-cancelled"] = elapsed }
+                case "app":
+                    // app:add,NAME imports tmp/NAME as the file picker would; app:remove,NAME removes Apps/NAME.
+                    let values = (parts.last ?? "").split(separator: ",", maxSplits: 1).map(String.init)
+                    guard values.count == 2, ["add", "remove"].contains(values[0]),
+                          !values[1].contains("/"), values[1].lowercased().hasSuffix(".ipa") else { continue }
+                    let failure: String? = DispatchQueue.main.sync {
+                        do {
+                            if values[0] == "add" {
+                                let source = FileManager.default.temporaryDirectory.appendingPathComponent(values[1])
+                                try self.addApplication(source)
+                            } else {
+                                let application = self.documents.appendingPathComponent("Apps").appendingPathComponent(values[1])
+                                try self.removeApplication(application, network: network, sound: sound)
+                            }
+                            return nil
+                        } catch {
+                            return error.localizedDescription
+                        }
+                    }
+                    DispatchQueue.main.sync {
+                        self.scriptTimings["app-\(values[0])"] = Int((ProcessInfo.processInfo.systemUptime - marked) * 1000)
+                    }
+                    if let failure {
+                        DispatchQueue.main.async {
+                            self.scriptError = "Could not \(values[0]) \(values[1]): \(failure)"
+                            self.completedScript = true
+                        }
+                        return
+                    }
                 case "capture":
                     let label = parts.last ?? ""
                     guard !label.isEmpty, label.utf8.count <= 32, label.utf8.allSatisfy({
