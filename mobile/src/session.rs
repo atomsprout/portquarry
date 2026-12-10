@@ -637,6 +637,7 @@ impl GuestSession {
             } else {
                 Process::run_to_uikit_frame
             };
+            self.process.share_status_clock(&mut app.process);
             let frame = capture(
                 &mut app.process,
                 GUEST_BUDGET,

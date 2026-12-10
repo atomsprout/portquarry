@@ -753,6 +753,12 @@ impl Process {
         for name in app.mach.take_system_notifications() {
             self.mach.publish_notification(&name);
         }
+        self.share_status_clock(app);
+    }
+
+    /// Shows SpringBoard's status bar time in the status bar of an app it launched.
+    pub fn share_status_clock(&self, app: &mut Self) {
+        app.mach.set_status_clock(self.mach.status_clock());
     }
 
     pub fn workspace_application_active(&self) -> bool {
@@ -1040,6 +1046,7 @@ impl Process {
         }
         let mut app = Self::prepare(&image, Some(firmware), args, &[], pid)?;
         app.set_sound(self.sound_enabled);
+        self.share_status_clock(&mut app);
         app.start_ios6_window_server(entry, 120_000_000, &mut io::sink(), &mut io::sink(), false)?;
         Ok(app)
     }
