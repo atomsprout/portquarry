@@ -6,7 +6,8 @@ Updated for 0.5.34 (2026-12-10).
 
 ### Audio
 
-- [ ] Fruit Ninja Lite and Where's My Water make no sound (0.5.33 neither). Fruit Ninja Lite creates OpenAL buffers and sources but never plays one.
+- [ ] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. A general RemoteIO render-callback output would fix it.
+- [ ] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device.
 - [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped.
 
 ### Checks
