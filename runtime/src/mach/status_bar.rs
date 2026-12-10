@@ -6,6 +6,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SERVICE: &[u8] = b"com.apple.UIKit.statusbarserver";
 
+/// The MIG message carrying a status bar record, both from SpringBoard to the server and
+/// from the server to every app.
+pub(super) const POST_DATA: u32 = 33001;
+/// UIStatusBarData's time string is a 64-byte C string.
+const CLOCK_LENGTH: usize = 64;
+
+/// The time string SpringBoard last posted to its status bar server. SpringBoard formats it
+/// the way iOS 6 does, for the region format and the 24-Hour Time setting, and posts it again
+/// whenever the minute, the locale or the setting changes. The status bar this runtime draws
+/// for apps shows the same string, so both clocks always agree.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Clock {
+    text: Vec<u8>,
+    /// The wall-clock minute the string was posted in.
+    minute: u64,
+}
+
 #[derive(Default)]
 pub(super) struct StatusBar {
     port: Option<u32>,
@@ -63,6 +80,39 @@ impl Mach {
         self.status_bar.as_mut().unwrap().deadline = Some(now + Duration::from_millis(250));
     }
 
+    /// Remembers the time string of a record SpringBoard posted to its own status bar server.
+    pub(super) fn note_status_bar_post(&mut self, bytes: &[u8]) {
+        let offset = match bytes.len() {
+            1964 => 0x18,
+            2064 => 0x17,
+            _ => return,
+        };
+        let field = &bytes[offset..offset + CLOCK_LENGTH];
+        let text = &field[..field.iter().position(|&byte| byte == 0).unwrap_or(0)];
+        if bytes[0] != 0 && !text.is_empty() {
+            self.clock = Clock {
+                text: text.to_vec(),
+                minute: wall_clock().as_secs() / 60,
+            };
+        }
+    }
+
+    pub(crate) fn status_clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// Shows SpringBoard's time string in the status bar this runtime serves to an app.
+    pub(crate) fn set_status_clock(&mut self, clock: &Clock) {
+        if clock.text.is_empty() || self.clock == *clock {
+            return;
+        }
+        let changed = self.clock.text != clock.text;
+        self.clock = clock.clone();
+        if let Some(bar) = self.status_bar.as_mut().filter(|bar| bar.port.is_some() && changed) {
+            bar.deadline = Some(Instant::now());
+        }
+    }
+
     pub(super) fn seed_status_bar(&mut self, port: u32, memory: &mut Memory, vm: &mut Vm) {
         if self
             .status_bar
@@ -76,10 +126,9 @@ impl Mach {
     }
 
     fn publish_status_bar(&mut self, port: u32, memory: &mut Memory, vm: &mut Vm) -> bool {
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let record = record(self.wide_context, wall.as_secs() as libc::time_t, self.battery);
+        let wall = wall_clock();
+        let clock = clock_text(&self.clock, wall.as_secs());
+        let record = record(self.wide_context, &clock, self.battery);
         let length = record.len() as u32;
         let Ok(address) = vm.allocate(memory, length, 3) else {
             return false;
@@ -111,20 +160,41 @@ impl Mach {
 /// UIStatusBarComposedData's item for the battery percentage, next to the battery item (6).
 const BATTERY_PERCENT_ITEM: usize = 7;
 
-fn record(wide: bool, seconds: libc::time_t, battery: HostBattery) -> Vec<u8> {
+fn wall_clock() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// SpringBoard's time string while it is current. It may lag a minute behind, while
+/// SpringBoard's own minute timer has yet to fire; an older one means SpringBoard has stopped
+/// posting, or there is none, as for an app run on its own. Then the clock shows the time the
+/// way the default United States region format does.
+fn clock_text(clock: &Clock, seconds: u64) -> Vec<u8> {
+    let minute = seconds / 60;
+    if !clock.text.is_empty() && (clock.minute == minute || clock.minute + 1 == minute) {
+        return clock.text.clone();
+    }
+    let seconds = seconds as libc::time_t;
+    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+    if unsafe { libc::localtime_r(&seconds, local.as_mut_ptr()) }.is_null() {
+        return Vec::new();
+    }
+    let local = unsafe { local.assume_init() };
+    let hour = (local.tm_hour + 11) % 12 + 1;
+    let half = if local.tm_hour < 12 { "AM" } else { "PM" };
+    format!("{hour}:{:02} {half}", local.tm_min).into_bytes()
+}
+
+fn record(wide: bool, clock: &[u8], battery: HostBattery) -> Vec<u8> {
     let (size, clock_offset, battery_offset) = if wide {
         (1964, 0x18, 0x600)
     } else {
         (2064, 0x17, 0x664)
     };
     let mut data = vec![0; size];
-    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-    if !unsafe { libc::localtime_r(&seconds, local.as_mut_ptr()) }.is_null() {
-        let local = unsafe { local.assume_init() };
-        let hour = (local.tm_hour + 11) % 12 + 1;
-        let clock = format!("{hour}:{:02}", local.tm_min);
+    if !clock.is_empty() {
+        let clock = &clock[..clock.len().min(CLOCK_LENGTH - 1)];
         data[0] = 1;
-        data[clock_offset..clock_offset + clock.len()].copy_from_slice(clock.as_bytes());
+        data[clock_offset..clock_offset + clock.len()].copy_from_slice(clock);
     }
     data[6] = 1;
     data[BATTERY_PERCENT_ITEM] = 1;
@@ -139,4 +209,40 @@ fn record(wide: bool, seconds: libc::time_t, battery: HostBattery) -> Vec<u8> {
     let percent = format!("{}%", battery.level);
     data[battery_offset + 8..battery_offset + 8 + percent.len()].copy_from_slice(percent.as_bytes());
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_show_the_time_string_springboard_posted() {
+        let mut springboard = Mach::new(true);
+        let mut posted = vec![0; 1964];
+        posted[0] = 1;
+        posted[0x18..0x18 + 10].copy_from_slice("下午1:52".as_bytes());
+        springboard.note_status_bar_post(&posted);
+        let mut app = Mach::new(false);
+        app.set_status_clock(springboard.status_clock());
+
+        let now = wall_clock().as_secs();
+        let clock = clock_text(&app.clock, now);
+        assert_eq!(clock, "下午1:52".as_bytes());
+        // Until SpringBoard's own minute timer posts the next minute.
+        assert_eq!(clock_text(&app.clock, now + 60), clock);
+        let record = record(false, &clock, HostBattery::default());
+        assert_eq!(&record[0x17..0x17 + 11], "下午1:52\0".as_bytes());
+    }
+
+    #[test]
+    fn without_springboard_the_clock_has_am_or_pm() {
+        let now = wall_clock().as_secs();
+        let clock = clock_text(&Clock::default(), now);
+        assert!(clock.ends_with(b" AM") || clock.ends_with(b" PM"));
+        let stale = Clock {
+            text: b"13:52".to_vec(),
+            minute: now / 60 - 2,
+        };
+        assert_eq!(clock_text(&stale, now), clock);
+    }
 }
