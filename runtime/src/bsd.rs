@@ -83,6 +83,9 @@ pub(crate) struct Files {
     network_sockets: HashMap<u32, NetworkSocket>,
     queues: HashMap<u32, events::Queue>,
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
+    // POSIX named semaphores: a `sem_t` is a descriptor that names a Mach semaphore.
+    semaphore_descriptors: HashMap<u32, u32>,
+    named_semaphores: HashMap<Vec<u8>, u32>,
     controls: HashMap<u32, DescriptorControl>,
     locks: Locks,
     record_owner: RecordOwner,
@@ -106,6 +109,8 @@ impl Files {
             network_sockets: HashMap::new(),
             queues: HashMap::new(),
             shared_descriptors: HashMap::new(),
+            semaphore_descriptors: HashMap::new(),
+            named_semaphores: HashMap::new(),
             controls: HashMap::new(),
             locks: Locks::default(),
             record_owner: RecordOwner::new(
@@ -217,6 +222,7 @@ impl Files {
             || self.network_sockets.contains_key(&descriptor)
             || self.queues.contains_key(&descriptor)
             || self.shared_descriptors.contains_key(&descriptor)
+            || self.semaphore_descriptors.contains_key(&descriptor)
     }
 
     pub(crate) fn ioctl(
@@ -402,6 +408,7 @@ impl Files {
             + self.network_sockets.len() as u32
             + self.queues.len() as u32
             + self.shared_descriptors.len() as u32
+            + self.semaphore_descriptors.len() as u32
     }
 
     fn free_descriptor(&self) -> BsdResult {
@@ -1222,6 +1229,7 @@ impl Files {
         }
         if self.queues.remove(&descriptor).is_some()
             || self.shared_descriptors.remove(&descriptor).is_some()
+            || self.semaphore_descriptors.remove(&descriptor).is_some()
             || self.local_sockets.remove(&descriptor).is_some()
             || self.network_sockets.remove(&descriptor).is_some()
         {
@@ -1316,6 +1324,46 @@ impl Files {
         self.controls
             .insert(descriptor, DescriptorControl::from_flags(flags));
         Ok(descriptor)
+    }
+
+    /// `sem_open`: `create` makes the Mach semaphore when the name is new.
+    pub(crate) fn semaphore_open(
+        &mut self,
+        name: Vec<u8>,
+        flags: u32,
+        create: impl FnOnce() -> Option<u32>,
+    ) -> BsdResult {
+        const O_CREAT: u32 = 0x200;
+        const O_EXCL: u32 = 0x800;
+        if name.len() > 31 {
+            return Err(63); // ENAMETOOLONG: PSEMNAMLEN is 31.
+        }
+        let descriptor = self.free_descriptor()?;
+        let port = match self.named_semaphores.get(&name) {
+            Some(_) if flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL => return Err(17), // EEXIST
+            Some(&port) => port,
+            None if flags & O_CREAT == 0 => return Err(ENOENT),
+            None => {
+                let port = create().ok_or(ENOMEM)?;
+                self.named_semaphores.insert(name, port);
+                port
+            }
+        };
+        self.semaphore_descriptors.insert(descriptor, port);
+        Ok(descriptor)
+    }
+
+    pub(crate) fn semaphore_port(&self, descriptor: u32) -> Result<u32, u32> {
+        self.semaphore_descriptors.get(&descriptor).copied().ok_or(EINVAL)
+    }
+
+    pub(crate) fn semaphore_close(&mut self, descriptor: u32) -> BsdResult {
+        self.semaphore_descriptors.remove(&descriptor).map(|_| 0).ok_or(EINVAL)
+    }
+
+    /// `sem_unlink` removes the name; open descriptors keep the semaphore.
+    pub(crate) fn semaphore_unlink(&mut self, name: &[u8]) -> BsdResult {
+        self.named_semaphores.remove(name).map(|_| 0).ok_or(ENOENT)
     }
 
     pub(crate) fn ftruncate(&self, descriptor: u32, length: u64) -> BsdResult {
@@ -2519,6 +2567,29 @@ mod tests {
         memory.write32(0x100c, 43).unwrap();
         assert_eq!(sysctl(&mut memory, None, &process, 0, [0x1000, 4, 0, 0x1010, 0, 0]), Ok(0));
         assert_eq!(memory.read32(0x1010).unwrap(), 0);
+    }
+
+    #[test]
+    fn named_semaphores_follow_posix_open_and_unlink_rules() {
+        let mut files = Files::default();
+        let mut next = 100;
+        let mut create = || {
+            next += 4;
+            Some(next)
+        };
+        assert_eq!(files.semaphore_open(b"/q".to_vec(), 0, &mut create), Err(ENOENT));
+        let first = files.semaphore_open(b"/q".to_vec(), 0x200, &mut create).unwrap();
+        assert_eq!(files.semaphore_open(b"/q".to_vec(), 0xa00, &mut create), Err(17));
+        let second = files.semaphore_open(b"/q".to_vec(), 0, &mut create).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(files.semaphore_port(first), files.semaphore_port(second));
+        assert_eq!(files.semaphore_unlink(b"/q"), Ok(0));
+        assert_eq!(files.semaphore_unlink(b"/q"), Err(ENOENT));
+        assert_eq!(files.semaphore_port(first), Ok(104), "open descriptors outlive the name");
+        assert_eq!(files.semaphore_close(first), Ok(0));
+        assert_eq!(files.semaphore_port(first), Err(EINVAL));
+        assert_eq!(files.close(second), Ok(0));
+        assert_eq!(files.semaphore_open(vec![b'a'; 32], 0x200, &mut create), Err(63));
     }
 
     #[test]

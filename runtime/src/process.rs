@@ -2318,6 +2318,32 @@ impl Process {
                 266 => self.files.shm_open(&self.cpu.mem, args[0], args[1]),
                 267 => bsd::guest_path(&self.cpu.mem, args[0])
                     .and_then(|name| self.files.shared.unlink(name.as_os_str().as_bytes())),
+                268 => bsd::guest_path(&self.cpu.mem, args[0]).and_then(|name| {
+                    let (mach, initial) = (&mut self.mach, args[3]);
+                    if initial > 32767 {
+                        return Err(EINVAL); // SEM_VALUE_MAX
+                    }
+                    self.files.semaphore_open(
+                        name.into_os_string().into_encoded_bytes(),
+                        args[1],
+                        || mach.new_semaphore(initial),
+                    )
+                }),
+                269 => self.files.semaphore_close(args[0]),
+                270 => bsd::guest_path(&self.cpu.mem, args[0])
+                    .and_then(|name| self.files.semaphore_unlink(name.as_os_str().as_bytes())),
+                271 | 272 | 420 => self
+                    .files
+                    .semaphore_port(args[0])
+                    .and_then(|port| semaphore::posix_wait(&mut self.mach, port, number == 272))
+                    .map(|next| {
+                        action = next;
+                        0
+                    }),
+                273 => self.files.semaphore_port(args[0]).map(|port| {
+                    semaphore::signal(&mut self.mach, &mut self.scheduler, port, None, false);
+                    0
+                }),
                 294 => self.shared_region(args[0])?,
                 301 | 302 => self
                     .scheduler
