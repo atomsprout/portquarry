@@ -277,6 +277,8 @@ app-switcher-kill-smoke: | build
 # GAME_IPAS lists Angry Birds Rio 1.2.1 and Flappy Bird 1.2, in that order, quoted for the shell
 # if a path has spaces. GAME_ROUNDS sets the launches of each (3). PQ_SLOW_HOST=20 runs
 # the guest about 20 times slower, as on a slow phone; the games must still open.
+# PQ_HOST_OPENAL_UNAVAILABLE=1 keeps the host's OpenAL device from opening, as on an iPhone whose
+# audio session another app holds; the games must still open, silently.
 .PHONY: game-launch-smoke
 game-launch-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }

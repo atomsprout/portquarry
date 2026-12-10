@@ -1,3 +1,4 @@
+use crate::openal_virtual::Virtual;
 use crate::vm::range_allows;
 use libloading::Library;
 use pqcpu::cpu::Cpu;
@@ -97,6 +98,9 @@ enum Call {
 
 pub(crate) struct OpenAl {
     host: Option<Host>,
+    /// The guest's device is open but the host gave none: its context is `silent`.
+    virtual_device: bool,
+    silent: Option<Virtual>,
     buffers: HashMap<u32, usize>,
     sources: HashSet<u32>,
     streams: Vec<Stream>,
@@ -126,6 +130,8 @@ impl OpenAl {
         }
         Some(Self {
             host: None,
+            virtual_device: false,
+            silent: None,
             buffers: HashMap::new(),
             sources: HashSet::new(),
             streams: Vec::new(),
@@ -169,12 +175,18 @@ impl OpenAl {
             return None;
         }
         self.next_poll = now + STREAM_POLL_INTERVAL;
-        let host = self.host.as_ref()?;
-        let _active = host.activate()?;
         // Rotate among streams with short queues so one producer cannot monopolize refills.
-        let index = self.streams.iter().position(|stream| {
-            stream.playing && host.needs_stream_refill(stream.source)
-        })?;
+        let index = if let Some(silent) = &mut self.silent {
+            self.streams.iter().position(|stream| {
+                stream.playing && silent.needs_refill(stream.source, STREAM_REFILL_BUFFERS as usize)
+            })?
+        } else {
+            let host = self.host.as_ref()?;
+            let _active = host.activate()?;
+            self.streams.iter().position(|stream| {
+                stream.playing && host.needs_stream_refill(stream.source)
+            })?
+        };
         let thread = self.streams[index].thread;
         self.streams.rotate_left(index + 1);
         self.refill = Some((thread, now + STREAM_REFILL_SLICE));
@@ -188,19 +200,25 @@ impl OpenAl {
         let [first, second, ..] = cpu.st.r;
         let result = match call {
             Call::Open => {
-                if self.host.is_none() && (first == 0 || matches!(cpu.mem.read8(first), Ok(0))) {
+                if self.host.is_none()
+                    && !self.virtual_device
+                    && (first == 0 || matches!(cpu.mem.read8(first), Ok(0)))
+                {
+                    // An iPhone 4 always has its output device: without the host's, it's silent.
                     self.host = Host::open().ok();
-                    if self.host.is_some() {
-                        DEVICE
-                    } else {
-                        0
-                    }
+                    self.virtual_device = self.host.is_none();
+                    DEVICE
                 } else {
                     0
                 }
             }
             Call::Close => {
-                if let Some(host) = &mut self.host {
+                if self.virtual_device {
+                    if first == DEVICE && self.silent.is_none() {
+                        self.virtual_device = false;
+                        return Some(1);
+                    }
+                } else if let Some(host) = &mut self.host {
                     if first == DEVICE && host.close() {
                         self.host = None;
                         return Some(1);
@@ -209,18 +227,37 @@ impl OpenAl {
                 0
             }
             Call::CreateContext => {
+                let open = self.host.is_some() || self.virtual_device;
+                if first != DEVICE || !open || !context_attributes_valid(cpu, second) {
+                    return Some(0);
+                }
+                if self.host.as_ref().is_some_and(Host::has_context) || self.silent.is_some() {
+                    return Some(0);
+                }
+                // A device that was silent tries the host again.
+                if self.virtual_device {
+                    self.host = Host::open().ok();
+                }
                 if let Some(host) = &mut self.host {
-                    if first == DEVICE && context_attributes_valid(cpu, second) && host.create() {
+                    if host.create() {
+                        self.virtual_device = false;
                         if let Some(_active) = host.activate() {
                             host.set_enabled(self.enabled);
                         }
                         return Some(CONTEXT);
                     }
                 }
-                0
+                self.host = None;
+                self.virtual_device = true;
+                self.silent = Some(Virtual::new());
+                CONTEXT
             }
             Call::DestroyContext => {
-                if let Some(host) = &mut self.host {
+                if first == CONTEXT && self.silent.take().is_some() {
+                    self.selected = false;
+                    self.streams.clear();
+                    self.refill = None;
+                } else if let Some(host) = &mut self.host {
                     if first == CONTEXT {
                         host.destroy();
                         self.selected = false;
@@ -240,10 +277,11 @@ impl OpenAl {
                     self.selected = false;
                     1
                 } else if first == CONTEXT
-                    && self
-                        .host
-                        .as_ref()
-                        .is_some_and(|host| host.activate().is_some())
+                    && (self.silent.is_some()
+                        || self
+                            .host
+                            .as_ref()
+                            .is_some_and(|host| host.activate().is_some()))
                 {
                     self.selected = true;
                     1
@@ -253,7 +291,7 @@ impl OpenAl {
             }
             Call::GetProc => {
                 let mut name = [0; c"alBufferDataStatic".to_bytes_with_nul().len()];
-                if (first == 0 || first == DEVICE && self.host.is_some())
+                if (first == 0 || first == DEVICE && (self.host.is_some() || self.virtual_device))
                     && second != 0
                     && range_allows(&cpu.mem, second, name.len() as u64, PROT_R as u32)
                     && cpu.mem.read_raw(second, &mut name)
@@ -272,13 +310,34 @@ impl OpenAl {
                 }
             }
             Call::ContextDevice => {
-                if first == CONTEXT && self.host.as_ref().is_some_and(Host::has_context) {
+                if first == CONTEXT && (self.silent.is_some() || self.host.as_ref().is_some_and(Host::has_context)) {
                     DEVICE
                 } else {
                     0
                 }
             }
             Call::GetError => std::mem::take(&mut self.error) as u32,
+            _ if self.silent.is_some() => {
+                if !self.selected {
+                    if self.error == 0 {
+                        self.error = INVALID_OPERATION;
+                    }
+                    return Some(0);
+                }
+                let silent = self.silent.as_mut().unwrap();
+                match invoke_silent(silent, call, cpu, &mut self.buffers, &mut self.sources) {
+                    Ok(value) => {
+                        if matches!(call, Call::Play) {
+                            crate::audio_tap::record(crate::audio_tap::AudioPath::OpenAlPlay, first, 0, false);
+                        }
+                        self.update_stream(call, first, second, thread);
+                        return Some(value);
+                    }
+                    Err(error) if self.error == 0 => self.error = error,
+                    Err(_) => (),
+                }
+                0
+            }
             _ => {
                 let host = self.host.as_ref().filter(|_| self.selected);
                 if let Some((host, _active)) = host.and_then(|host| Some((host, host.activate()?)))
@@ -446,6 +505,113 @@ fn invoke_al(
     Ok(value)
 }
 
+/// The AL calls of a silent context, checked as the host's are.
+fn invoke_silent(
+    al: &mut Virtual,
+    call: Call,
+    cpu: &mut Cpu,
+    buffers: &mut HashMap<u32, usize>,
+    sources: &mut HashSet<u32>,
+) -> Result<u32, i32> {
+    let [first, second, third, fourth, ..] = cpu.st.r;
+    match call {
+        Call::BufferData => {
+            let frame_bytes = match second {
+                0x1100 => 1,
+                0x1101 | 0x1102 => 2,
+                0x1103 => 4,
+                _ => return Err(INVALID_VALUE),
+            };
+            let size = fourth as usize;
+            let rate = cpu.mem.read32(cpu.st.r[13]).map_err(|_| INVALID_VALUE)?;
+            if size > MAX_BUFFER_BYTES
+                || size % frame_bytes != 0
+                || !(8000..=96000).contains(&rate)
+                || (size != 0 && !range_allows(&cpu.mem, third, size as u64, PROT_R as u32))
+            {
+                return Err(INVALID_VALUE);
+            }
+            al.buffer_data(first, frame_bytes, size, rate)?;
+            buffers.insert(first, size);
+        }
+        Call::GetSource => {
+            if !range_allows(&cpu.mem, third, 4, PROT_W as u32) {
+                return Err(INVALID_VALUE);
+            }
+            let value = al.get(first, second as i32)?;
+            cpu.mem.write_raw(third, &value.to_le_bytes());
+        }
+        Call::IsBuffer => return Ok(u32::from(al.is_buffer(first))),
+        Call::IsSource => return Ok(u32::from(al.is_source(first))),
+        Call::Play => al.play(first)?,
+        Call::Pause => al.pause(first)?,
+        Call::Rewind => al.rewind(first)?,
+        Call::Stop => al.stop(first)?,
+        Call::SetSourceInt => al.set(first, second as i32, third as i32)?,
+        Call::SetSourceFloat => {
+            al.get(first, 0)?;
+        }
+        Call::GenBuffers | Call::GenSources | Call::DeleteBuffers | Call::DeleteSources | Call::QueueBuffers | Call::UnqueueBuffers => {
+            let (count, address) = if matches!(call, Call::QueueBuffers | Call::UnqueueBuffers) {
+                (second as usize, third)
+            } else {
+                (first as usize, second)
+            };
+            if count == 0 {
+                return Ok(0);
+            }
+            let writes = matches!(call, Call::GenBuffers | Call::GenSources | Call::UnqueueBuffers);
+            if count > MAX_OBJECTS
+                || !range_allows(&cpu.mem, address, (count * 4) as u64, if writes { PROT_W } else { PROT_R } as u32)
+            {
+                return Err(INVALID_VALUE);
+            }
+            let mut bytes = vec![0; count * 4];
+            if !writes && !cpu.mem.read_raw(address, &mut bytes) {
+                return Err(INVALID_VALUE);
+            }
+            let ids: Vec<u32> = bytes.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+            let made = match call {
+                Call::GenBuffers if buffers.len() + count > MAX_OBJECTS => return Err(OUT_OF_MEMORY),
+                Call::GenSources if sources.len() + count > MAX_OBJECTS => return Err(OUT_OF_MEMORY),
+                Call::GenBuffers => {
+                    let made = al.gen_buffers(count);
+                    buffers.extend(made.iter().map(|id| (*id, 0)));
+                    made
+                }
+                Call::GenSources => {
+                    let made = al.gen_sources(count);
+                    sources.extend(made.iter().copied());
+                    made
+                }
+                Call::DeleteBuffers => {
+                    al.delete_buffers(&ids)?;
+                    for id in &ids {
+                        buffers.remove(id);
+                    }
+                    return Ok(0);
+                }
+                Call::DeleteSources => {
+                    al.delete_sources(&ids)?;
+                    for id in &ids {
+                        sources.remove(id);
+                    }
+                    return Ok(0);
+                }
+                Call::QueueBuffers => {
+                    al.queue(first, &ids)?;
+                    return Ok(0);
+                }
+                _ => al.unqueue(first, count)?,
+            };
+            let bytes: Vec<_> = made.iter().flat_map(|id| id.to_le_bytes()).collect();
+            cpu.mem.write_raw(address, &bytes);
+        }
+        _ => return Err(Virtual::unsupported()),
+    }
+    Ok(0)
+}
+
 fn objects(
     host: &Host,
     call: Call,
@@ -531,6 +697,11 @@ fn objects(
 type Handle = *mut c_void;
 type SetContext = unsafe extern "C" fn(Handle) -> c_char;
 static CURRENT_CONTEXT: Mutex<()> = Mutex::new(());
+/// How many `Host`s use the host's device, and the device.
+static SHARED_DEVICE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+/// Set, the host's OpenAL device never opens, as on an iPhone whose audio session is taken: checks
+/// use it to see that guests keep working without it.
+pub const HOST_UNAVAILABLE: &str = "PQ_HOST_OPENAL_UNAVAILABLE";
 
 macro_rules! host_api {
     ($($symbol:ident: $ty:ty),+ $(,)?) => {
@@ -548,6 +719,9 @@ macro_rules! host_api {
                 let name = "libopenal.so";
                 #[cfg(not(target_os = "android"))]
                 let name = "/System/Library/Frameworks/OpenAL.framework/OpenAL";
+                if std::env::var_os(HOST_UNAVAILABLE).is_some() {
+                    return Err(io::Error::other("the host OpenAL device is unavailable"));
+                }
                 let library = unsafe { Library::new(name) }
                     .map_err(io::Error::other)?;
                 let mut host = Self {
@@ -557,10 +731,18 @@ macro_rules! host_api {
                     device: ptr::null_mut(),
                     context: ptr::null_mut(),
                 };
-                host.device = unsafe { (host.alcOpenDevice)(ptr::null()) };
-                if host.device.is_null() {
-                    return Err(io::Error::other("could not open the OpenAL output device"));
+                // One host device serves every guest process and the runtime's own output, each
+                // with its own context: Apple's iOS OpenAL opens only one device at a time.
+                let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+                if shared.0 == 0 {
+                    let device = unsafe { (host.alcOpenDevice)(ptr::null()) };
+                    if device.is_null() {
+                        return Err(io::Error::other("could not open the OpenAL output device"));
+                    }
+                    shared.1 = device as usize;
                 }
+                shared.0 += 1;
+                host.device = shared.1 as Handle;
                 Ok(host)
             }
         }
@@ -625,9 +807,14 @@ impl Host {
     }
 
     fn close(&mut self) -> bool {
-        if self.has_context() || unsafe { (self.alcCloseDevice)(self.device) } == 0 {
+        if self.has_context() || self.device.is_null() {
             return false;
         }
+        let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+        if shared.0 == 1 && unsafe { (self.alcCloseDevice)(self.device) } == 0 {
+            return false;
+        }
+        shared.0 -= 1;
         self.device = ptr::null_mut();
         true
     }

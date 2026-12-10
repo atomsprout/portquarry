@@ -34,6 +34,7 @@ pub mod macho;
 mod network;
 mod notify;
 mod openal;
+mod openal_virtual;
 mod pattern_tiles;
 mod photos;
 mod calendar;

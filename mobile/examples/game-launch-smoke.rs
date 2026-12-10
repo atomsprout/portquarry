@@ -6,6 +6,8 @@
 //!
 //! With PQ_SLOW_HOST=N the guest runs about N times slower than on this Mac, as on a slow phone
 //! or one in Low Power Mode: a helper stops and continues this process while the games open.
+//! With PQ_HOST_OPENAL_UNAVAILABLE=1 the host's OpenAL device never opens, as on an iPhone whose
+//! audio session another app holds: Flappy Bird aborted then.
 
 mod common;
 
