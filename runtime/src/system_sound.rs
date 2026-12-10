@@ -1,5 +1,9 @@
+use crate::guest_call::{Argument, GuestStack, Script};
 use crate::macho::Image;
 use crate::vm::Vm;
+use std::collections::HashMap;
+use std::io;
+use std::time::Duration;
 use pqcpu::mem::{PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{cpu::Cpu, mem::Memory, native};
 use sha2::{Digest, Sha256};
@@ -139,12 +143,30 @@ const CREATE_STUB: [u32; 10] = [
     0xc00cf8df, 0xf50d47e0, 0xbdb06d80,
 ];
 pub(crate) const PATH_BYTES: u32 = 1024;
+/// AudioServicesAddSystemSoundCompletion(SystemSoundID, CFRunLoopRef, CFStringRef mode,
+/// AudioServicesSystemSoundCompletionProc, void *).
+pub(crate) const ADD_COMPLETION: u32 = 0x37754f08;
+/// AudioServicesRemoveSystemSoundCompletion(SystemSoundID).
+pub(crate) const REMOVE_COMPLETION: u32 = 0x377552b8;
+/// In the stub page: where the CF calls `Completions` makes return, and the run-loop timer
+/// callout that calls a sound's completion.
+pub(crate) const RETURNED: u32 = 0x34;
+pub(crate) const FIRED: u32 = 0x38;
+// CoreFoundation in the same cache.
+const RUN_LOOP_GET_MAIN: u32 = 0x321a7abd;
+const RUN_LOOP_TIMER_CREATE: u32 = 0x3219d989;
+const RUN_LOOP_ADD_TIMER: u32 = 0x3219dc51;
+const CF_RELEASE: u32 = 0x321962ad;
+/// kCFRunLoopDefaultMode, a CFStringRef variable.
+const RUN_LOOP_DEFAULT_MODE: u32 = 0x3997f3a0;
+/// Seconds from 1970 to 2001, where CFAbsoluteTime starts.
+const ABSOLUTE_TIME_EPOCH: f64 = 978_307_200.0;
 
 /// The verified iOS 6 cache's alert and key-click calls normally contact the system sound daemon.
 /// The calls in `PLAY`, `CREATE` and `DISPOSE` stop for the runtime. The other operations
 /// complete silently at once. Returns the address of the code `CREATE` continues in.
 pub(crate) fn install(cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
-    for address in PLAY.into_iter().chain([CREATE, DISPOSE]) {
+    for address in PLAY.into_iter().chain([CREATE, DISPOSE, ADD_COMPLETION, REMOVE_COMPLETION]) {
         cpu.breaks.insert(address);
         cpu.mark(address);
     }
@@ -155,8 +177,6 @@ pub(crate) fn install(cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
                 0x377534a0, // AudioServicesPlaySoundWithBehavior
                 0x37753610, // AudioServicesStartSystemSound
                 0x3775364c, // AudioServicesStopSystemSound
-                0x37754f08, // AudioServicesAddSystemSoundCompletion
-                0x377552b8, // AudioServicesRemoveSystemSoundCompletion
             ],
         ),
         (
@@ -183,14 +203,16 @@ pub(crate) fn install(cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
     let stub = vm.allocate(&mut cpu.mem, PAGE_SIZE, (PROT_R | PROT_W) as u32).ok()?;
     let code: Vec<u8> = CREATE_STUB
         .into_iter()
-        .chain([URL_PATH, (stub + CREATED) | 1, 0xbf00_bf00])
+        .chain([URL_PATH, (stub + CREATED) | 1, 0xbf00_bf00, 0xbf00_bf00, 0xbf00_bf00])
         .flat_map(u32::to_le_bytes)
         .collect();
     if !cpu.mem.write_raw(stub, &code) || !cpu.mem.protect(stub, u64::from(PAGE_SIZE), 5) {
         return None;
     }
-    cpu.breaks.insert(stub + CREATED);
-    cpu.mark(stub + CREATED);
+    for address in [CREATED, RETURNED, FIRED] {
+        cpu.breaks.insert(stub + address);
+        cpu.mark(stub + address);
+    }
     Some(stub)
 }
 
@@ -271,5 +293,133 @@ mod tests {
         assert!(!install_fmod_fallback(&mut memory, &image));
         assert_eq!(memory.read32(0x1104).unwrap(), 0x13a0_3002);
         assert_eq!(&image.bytes()[260..264], &0x13a0_300e_u32.to_le_bytes());
+    }
+}
+
+/// A completion an app asked for with AudioServicesAddSystemSoundCompletion.
+#[derive(Clone, Copy)]
+struct Completion {
+    run_loop: u32,
+    mode: u32,
+    routine: u32,
+    data: u32,
+}
+
+/// What a system sound call stopped for the runtime does next.
+pub(crate) enum Outcome {
+    /// Return this to the caller.
+    Return(u32),
+    /// The thread runs guest code: CF calls, or a completion.
+    Running,
+}
+
+/// Calls the completions of system sounds when they finish, as iOS does: on the run loop, and in
+/// the mode, the app registered (the main run loop and the default mode if it gave none). Each
+/// play adds a one-shot CFRunLoopTimer that fires when the sound ends, whose callout is `FIRED`.
+#[derive(Default)]
+pub(crate) struct Completions {
+    registered: HashMap<u32, Completion>,
+    /// The sound of each timer still to fire, by the timer's info.
+    timers: HashMap<u32, u32>,
+    next_timer: u32,
+    /// Scripts adding timers, by thread.
+    scripts: HashMap<u32, Script>,
+}
+
+impl Completions {
+    /// Handles a completion call, the CF calls of a script, or a timer firing, stopped at
+    /// `address`. `stub` is the page `install` made. Returns `None` for another address.
+    pub(crate) fn call(&mut self, cpu: &mut Cpu, stub: u32, address: u32, thread: u32) -> io::Result<Option<Outcome>> {
+        let [id, second, third, fourth] = [cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3]];
+        let outcome = match address {
+            ADD_COMPLETION => {
+                let data = cpu.mem.read32(cpu.st.r[13]).unwrap_or(0);
+                if fourth == 0 {
+                    Outcome::Return(-50i32 as u32)
+                } else {
+                    let completion = Completion { run_loop: second, mode: third, routine: fourth, data };
+                    self.registered.insert(id, completion);
+                    Outcome::Return(0)
+                }
+            }
+            REMOVE_COMPLETION => {
+                self.registered.remove(&id);
+                Outcome::Return(0)
+            }
+            _ if address == stub + RETURNED => {
+                let script = self
+                    .scripts
+                    .get_mut(&thread)
+                    .ok_or_else(|| io::Error::other("unexpected system sound return"))?;
+                if !script.returned(cpu)? {
+                    return Ok(Some(Outcome::Running));
+                }
+                self.scripts.remove(&thread).unwrap().finish(cpu);
+                Outcome::Return(0)
+            }
+            _ if address == stub + FIRED => {
+                // The callout's second argument is the timer's info.
+                let completion = self.timers.remove(&second).and_then(|id| Some((id, *self.registered.get(&id)?)));
+                let Some((id, completion)) = completion else {
+                    return Ok(Some(Outcome::Return(0)));
+                };
+                // The completion returns to the run loop in the timer's place.
+                cpu.st.r[0] = id;
+                cpu.st.r[1] = completion.data;
+                pqcpu::state_reg_write(&mut cpu.st, pqcpu::REG_PC_INTERWORK, u64::from(completion.routine));
+                Outcome::Running
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(outcome))
+    }
+
+    /// Called as `id` starts playing for `length`. Returns `Running` if the thread now adds the
+    /// timer for its completion, or `Return(0)` if it has none.
+    pub(crate) fn played(&mut self, cpu: &mut Cpu, stub: u32, id: u32, length: Duration, thread: u32) -> io::Result<Outcome> {
+        let Some(completion) = self.registered.get(&id).copied() else {
+            return Ok(Outcome::Return(0));
+        };
+        if self.scripts.contains_key(&thread) {
+            return Ok(Outcome::Return(0));
+        }
+        let mode = match completion.mode {
+            0 => cpu.mem.read32(RUN_LOOP_DEFAULT_MODE).map_err(|_| io::Error::other("cannot read the default run-loop mode"))?,
+            mode => mode,
+        };
+        let info = self.next_timer;
+        self.next_timer = self.next_timer.wrapping_add(1);
+        // CFRunLoopTimerContext: version, info, retain, release, copyDescription.
+        let context = GuestStack::from_cpu(cpu)?.scratch();
+        let words = [0, info, 0, 0, 0].map(u32::to_le_bytes).concat();
+        if !cpu.mem.write_raw(context, &words) {
+            return Err(io::Error::other("cannot write a system sound timer context"));
+        }
+        let fire = (crate::semaphore::wall_time() + length).as_secs_f64() - ABSOLUTE_TIME_EPOCH;
+        let fire = fire.to_bits();
+        use Argument::{Number as N, Result as R};
+        let run_loop = match completion.run_loop {
+            0 => R(0),
+            run_loop => N(run_loop),
+        };
+        // Darwin's ARMv7 calls pass the fire date in r1 and r2, and the interval in r3 and on the
+        // stack, then the flags, order, callout and context.
+        let calls = vec![
+            (RUN_LOOP_GET_MAIN, vec![]),
+            (
+                RUN_LOOP_TIMER_CREATE,
+                vec![N(0), N(fire as u32), N((fire >> 32) as u32), N(0), N(0), N(0), N(0), N((stub + FIRED) | 1), N(context)],
+            ),
+            (RUN_LOOP_ADD_TIMER, vec![run_loop, R(1), N(mode)]),
+            (CF_RELEASE, vec![R(1)]),
+        ];
+        self.timers.insert(info, id);
+        self.scripts.insert(thread, Script::start(cpu, calls, stub + RETURNED)?);
+        Ok(Outcome::Running)
+    }
+
+    /// Forgets the completion of a sound the app disposed of.
+    pub(crate) fn dispose(&mut self, id: u32) {
+        self.registered.remove(&id);
     }
 }

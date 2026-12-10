@@ -132,6 +132,13 @@ impl UiSounds {
         self.created.remove(&id).is_some()
     }
 
+    /// How long a sound `play` took lasts.
+    pub(crate) fn length(&self, id: u32) -> Option<std::time::Duration> {
+        let samples = self.created.get(&id).or_else(|| self.decoded.get(file(id)?)?.as_ref())?;
+        let frames = samples.len() / (2 * CHANNELS as usize);
+        Some(std::time::Duration::from_secs_f64(frames as f64 / f64::from(RATE)))
+    }
+
     /// Plays a system sound: one the app created, or a predefined one read from the firmware
     /// through `read`. Returns whether the host took it.
     pub(crate) fn play(&mut self, id: u32, read: impl FnOnce(&str) -> Option<Vec<u8>>) -> bool {

@@ -1,6 +1,7 @@
 //! Runs SoundProbe and checks what reaches the host's audio output: system sounds the app made
 //! from its own WAV, CAF and AIFF files, an audio session with no media server, an OpenAL context that asks for a mixing rate, and an
-//! AudioQueue that keeps streaming while the app's main thread is busy.
+//! AudioQueue that keeps streaming while the app's main thread is busy. The session reports the
+//! speaker as its route, and each system sound calls its completion on the main thread.
 use portquarry_runtime::{record_audio, take_audio_events, AudioPath, Firmware, Process, TouchPhase};
 use std::env;
 use std::io;
@@ -20,6 +21,8 @@ fn main() -> io::Result<()> {
     let lines = probe.lines();
     let expected = [
         "session 0 0 0 0 0",
+        "route 0 Speaker",
+        "route description 0 Speaker",
         "created tap.wav 0 4096",
         "created tap.caf 0 4097",
         "created tap.aif 0 4098",
@@ -35,8 +38,9 @@ fn main() -> io::Result<()> {
     if !lines.iter().any(|line| line.starts_with("created missing.mp4 -") && line.ends_with(" 0")) {
         return Err(io::Error::other(format!("a missing file made a sound: {lines:?}")));
     }
-    println!("PASS: the app's audio session started without a media server");
+    println!("PASS: the app's audio session started without a media server and has the speaker as its route");
     println!("PASS: the app made system sounds of its WAV, CAF and AIFF files and an OpenAL context at 22,050 Hz");
+    let mut launched = lines;
     probe.log.clear();
     take_audio_events();
 
@@ -59,6 +63,11 @@ fn main() -> io::Result<()> {
         )));
     }
     println!("PASS: the AudioQueue got {} buffers in {seconds:.1} s, never more than {longest:.2} s apart", queued.len());
+    launched.extend(probe.lines());
+    probe.log.clear();
+    if !launched.iter().any(|line| line == "finished 1104 1") {
+        return Err(io::Error::other(format!("the key click's completion was not called: {launched:?}")));
+    }
 
     // Each touch plays the next system sound and the OpenAL source.
     for (finger, sound) in (1..).zip(4096..4099) {
@@ -66,11 +75,14 @@ fn main() -> io::Result<()> {
         probe.guest.queue_finger_touch(finger, TouchPhase::Down, point.0, point.1);
         probe.run(Duration::from_millis(300))?;
         probe.guest.queue_finger_touch(finger, TouchPhase::Up, point.0, point.1);
-        probe.run(Duration::from_millis(300))?;
+        // The sound lasts 0.2 s; the main thread's run loop is busy for half a second at a time.
+        probe.run(Duration::from_millis(1200))?;
         let lines = probe.lines();
         probe.log.clear();
-        if lines != [format!("played {sound}")] {
-            return Err(io::Error::other(format!("a touch should play {sound}, the app logged {lines:?}")));
+        if lines != [format!("played {sound}"), format!("finished {sound} 1")] {
+            return Err(io::Error::other(format!(
+                "a touch should play {sound} and call its completion on the main thread, the app logged {lines:?}"
+            )));
         }
         let events = take_audio_events();
         if !events.iter().any(|event| event.path == AudioPath::SystemSound && event.id == sound && event.audible) {
@@ -81,6 +93,7 @@ fn main() -> io::Result<()> {
         }
     }
     println!("PASS: touches played the app's system sounds and its OpenAL source");
+    println!("PASS: each system sound, the app's and the key click, called its completion on the main thread");
     Ok(())
 }
 

@@ -243,6 +243,7 @@ pub struct Process {
     /// Where AudioServicesCreateSystemSoundID continues to get its URL's path.
     system_sound_stub: Option<u32>,
     audio_session: Option<crate::audio_session::AudioSession>,
+    sound_completions: crate::system_sound::Completions,
     sound_enabled: bool,
     /// When each thread whose Mach message waits for room in a full queue first tried to send it.
     blocked_sends: HashMap<u32, Instant>,
@@ -537,6 +538,7 @@ impl Process {
             ui_sounds: crate::ui_sound::UiSounds::new(true),
             system_sound_stub: None,
             audio_session: None,
+            sound_completions: Default::default(),
             sound_enabled: true,
             blocked_sends: HashMap::new(),
             slice: (0, 0),
@@ -1592,7 +1594,7 @@ impl Process {
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         self.system_sound_stub = crate::system_sound::install(&mut self.cpu, &mut self.vm);
         if !self.mach.service_is_listening(b"com.apple.audio.AudioSession") {
-            self.audio_session = Some(crate::audio_session::AudioSession::install(&mut self.cpu));
+            self.audio_session = crate::audio_session::AudioSession::install(&mut self.cpu, &mut self.vm);
         }
         self.install_openal();
         #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -1987,17 +1989,45 @@ impl Process {
                 if crate::system_sound::PLAY.contains(&address) {
                     let id = self.cpu.st.r[0];
                     let firmware = self.firmware.as_ref();
-                    self.ui_sounds.play(id, |path| {
-                        std::fs::read(firmware?.resolve(Path::new(path)).ok()?).ok()
-                    });
-                    self.return_from_break(0);
+                    // A sound that can't play finishes at once.
+                    let length = self
+                        .ui_sounds
+                        .play(id, |path| std::fs::read(firmware?.resolve(Path::new(path)).ok()?).ok())
+                        .then(|| self.ui_sounds.length(id))
+                        .flatten()
+                        .unwrap_or_default();
+                    let outcome = match self.system_sound_stub {
+                        Some(stub) => {
+                            let thread = self.scheduler.current.id;
+                            self.sound_completions.played(&mut self.cpu, stub, id, length, thread)?
+                        }
+                        None => crate::system_sound::Outcome::Return(0),
+                    };
+                    if let crate::system_sound::Outcome::Return(value) = outcome {
+                        self.return_from_break(value);
+                    }
                     continue;
                 }
-                if let Some(status) =
-                    self.audio_session.as_mut().and_then(|session| session.call(&mut self.cpu, address))
-                {
-                    self.return_from_break(status);
-                    continue;
+                if let Some(stub) = self.system_sound_stub {
+                    let thread = self.scheduler.current.id;
+                    match self.sound_completions.call(&mut self.cpu, stub, address, thread)? {
+                        Some(crate::system_sound::Outcome::Return(value)) => {
+                            self.return_from_break(value);
+                            continue;
+                        }
+                        Some(crate::system_sound::Outcome::Running) => continue,
+                        None => (),
+                    }
+                }
+                if let Some(session) = &mut self.audio_session {
+                    match session.call(&mut self.cpu, address, self.scheduler.current.id)? {
+                        Some(crate::audio_session::Outcome::Return(status)) => {
+                            self.return_from_break(status);
+                            continue;
+                        }
+                        Some(crate::audio_session::Outcome::Running) => continue,
+                        None => (),
+                    }
                 }
                 if address == crate::system_sound::CREATE {
                     let [url, output, ..] = self.cpu.st.r;
@@ -2036,6 +2066,7 @@ impl Process {
                 if address == crate::system_sound::DISPOSE {
                     let id = self.cpu.st.r[0];
                     self.ui_sounds.dispose(id);
+                    self.sound_completions.dispose(id);
                     self.return_from_break(0);
                     continue;
                 }

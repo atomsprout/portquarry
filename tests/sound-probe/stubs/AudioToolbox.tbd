@@ -5,7 +5,7 @@ install-name: '/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox'
 exports:
   - targets: [ armv7-ios ]
     symbols: [ _AudioQueueAllocateBuffer, _AudioQueueEnqueueBuffer, _AudioQueueNewOutput, _AudioQueueStart,
-               _AudioServicesCreateSystemSoundID, _AudioServicesDisposeSystemSoundID,
+               _AudioServicesAddSystemSoundCompletion, _AudioServicesCreateSystemSoundID, _AudioServicesDisposeSystemSoundID,
                _AudioServicesPlaySystemSound, _AudioSessionGetProperty, _AudioSessionInitialize,
                _AudioSessionSetActive, _AudioSessionSetProperty ]
 ...

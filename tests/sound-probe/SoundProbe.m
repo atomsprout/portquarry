@@ -3,7 +3,11 @@
 // At launch it makes system sounds of its own tap.wav, tap.caf (IMA4) and tap.aif with
 // AudioServicesCreateSystemSoundID, "created NAME STATUS ID", and of a file it doesn't have.
 // It sets up its audio session as games do, with no media server to answer:
-// "session INIT ACTIVE CATEGORY OTHER" with each call's status and other audio not playing.
+// "session INIT ACTIVE CATEGORY OTHER" with each call's status and other audio not playing, then
+// reads the route as a phone with nothing plugged in has it: "route STATUS Speaker" and
+// "route description STATUS Speaker" for the first output of the route's description.
+// It asks for the completion of each of its sounds and of the predefined key click, 1104, which
+// it plays at once: "finished ID MAIN", MAIN 1 when it is called on the main thread.
 // It opens OpenAL with a context that asks for a 22,050 Hz mix, as SPY mouse does: "openal 1".
 // It streams a tone through an AudioQueue for as long as it runs, refilling each buffer in the
 // queue's callback, while its main thread never waits and keeps calling into the system, as a game
@@ -68,16 +72,23 @@ __attribute__((objc_root_class))
 extern void NSLog(NSString *format, ...);
 extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSString *delegate);
 extern int getpid(void);
+extern int pthread_main_np(void);
 
 typedef const void *CFTypeRef;
 typedef const struct __CFString *CFStringRef;
 typedef const struct __CFURL *CFURLRef;
+typedef const struct __CFDictionary *CFDictionaryRef;
+typedef const struct __CFArray *CFArrayRef;
 typedef struct __CFBundle *CFBundleRef;
 typedef double CFAbsoluteTime;
 #define CFSTR(string) ((CFStringRef)__builtin___CFStringMakeConstantString("" string ""))
 extern CFBundleRef CFBundleGetMainBundle(void);
 extern CFURLRef CFBundleCopyResourceURL(CFBundleRef bundle, CFStringRef name, CFStringRef type, CFStringRef directory);
 extern void CFRelease(CFTypeRef object);
+extern const void *CFDictionaryGetValue(CFDictionaryRef dictionary, const void *key);
+extern const void *CFArrayGetValueAtIndex(CFArrayRef array, long index);
+extern BOOL CFStringGetCString(CFStringRef string, char *buffer, long size, unsigned int encoding);
+#define UTF8 0x08000100
 extern CFAbsoluteTime CFAbsoluteTimeGetCurrent(void);
 
 typedef int OSStatus;
@@ -85,6 +96,9 @@ typedef unsigned int SystemSoundID;
 extern OSStatus AudioServicesCreateSystemSoundID(CFURLRef url, SystemSoundID *sound);
 extern OSStatus AudioServicesDisposeSystemSoundID(SystemSoundID sound);
 extern void AudioServicesPlaySystemSound(SystemSoundID sound);
+typedef void (*SystemSoundCompletion)(SystemSoundID sound, void *data);
+extern OSStatus AudioServicesAddSystemSoundCompletion(SystemSoundID sound, void *runLoop, CFStringRef mode,
+    SystemSoundCompletion completion, void *data);
 extern OSStatus AudioSessionInitialize(void *runLoop, CFStringRef mode, void *listener, void *data);
 extern OSStatus AudioSessionSetActive(BOOL active);
 extern OSStatus AudioSessionSetProperty(unsigned int property, unsigned int size, const void *data);
@@ -149,6 +163,15 @@ static void refill(void *data, AudioQueueRef queue, AudioQueueBuffer *buffer) {
     AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
 }
 
+static void finished(SystemSoundID sound, void *data) {
+    NSLog(@"probe: finished %u %d", sound, pthread_main_np());
+}
+
+// The text of a CFString, or "-".
+static const char *text(CFStringRef string, char *buffer) {
+    return string && CFStringGetCString(string, buffer, 64, UTF8) ? buffer : "-";
+}
+
 @interface ProbeView : UIView
 @end
 
@@ -184,6 +207,29 @@ static void refill(void *data, AudioQueueRef queue, AudioQueueBuffer *buffer) {
     OSStatus activated = AudioSessionSetActive(YES);
     OSStatus asked = AudioSessionGetProperty('othr', &size, &other);
     NSLog(@"probe: session %d %d %d %d %u", (int)initialized, (int)activated, (int)categorized, (int)asked, other);
+    char buffer[64];
+    CFStringRef route = NULL;
+    size = sizeof route;
+    asked = AudioSessionGetProperty('rout', &size, &route);
+    NSLog(@"probe: route %d %s", (int)asked, text(route, buffer));
+    CFDictionaryRef description = NULL;
+    size = sizeof description;
+    asked = AudioSessionGetProperty('crar', &size, &description);
+    CFStringRef output = NULL;
+    if (description) {
+        CFArrayRef outputs = CFDictionaryGetValue(description, CFSTR("RouteDetailedDescription_Outputs"));
+        CFDictionaryRef port = outputs ? CFArrayGetValueAtIndex(outputs, 0) : NULL;
+        output = port ? CFDictionaryGetValue(port, CFSTR("RouteDetailedDescription_PortType")) : NULL;
+    }
+    NSLog(@"probe: route description %d %s", (int)asked, text(output, buffer));
+    if (route) {
+        CFRelease(route);
+    }
+    if (description) {
+        CFRelease(description);
+    }
+    AudioServicesAddSystemSoundCompletion(1104, NULL, NULL, finished, NULL);
+    AudioServicesPlaySystemSound(1104);
 
     CFStringRef types[SOUNDS + 1] = { CFSTR("wav"), CFSTR("caf"), CFSTR("aif"), CFSTR("mp4") };
     const char *names[SOUNDS + 1] = { "tap.wav", "tap.caf", "tap.aif", "missing.mp4" };
@@ -195,6 +241,7 @@ static void refill(void *data, AudioQueueRef queue, AudioQueueBuffer *buffer) {
         NSLog(@"probe: created %s %d %u", names[index], (int)status, sound);
         if (index < SOUNDS) {
             sounds[index] = sound;
+            AudioServicesAddSystemSoundCompletion(sound, NULL, NULL, finished, NULL);
         }
         if (url) {
             CFRelease(url);
