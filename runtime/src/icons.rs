@@ -34,27 +34,93 @@ pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
         if Path::new(&id).file_name() != Some(OsStr::new(&id)) || id.contains('\0') {
             continue;
         }
-        let target = |variant| cache.join(format!("{id}_defaultRole-defaultIcon-{variant}"));
-        let large = LARGE_VARIANTS.map(target);
-        let small = target(SMALL_VARIANT);
-        if large
-            .iter()
-            .chain([&small])
-            .all(|path| firmware.resolve(path).is_ok_and(|file| file.is_file()))
-        {
-            continue;
-        }
         let Some(info) = info.as_dictionary() else {
             continue;
         };
-        if let Some(bitmap) = application_bitmap(firmware, info) {
-            for target in &large {
-                write_missing(firmware, target, &bitmap)?;
+        if !cached(firmware, cache, &id, "defaultRole") {
+            if let Some(bitmap) = application_bitmap(firmware, info) {
+                write_role(firmware, cache, &id, "defaultRole", &bitmap)?;
             }
-            write_missing(firmware, &small, &small_bitmap(&bitmap))?;
+        }
+        for (role, name) in alternate_icons(firmware, info) {
+            if !cached(firmware, cache, &id, &role) {
+                if let Some(bitmap) = read_bitmap(firmware, info, &name) {
+                    write_role(firmware, cache, &id, &role, &bitmap)?;
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn role_targets(cache: &Path, id: &str, role: &str) -> ([std::path::PathBuf; 2], std::path::PathBuf) {
+    let target = |variant| cache.join(format!("{id}_{role}-defaultIcon-{variant}"));
+    (LARGE_VARIANTS.map(target), target(SMALL_VARIANT))
+}
+
+fn cached(firmware: &Firmware, cache: &Path, id: &str, role: &str) -> bool {
+    let (large, small) = role_targets(cache, id, role);
+    let present = large
+        .iter()
+        .chain([&small])
+        .all(|path| firmware.resolve(path).is_ok_and(|file| file.is_file()));
+    present
+}
+
+fn write_role(firmware: &Firmware, cache: &Path, id: &str, role: &str, bitmap: &[u8]) -> io::Result<()> {
+    let (large, small) = role_targets(cache, id, role);
+    for target in &large {
+        write_missing(firmware, target, bitmap)?;
+    }
+    write_missing(firmware, &small, &small_bitmap(bitmap))
+}
+
+/// Icons a stock app draws in another role, named after the role: Weather shows
+/// `Icon-Celsius@2x.png` in the Celsius role where the region format measures in Celsius.
+/// SpringBoard reads them from the cache like the default icon, and draws a blank icon when
+/// the cache has none. A role has a small icon beside it, which tells it from other images.
+fn alternate_icons(firmware: &Firmware, info: &Dictionary) -> Vec<(String, String)> {
+    if info.get("ApplicationType").and_then(Value::as_string) == Some("User") {
+        return Vec::new();
+    }
+    let Some(path) = info.get("Path").and_then(Value::as_string) else {
+        return Vec::new();
+    };
+    let Ok(entries) = firmware.resolve(Path::new(path)).and_then(fs::read_dir) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    role_icons(&names)
+}
+
+/// The roles among a bundle's file names, with the icon of each.
+fn role_icons(names: &[String]) -> Vec<(String, String)> {
+    let mut roles: Vec<_> = names
+        .iter()
+        .filter_map(|name| {
+            let role = name.strip_prefix("Icon-")?.strip_suffix("@2x.png")?;
+            let plain = role.chars().all(|c| c.is_ascii_alphanumeric());
+            let small = format!("Icon-Small-{role}@2x.png");
+            (plain && role != "Small" && role.parse::<u32>().is_err() && names.contains(&small))
+                .then(|| (role.to_owned(), name.clone()))
+        })
+        .collect();
+    roles.sort();
+    roles
+}
+
+fn read_bitmap(firmware: &Firmware, info: &Dictionary, name: &str) -> Option<Vec<u8>> {
+    let path = Path::new(info.get("Path")?.as_string()?).join(name);
+    let file = File::open(firmware.resolve(&path).ok()?).ok()?;
+    let mut image = Vec::new();
+    file.take(MAX_IMAGE + 1).read_to_end(&mut image).ok()?;
+    if image.len() as u64 > MAX_IMAGE {
+        return None;
+    }
+    bitmap(&image, false)
 }
 
 fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>> {
@@ -417,6 +483,24 @@ fn paeth(left: u8, above: u8, corner: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weather_has_a_celsius_role() {
+        let names = [
+            "Icon-Celsius@2x.png",
+            "Icon-Small-Celsius@2x.png",
+            "Icon-Small@2x.png",
+            "Icon-72@2x.png",
+            "Icon-Small-72@2x.png",
+            "Icon-Lonely@2x.png",
+            "icon@2x.png",
+        ]
+        .map(String::from);
+        assert_eq!(
+            role_icons(&names),
+            [("Celsius".to_owned(), "Icon-Celsius@2x.png".to_owned())]
+        );
+    }
 
     #[test]
     fn an_indexed_app_icon_keeps_its_palette_and_alpha_in_the_cache() {
