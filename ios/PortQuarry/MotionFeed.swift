@@ -2,7 +2,7 @@ import CoreMotion
 import UIKit
 
 /// Feeds the guest the device's motion: the orientation whenever it changes, and the accelerometer
-/// gyroscope and magnetometer while the app in front asks for readings. Both are relative to the guest screen, which turns with
+/// gyroscope and magnetometer while the app in front asks for readings or headings. Both are relative to the guest screen, which turns with
 /// the host's interface on iPad and stays upright on iPhone. It also passes on the battery, which
 /// the guest's status bar shows.
 @MainActor
@@ -48,6 +48,7 @@ final class MotionFeed {
         motion.stopAccelerometerUpdates()
         motion.stopGyroUpdates()
         motion.stopMagnetometerUpdates()
+        motion.stopDeviceMotionUpdates()
     }
 
     private func update() {
@@ -58,6 +59,7 @@ final class MotionFeed {
         postBattery()
         updateGyro()
         updateMagnetometer()
+        updateHeading()
         let interval = pq_guest_accelerometer_interval()
         guard interval > 0, motion.isAccelerometerAvailable else {
             if motion.isAccelerometerActive { motion.stopAccelerometerUpdates() }
@@ -95,7 +97,7 @@ final class MotionFeed {
         }
     }
 
-    /// Runs the magnetometer while the app in front reads it through Core Motion.
+    /// Runs the magnetometer while the app in front reads it through Core Motion or wants headings.
     private func updateMagnetometer() {
         let interval = pq_guest_magnetometer_interval()
         guard interval > 0, motion.isMagnetometerAvailable else {
@@ -111,6 +113,28 @@ final class MotionFeed {
             // Microtesla along the device's axes, as iOS 6 reports them.
             let (x, y) = Self.rotate(x: field.x, y: field.y, turns: turns)
             pq_guest_magnetic_field(Float(x), Float(y), Float(field.z))
+        }
+    }
+
+    /// While the app in front wants headings from Core Location, also passes on the magnetic field
+    /// with the iPhone's own magnetism taken out. The raw magnetometer still reads that magnetism,
+    /// which would turn the compass.
+    private func updateHeading() {
+        let interval = pq_guest_heading_interval()
+        let frame = CMAttitudeReferenceFrame.xArbitraryCorrectedZVertical
+        guard interval > 0, motion.isDeviceMotionAvailable,
+              CMMotionManager.availableAttitudeReferenceFrames().contains(frame) else {
+            if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
+            return
+        }
+        if motion.isDeviceMotionActive && abs(motion.deviceMotionUpdateInterval - interval) < 0.0005 { return }
+        motion.stopDeviceMotionUpdates()
+        motion.deviceMotionUpdateInterval = interval
+        let turns = interfaceTurns
+        motion.startDeviceMotionUpdates(using: frame, to: readings) { data, _ in
+            guard let calibrated = data?.magneticField, calibrated.accuracy != .uncalibrated else { return }
+            let (x, y) = Self.rotate(x: calibrated.field.x, y: calibrated.field.y, turns: turns)
+            pq_guest_calibrated_magnetic_field(Float(x), Float(y), Float(calibrated.field.z))
         }
     }
 

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod configd;
 pub(crate) mod distnote;
 mod lsd;
+mod locationd;
 mod installation;
 mod hid_events;
 mod iokit;
@@ -160,6 +161,7 @@ pub(crate) struct Mach {
     lsd_store: Option<Vec<u8>>,
     web_bookmarks: Option<web_bookmarks::WebBookmarks>,
     search: Option<search::Search>,
+    locationd: Option<locationd::Locationd>,
     distnote: Option<distnote::Distnote>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
@@ -211,6 +213,7 @@ impl Mach {
             lsd_store: None,
             web_bookmarks: None,
             search: None,
+            locationd: None,
             distnote: None,
             workspace: None,
             photo_proxy: None,
@@ -493,6 +496,9 @@ impl Mach {
         }
         if let Some(search) = &mut self.search {
             search.remove_port(name);
+        }
+        if let Some(locationd) = &mut self.locationd {
+            locationd.remove_port(name);
         }
         if let Some(distnote) = &mut self.distnote {
             distnote.remove_port(name);
@@ -1062,6 +1068,9 @@ impl Mach {
         }
         if self.distnote.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.distnote_message(destination, request);
+        }
+        if self.locationd.as_ref().is_some_and(|service| service.owns(destination)) {
+            return self.locationd_message(destination, request);
         }
         if self
             .photo_proxy

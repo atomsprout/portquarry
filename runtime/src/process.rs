@@ -381,6 +381,8 @@ impl Process {
                 }
                 mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
+                mach.install_locationd()
+                    .ok_or_else(|| io::Error::other("cannot register the location daemon"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
                     mach.install_offline_configd().ok_or_else(|| {
                         io::Error::other("cannot register the guest configuration store")
@@ -586,6 +588,7 @@ impl Process {
                 accelerometer: self.accelerometer_interval(),
                 gyro: self.gyro_interval(),
                 magnetometer: self.magnetometer_interval(),
+                heading: self.heading_interval(),
             };
             let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
@@ -596,6 +599,9 @@ impl Process {
             }
             if let Some(field) = motion.magnetic_field {
                 self.input.set_magnetic_field(field);
+            }
+            if let Some(field) = motion.calibrated_field {
+                self.input.set_calibrated_field(field);
             }
             self.input.set_orientation(motion.orientation);
             if let Some(battery) = motion.battery {
@@ -630,7 +636,8 @@ impl Process {
     pub fn accelerometer_interval(&self) -> Option<Duration> {
         let uikit = self.mach.accelerometer_interval();
         let motion = self.mach.hid_interval(crate::mach::Sensor::Accelerometer);
-        uikit.into_iter().chain(motion).min()
+        // Headings use the accelerometer to know which way is down.
+        uikit.into_iter().chain(motion).chain(self.mach.heading_interval()).min()
     }
 
     /// How often the guest wants gyroscope readings, if at all.
@@ -643,9 +650,22 @@ impl Process {
         self.input.set_magnetic_field(field);
     }
 
-    /// How often the guest wants magnetometer readings, if at all.
+    /// How often the guest wants magnetometer readings, for Core Motion or for headings from
+    /// Core Location, if at all.
     pub fn magnetometer_interval(&self) -> Option<Duration> {
-        self.mach.hid_interval(crate::mach::Sensor::Compass)
+        let motion = self.mach.hid_interval(crate::mach::Sensor::Compass);
+        motion.into_iter().chain(self.mach.heading_interval()).min()
+    }
+
+    /// The magnetometer's reading with the device's own magnetism taken out, for headings from
+    /// Core Location. Without it, headings use the raw reading.
+    pub fn set_calibrated_magnetic_field(&mut self, field: [f32; 3]) {
+        self.input.set_calibrated_field(field);
+    }
+
+    /// How often the guest wants headings from Core Location, if at all.
+    pub fn heading_interval(&self) -> Option<Duration> {
+        self.mach.heading_interval()
     }
 
     pub fn cancel_touch(&mut self) {
@@ -2902,6 +2922,7 @@ impl Process {
             .chain(self.mach.wifi_deadline())
             .chain(self.input.deadline())
             .chain(self.mach.hid_deadline())
+            .chain(self.mach.heading_deadline())
             .chain(
                 self.photo_session
                     .as_ref()

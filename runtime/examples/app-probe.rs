@@ -1,5 +1,5 @@
 //! Open one original iOS 6 app, play scripted touches, and save frames.
-//! Usage: app-probe FIRMWARE_ROOT OUTPUT EXECUTABLE "wait:5;tap:160,200;shot:name;swipe:x1,y1,x2,y2"
+//! Usage: app-probe FIRMWARE_ROOT OUTPUT EXECUTABLE "wait:5;tap:160,200;shot:name;swipe:x1,y1,x2,y2;field:x,y,z;accel:x,y,z"
 
 use portquarry_runtime::{DisplayFrame, Firmware, Process, TouchPhase};
 use std::fs::{self, File};
@@ -65,6 +65,8 @@ fn main() -> io::Result<()> {
                 }
                 app.queue_touch(TouchPhase::Up, numbers[2], numbers[3]);
             }
+            "field" => app.set_magnetic_field([numbers[0], numbers[1], numbers[2]]),
+            "accel" => app.set_acceleration([numbers[0], numbers[1], numbers[2]]),
             "shot" => {
                 if let Some(frame) = &last {
                     save(&output.join(format!("{value}.ppm")), frame)?;

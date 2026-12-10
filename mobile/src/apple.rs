@@ -408,6 +408,16 @@ extern "C" fn pq_guest_magnetometer_interval() -> f64 {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_calibrated_magnetic_field(x: f32, y: f32, z: f32) {
+    crate::host_touch::post_calibrated_magnetic_field(x, y, z);
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_heading_interval() -> f64 {
+    crate::host_touch::heading_interval()
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_orientation(orientation: u32) {
     crate::host_touch::post_orientation(orientation);
 }

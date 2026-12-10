@@ -47,6 +47,10 @@ double pq_guest_gyro_interval(void);
 void pq_guest_magnetic_field(float x, float y, float z);
 /// Seconds between the magnetometer readings the guest in front wants, or 0 when it wants none.
 double pq_guest_magnetometer_interval(void);
+/// The magnetometer's reading with the device's own magnetism taken out, for headings.
+void pq_guest_calibrated_magnetic_field(float x, float y, float z);
+/// Seconds between the headings the guest in front wants, or 0 when it wants none.
+double pq_guest_heading_interval(void);
 /// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
 void pq_guest_orientation(uint32_t orientation);
 /// The host's battery for the guest's status bar: the level in percent and the power source,
