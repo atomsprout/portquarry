@@ -1,10 +1,12 @@
 //! Types on the original Spotlight search page, then leaves it with a swipe and with the Home
 //! button, and checks that the first Home page is shown in place each time. Input goes through
-//! the same inbox as on a phone.
+//! the same inbox as on a phone. Typing "abc", which no app matches, lists the Search Web and
+//! Search Wikipedia group once.
 
 mod common;
 
 use common::{shows_home, Device};
+use portquarry_mobile::ScreenFrame;
 use portquarry_runtime::TouchPhase;
 use std::fs;
 use std::io;
@@ -13,6 +15,9 @@ use std::time::Duration;
 
 /// "n" and "o" on the search page's keyboard.
 const KEYS: [(f32, f32); 2] = [(224.0, 403.0), (272.0, 295.0)];
+/// "a", "b" and "c".
+const ABC: [(f32, f32); 3] = [(32.0, 349.0), (192.0, 403.0), (128.0, 403.0)];
+const DELETE: (f32, f32) = (299.0, 403.0);
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -30,6 +35,23 @@ fn main() -> io::Result<()> {
     println!("PASS: swiped back from the empty search page");
 
     open_search(&mut device)?;
+    for key in ABC {
+        device.tap(key)?;
+        device.run(Duration::from_millis(1000))?;
+    }
+    // Each letter is a new query; the group must not pile up after the queries end.
+    device.wait("the Search Web group", 10, |frame| safari_icon(frame, 0))?;
+    device.run(Duration::from_secs(3))?;
+    device.save("search-abc")?;
+    let frame = device.frame.as_ref().unwrap();
+    if !safari_icon(frame, 0) || safari_icon(frame, 1) {
+        return Err(io::Error::other("searching for \"abc\" did not list the Search Web group once"));
+    }
+    println!("PASS: searching for \"abc\" listed the Search Web group once");
+    for _ in ABC {
+        device.tap(DELETE)?;
+        device.run(Duration::from_millis(1000))?;
+    }
     type_query(&mut device)?;
     device.save("search-typed")?;
     swipe(&mut device, (280.0, 240.0), (40.0, 240.0))?;
@@ -65,4 +87,18 @@ fn swipe(device: &mut Device, from: (f32, f32), to: (f32, f32)) -> io::Result<()
     device.drag(from, to, 12)?;
     device.touch(TouchPhase::Up, to);
     device.run(Duration::from_millis(800))
+}
+
+/// Whether the list's group `index` starts with Safari's icon, as a Search Web group does. Each
+/// group of two rows is 176 pixels high.
+fn safari_icon(frame: &ScreenFrame, index: usize) -> bool {
+    let top = 145 + index * 176;
+    let mut blue = 0;
+    for y in top..top + 55 {
+        for x in 26..84 {
+            let [r, _, b] = frame.rgb_pixel(x, y);
+            blue += usize::from(b > 200 && r < 140);
+        }
+    }
+    blue > 1000
 }

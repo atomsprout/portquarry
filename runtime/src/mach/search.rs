@@ -5,6 +5,12 @@
 //! The daemon answers on the same connection with `SearchResults`, whose results are
 //! protocol-buffer sections in shared memory, and then `SearchComplete`. This daemon searches
 //! the applications SpringBoard shows by name.
+//!
+//! SPSearchAgent keeps the last query's sections on screen while the next one runs: each
+//! `SearchResults` replaces the sections the same message of the last query brought, and its
+//! Search Web/Search Wikipedia section follows them after `SearchComplete`. So every query
+//! gets exactly one `SearchResults`, without shared memory when nothing matches, which
+//! clears the last query's apps and leaves that section where the last query had it.
 
 use super::memory_entry::MemoryEntry;
 use super::{
@@ -147,7 +153,13 @@ impl Mach {
             return;
         }
         let info = query_info(id);
-        if !results.is_empty() {
+        let found = if results.is_empty() {
+            let message = xpc::message(&[
+                (NAME, &xpc::string(b"SearchResults")),
+                (INFO, &xpc::data(&info)),
+            ]);
+            xpc::packet(client, xpc::MESSAGE, 17, false, &message)
+        } else {
             let Ok(entry) = MemoryEntry::with_contents(&results) else {
                 return;
             };
@@ -162,8 +174,9 @@ impl Mach {
                 (SHARED_MEMORY, &shared_memory(results.len() as u64)),
                 (SHARED_MEMORY_LENGTH, &unsigned(results.len() as u64)),
             ]));
-            self.enqueue_guest(client, xpc::packet(client, xpc::MESSAGE, 17, true, &body));
-        }
+            xpc::packet(client, xpc::MESSAGE, 17, true, &body)
+        };
+        self.enqueue_guest(client, found);
         let complete = xpc::message(&[
             (NAME, &xpc::string(b"SearchComplete")),
             (INFO, &xpc::data(&info)),
