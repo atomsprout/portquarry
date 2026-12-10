@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ ___CFConstantStringClassReference, _CFAbsoluteTimeGetCurrent, _CFBundleCopyResourceURL,
+               _CFBundleGetMainBundle, _CFRelease ]
+...

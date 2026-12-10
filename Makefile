@@ -111,7 +111,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke spotlight-swipe-smoke compass-smoke
+	input-probe-smoke sound-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke spotlight-swipe-smoke compass-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -179,6 +179,29 @@ input-probe-smoke: input-probe
 	unzip -qo build/InputProbe.ipa -d build/input-probe
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example input-probe-smoke -- \
 		"$(FIRMWARE_ROOT)" build/input-probe/Payload/InputProbe.app
+
+# SoundProbe makes system sounds of its own files, sets up its audio session, opens OpenAL and
+# streams an AudioQueue while its main thread stays busy; the check reads what reached the host.
+.PHONY: sound-probe
+sound-probe: | build
+	tests/sound-probe/build.sh build/SoundProbe.ipa
+
+.PHONY: sound-probe-smoke
+sound-probe-smoke: sound-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	mkdir -p build/sound-probe
+	unzip -qo build/SoundProbe.ipa -d build/sound-probe
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example sound-probe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/sound-probe/Payload/SoundProbe.app
+
+# SPY mouse 1.0.1's sound effects and music (#55). The game isn't in the repository:
+# make game-audio-smoke FIRMWARE_ROOT=... SPY_MOUSE_IPA=path/to/SPYmouse-1.0.1.ipa
+.PHONY: game-audio-smoke
+game-audio-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(SPY_MOUSE_IPA)" || { echo "Set SPY_MOUSE_IPA to SPY mouse 1.0.1's .ipa" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-audio "$(SPY_MOUSE_IPA)"
 
 # The status bar of Notes and SpringBoard's lock screen follow the host's battery.
 .PHONY: battery-smoke

@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/System/Library/Frameworks/OpenAL.framework/OpenAL'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ _alBufferData, _alGenBuffers, _alGenSources, _alGetError, _alSourcePlay, _alSourcei,
+               _alcCreateContext, _alcMakeContextCurrent, _alcOpenDevice ]
+...
