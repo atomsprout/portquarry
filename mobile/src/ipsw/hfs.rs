@@ -503,33 +503,28 @@ impl Volume {
 
 fn essential(path: &Path) -> bool {
     let path = path.to_str().unwrap();
-    // Chinese keyboards stay: without TextInput_zh, its Mecabra dictionaries and the Chinese
-    // language model, UIKit drops Pinyin and the other Chinese input modes and keeps English.
-    // The handwriting keyboard needs all of CoreHandwriting's models (both its CDModel-bin and
-    // hant-unicode sets, even for Simplified Chinese); without them the recognizer hands NULL to
-    // CoreFoundation, whose NULL check traps (udf) and stops the app.
+    // Every keyboard Settings offers stays: each language's TextInput bundle (layouts,
+    // dictionaries, and for Chinese, Japanese and Korean the input-method data), the Mecabra
+    // dictionaries Chinese and Japanese conversion reads, and the Chinese language model. Without
+    // them UIKit drops the input mode and falls back to English. The handwriting keyboard needs
+    // all of CoreHandwriting's models (both its CDModel-bin and hant-unicode sets, even for
+    // Simplified Chinese); without them the recognizer hands NULL to CoreFoundation, whose NULL
+    // check traps (udf) and stops the app. The word tokenizer dictionaries are not used by any
+    // keyboard.
     const OPTIONAL: &[&str] = &[
         "private/var/mobile/Library/PreinstalledAssets",
         "usr/standalone",
-        "usr/share/mecabra/ja",
         "usr/share/tokenizer",
         "System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources",
         "System/Library/PrivateFrameworks/VoiceServices.framework/RecognitionResources",
         "System/Library/PrivateFrameworks/SportsWorkout.framework",
     ];
-    if OPTIONAL.iter().any(|prefix| {
+    !OPTIONAL.iter().any(|prefix| {
         path == *prefix
             || path
                 .strip_prefix(prefix)
                 .is_some_and(|tail| tail.starts_with('/'))
-    }) {
-        return false;
-    }
-    if let Some(input) = path.strip_prefix("System/Library/TextInput/TextInput_") {
-        let bundle = input.split('/').next().unwrap();
-        return !bundle.ends_with(".bundle") || matches!(bundle, "en.bundle" | "zh.bundle");
-    }
-    true
+    })
 }
 
 fn set_modified(path: &Path, seconds: u32) -> io::Result<()> {
@@ -558,16 +553,21 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn keeps_the_chinese_keyboard_data() {
+    fn keeps_the_keyboard_data() {
         for path in [
             "System/Library/TextInput/TextInput_en.bundle/Unigrams-en_US.dat",
             "System/Library/TextInput/TextInput_zh.bundle",
             "System/Library/TextInput/TextInput_zh.bundle/TextInput_zh",
             "System/Library/TextInput/TextInput_zh.bundle/Keyboard-zh_Hans.plist",
+            "System/Library/TextInput/TextInput_ja.bundle/Keyboard-ja.plist",
+            "System/Library/TextInput/TextInput_ko.bundle/Unigrams-ko.dat",
+            "System/Library/TextInput/TextInput_fr.bundle/Unigrams-fr.dat",
+            "System/Library/TextInput/TextInput_emoji.bundle/Info.plist",
             "usr/share/mecabra",
             "usr/share/mecabra/common/reading-lookup.dat",
             "usr/share/mecabra/zh/Hans/sys.dic",
             "usr/share/mecabra/zh/Hant/sys.dic",
+            "usr/share/mecabra/ja/sys.dic",
             "System/Library/LinguisticData/zh/lm.dat",
             "System/Library/PrivateFrameworks/CoreHandwriting.framework/Info.plist",
             "System/Library/PrivateFrameworks/CoreHandwriting.framework/TNG.config",
@@ -577,11 +577,9 @@ mod tests {
             assert!(essential(Path::new(path)), "{path} was dropped");
         }
         for path in [
-            "System/Library/TextInput/TextInput_ja.bundle",
-            "System/Library/TextInput/TextInput_fr.bundle/Unigrams-fr.dat",
-            "usr/share/mecabra/ja",
-            "usr/share/mecabra/ja/sys.dic",
             "usr/share/tokenizer/ja/dicrc",
+            "usr/share/tokenizer/zh/Hans/sys.dic",
+            "usr/standalone",
         ] {
             assert!(!essential(Path::new(path)), "{path} was kept");
         }
