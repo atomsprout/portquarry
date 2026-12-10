@@ -170,12 +170,18 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
         let data = &chunk[8..8 + length];
         match &chunk[4..8] {
             b"CgBI" => cgbi = true,
-            b"IHDR" if data.len() == 13 && data[8] == 8 && data[10..] == [0, 0, 0] => {
+            b"IHDR" if data.len() == 13 && data[8] == 8 && data[10..12] == [0, 0] && data[12] <= 1 => {
                 let width = u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
                 let height = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
+                // Palette and Adam7-interlaced icons of imported apps go through the png crate.
+                if imported && !cgbi && (data[9] == 3 || data[12] == 1) {
+                    return decoded_bitmap(image, width, height);
+                }
+                if data[12] != 0 {
+                    return None;
+                }
                 let channels = match data[9] {
                     2 => 3,
-                    3 if imported && !cgbi => return indexed_bitmap(image, width, height),
                     6 => 4,
                     _ => return None,
                 };
@@ -238,7 +244,7 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
     Some(pixels)
 }
 
-fn indexed_bitmap(image: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+fn decoded_bitmap(image: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
     let square = is_square_icon(width, height);
     if !square && (width, height) != (WIDTH, HEIGHT) {
         return None;
@@ -444,5 +450,65 @@ mod tests {
         assert_eq!(&small[4..12], &[58, 0, 0, 0, 58, 0, 0, 0]);
         assert_eq!(small_pixel(29, 28), &[9, 42, 120, 128]);
         assert_eq!(small_pixel(0, 0), &[0; 4]);
+    }
+
+    /// Writes an 8-bit RGBA PNG, with Adam7 interlacing when asked, without filtering.
+    fn rgba_png(pixels: &[u8], size: usize, interlaced: bool) -> Vec<u8> {
+        use flate2::{write::ZlibEncoder, Compression};
+        const PASSES: [(usize, usize, usize, usize); 7] =
+            [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+        let passes: &[_] = if interlaced { &PASSES } else { &[(0, 0, 1, 1)] };
+        let mut raw = Vec::new();
+        for &(x0, y0, dx, dy) in passes {
+            for y in (y0..size).step_by(dy) {
+                if x0 >= size {
+                    continue;
+                }
+                raw.push(0);
+                for x in (x0..size).step_by(dx) {
+                    raw.extend_from_slice(&pixels[(y * size + x) * 4..][..4]);
+                }
+            }
+        }
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+        zlib.write_all(&raw).unwrap();
+        let compressed = zlib.finish().unwrap();
+        let mut header = Vec::new();
+        header.extend((size as u32).to_be_bytes());
+        header.extend((size as u32).to_be_bytes());
+        header.extend([8, 6, 0, 0, u8::from(interlaced)]);
+        let mut png = SIGNATURE.to_vec();
+        for (kind, data) in [(&b"IHDR"[..], header.as_slice()), (b"IDAT", &compressed), (b"IEND", &[])] {
+            png.extend((data.len() as u32).to_be_bytes());
+            let mut chunk = kind.to_vec();
+            chunk.extend_from_slice(data);
+            png.extend_from_slice(&chunk);
+            png.extend(crc32(&chunk).to_be_bytes());
+        }
+        png
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { 0xedb8_8320 ^ (crc >> 1) } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn an_interlaced_app_icon_matches_its_progressive_copy() {
+        let size = 57;
+        let pixels: Vec<u8> = (0..size * size)
+            .flat_map(|index| [(index * 7) as u8, (index * 3) as u8, (index / 13) as u8, 255])
+            .collect();
+        let progressive = bitmap(&rgba_png(&pixels, size, false), true).unwrap();
+        let interlaced = bitmap(&rgba_png(&pixels, size, true), true).unwrap();
+        assert!(interlaced == progressive, "the interlaced icon decodes differently");
+        // System icons stay on the strict path.
+        assert!(bitmap(&rgba_png(&pixels, size, true), false).is_none());
     }
 }
