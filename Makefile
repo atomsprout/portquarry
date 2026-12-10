@@ -250,6 +250,17 @@ app-switcher-kill-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-switcher-kill-smoke -- \
 		"$(FIRMWARE_ROOT)" build/app-switcher-kill
 
+# Imported games open afresh, again and again, without falling back to the Home screen (#57).
+# GAME_IPAS lists Angry Birds Rio 1.2.1 and Flappy Bird 1.2, in that order, quoted for the shell
+# if a path has spaces. GAME_ROUNDS sets the launches of each (3). PQ_SLOW_HOST=20 runs
+# the guest about 20 times slower, as on a slow phone; the games must still open.
+.PHONY: game-launch-smoke
+game-launch-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(GAME_IPAS)" || { echo "Set GAME_IPAS to AngryBirdsRio-1.2.1.ipa and FlappyBird-1.2.ipa" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-launch-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-launch $(or $(GAME_ROUNDS),3) $(GAME_IPAS)
+
 # Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
 .PHONY: spotlight-swipe-smoke
 spotlight-swipe-smoke: | build
