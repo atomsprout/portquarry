@@ -216,14 +216,14 @@ sound-probe-smoke: sound-probe
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example sound-probe-smoke -- \
 		"$(FIRMWARE_ROOT)" build/sound-probe/Payload/SoundProbe.app
 
-# SPY mouse 1.0.1's sound effects and music (#55). The game isn't in the repository:
-# make game-audio-smoke FIRMWARE_ROOT=... SPY_MOUSE_IPA=path/to/SPYmouse-1.0.1.ipa
+# SPY mouse's sound effects and music (#55). The games aren't in the repository:
+# make game-audio-smoke FIRMWARE_ROOT=... SPYMOUSE_IPAS="SPYmouse-1.0.1.ipa SPYmouse-1.1.1.ipa"
 .PHONY: game-audio-smoke
 game-audio-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
-	@test -n "$(SPY_MOUSE_IPA)" || { echo "Set SPY_MOUSE_IPA to SPY mouse 1.0.1's .ipa" >&2; exit 2; }
+	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
-		"$(FIRMWARE_ROOT)" build/game-audio "$(SPY_MOUSE_IPA)"
+		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
 # The status bar of Notes and SpringBoard's lock screen follow the host's battery.
 .PHONY: battery-smoke

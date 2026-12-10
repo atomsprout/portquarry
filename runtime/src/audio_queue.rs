@@ -168,7 +168,6 @@ impl AudioQueues {
                             .find(|(_, buffer)| buffer.host as usize == host)
                         {
                             buffer.queued = false;
-                            crate::audio_tap::record(crate::audio_tap::AudioPath::QueueBufferPlayed, id, 0, false);
                             return Some((queue.callback, [queue.context, id, address]));
                         }
                     }
@@ -230,7 +229,7 @@ impl AudioQueues {
             // ARM iOS and the host both lay out ASBD as a double followed by eight UInt32s.
             let format = read_record::<40>(memory, id)?;
             let next = self.next_queue.checked_add(1).ok_or(NO_MEMORY)?;
-            let queue = Queue::open(&format, second, third)?;
+            let queue = Queue::open(&format, second, third, self.next_queue)?;
             if !self.enabled {
                 unsafe { AudioQueueSetParameter(queue.host, VOLUME, 0.0) };
             }
@@ -480,7 +479,7 @@ struct Queue {
     callback: u32,
     context: u32,
     // A separate allocation keeps the callback context stable if its owner moves.
-    completed: Box<Mutex<VecDeque<Event>>>,
+    completed: Box<Completions>,
     running_listeners: Vec<(u32, u32)>,
     pending_listeners: VecDeque<(u32, u32)>,
     buffers: HashMap<u32, Buffer>,
@@ -492,7 +491,7 @@ struct Queue {
 }
 
 impl Queue {
-    fn open(format: &[u8; 40], callback: u32, context: u32) -> Result<Self, i32> {
+    fn open(format: &[u8; 40], callback: u32, context: u32, id: u32) -> Result<Self, i32> {
         // 'lpcm' with 16-bit integer samples; the ASBD's words are little-endian.
         let linear_pcm =
             format[8..12] == *b"mcpl" && format[12] & 1 == 0 && format[32..36] == 16u32.to_le_bytes();
@@ -501,7 +500,7 @@ impl Queue {
             host: ptr::null_mut(),
             callback,
             context,
-            completed: Box::new(Mutex::new(VecDeque::with_capacity(MAX_BUFFERS))),
+            completed: Box::new(Completions { queue: id, events: Mutex::new(VecDeque::with_capacity(MAX_BUFFERS)) }),
             running_listeners: Vec::new(),
             pending_listeners: VecDeque::new(),
             buffers: HashMap::new(),
@@ -510,7 +509,7 @@ impl Queue {
             volume: 1.0,
             linear_pcm,
         };
-        let data = (&mut *queue.completed as *mut Mutex<VecDeque<Event>>).cast();
+        let data = (&mut *queue.completed as *mut Completions).cast();
         status(unsafe {
             AudioQueueNewOutput(
                 &format,
@@ -538,7 +537,7 @@ impl Queue {
             return Err(BAD_PARAMETER);
         }
         if self.running_listeners.is_empty() {
-            let data = (&mut *self.completed as *mut Mutex<VecDeque<Event>>).cast();
+            let data = (&mut *self.completed as *mut Completions).cast();
             status(unsafe {
                 AudioQueueAddPropertyListener(self.host, property, running_changed, data)
             })?;
@@ -802,15 +801,33 @@ enum Event {
     RunningChanged,
 }
 
+/// What the host reported for one queue, for its worker to pass on to the guest.
+#[derive(Default)]
+struct Completions {
+    /// The guest's ID for the queue.
+    queue: u32,
+    events: Mutex<VecDeque<Event>>,
+}
+
+impl std::ops::Deref for Completions {
+    type Target = Mutex<VecDeque<Event>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.events
+    }
+}
+
 unsafe extern "C" fn completed(context: *mut c_void, _: HostQueue, buffer: HostBuffer) {
-    let completed = &*context.cast::<Mutex<VecDeque<Event>>>();
+    let completed = &*context.cast::<Completions>();
+    // When the host finished it, which is when a queue the guest refills too late runs dry.
+    crate::audio_tap::record(crate::audio_tap::AudioPath::QueueBufferPlayed, completed.queue, 0, false);
     if let Ok(mut queue) = completed.lock() {
         queue.push_back(Event::Buffer(buffer as usize));
     }
 }
 
 unsafe extern "C" fn running_changed(context: *mut c_void, _: HostQueue, _: u32) {
-    let completed = &*context.cast::<Mutex<VecDeque<Event>>>();
+    let completed = &*context.cast::<Completions>();
     if let Ok(mut queue) = completed.lock() {
         if !queue
             .iter()

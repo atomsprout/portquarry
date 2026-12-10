@@ -14,7 +14,7 @@ pub enum AudioPath {
     OpenAlPlay,
     /// An AudioQueue buffer was queued for the host, from AudioQueue itself or AVAudioPlayer.
     QueueBuffer,
-    /// The host finished playing an AudioQueue buffer.
+    /// The host finished playing an AudioQueue buffer, recorded as it does.
     QueueBufferPlayed,
 }
 
