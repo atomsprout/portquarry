@@ -84,6 +84,14 @@ impl Device {
         self.run(Duration::from_millis(1500))
     }
 
+    /// Presses Home twice in quick succession, which opens the multitasking bar on the Home screen.
+    pub fn double_home(&mut self) -> io::Result<()> {
+        self.session.return_home()?;
+        self.run(Duration::from_millis(200))?;
+        self.session.return_home()?;
+        self.run(Duration::from_millis(1500))
+    }
+
     pub fn save(&self, name: &str) -> io::Result<()> {
         let Some(frame) = &self.frame else { return Ok(()) };
         let mut file = BufWriter::new(File::create(self.output.join(format!("{name}.ppm")))?);

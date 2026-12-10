@@ -820,6 +820,17 @@ impl Process {
         Ok(true)
     }
 
+    /// The suspended application SpringBoard ended since the last call, as it does when one is
+    /// closed in the multitasking bar. SpringBoard already heard that it exited.
+    pub fn take_workspace_termination(&mut self) -> Option<String> {
+        self.mach.workspace_termination()
+    }
+
+    /// The bundle SpringBoard opened this application as.
+    pub fn workspace_bundle(&self) -> Option<&str> {
+        self.workspace_bundle.as_deref()
+    }
+
     /// Whether the application stays in memory after Home, as its property list says.
     pub fn can_be_suspended(&self) -> bool {
         self.workspace_bundle.is_some()

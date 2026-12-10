@@ -116,7 +116,7 @@ The app starts on the original Lock Screen. Slide to unlock, tap an icon to open
 
 The Rust session forwards touches to the foreground guest. Settings, Safari, and Photos in the gear menu share the current Home Screen session, preserving its unlock state and page when you return. Touches are delivered while the guest is running, and moves during a drag are combined until the guest has drawn the previous one.
 
-After you press Home, the most recent app stays suspended in memory. Tapping its icon again returns to the screen you left. Opening a different app or a shortcut from the gear menu closes the suspended one, as does a low-memory warning from the host. Apps that declare `UIApplicationExitsOnSuspend` always start again. `make app-resume-smoke FIRMWARE_ROOT=…` verifies this on macOS.
+After you press Home, the most recent app stays suspended in memory. Tapping its icon again returns to the screen you left. Opening a different app or a shortcut from the gear menu closes the suspended one, as does a low-memory warning from the host. Apps that declare `UIApplicationExitsOnSuspend` always start again. Double-press Home to show the multitasking bar; holding an icon there and tapping its red minus ends that app, so it starts afresh next time. `make app-resume-smoke FIRMWARE_ROOT=…` and `make app-switcher-kill-smoke FIRMWARE_ROOT=…` verify this on macOS.
 
 Rendering pauses while the host is in the background and resumes in the foreground. SpringBoard restarts when you quit and relaunch the host. [Device performance results](compatibility.md#portquarry-023-performance-retest)
 
