@@ -630,6 +630,12 @@ impl GuestSession {
             };
             capture(&mut self.process, budget, timeout, stdout, stderr, false)
         };
+        if let Some(bundle) = self.process.take_workspace_termination() {
+            // Closed in the multitasking bar: the next launch starts it afresh.
+            if self.suspended.as_ref().is_some_and(|app| app.process.workspace_bundle() == Some(bundle.as_str())) {
+                self.suspended = None;
+            }
+        }
         if self.foreground.is_none() && self.process.workspace_launch_pending() {
             self.resume_suspended()?;
         }

@@ -1,8 +1,9 @@
 use super::{xpc, Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT};
 use crate::macho::word;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const SERVICE: &[u8] = b"com.apple.backboard.workspaceserverconnection";
+const SYSTEM_SERVICE: &[u8] = b"com.apple.backboard.systemservices";
 const SPRINGBOARD: &[u8] = b"com.apple.springboard";
 const NULL: [u8; 4] = xpc::NULL.to_le_bytes();
 
@@ -22,10 +23,15 @@ pub(crate) struct Launch {
 
 pub(super) struct Workspace {
     manager: u32,
+    /// backboardd's system services, which SpringBoard asks to end applications.
+    system: u32,
+    system_clients: HashSet<u32>,
     clients: HashMap<u32, Client>,
     pending: Option<Launch>,
     foreground: Option<(u32, String)>,
     retired: Option<(u32, String)>,
+    /// An application SpringBoard ended while it was suspended. The host lets its process go.
+    terminated: Option<String>,
     handoffs: HashMap<u32, Handoff>,
 }
 
@@ -38,11 +44,14 @@ struct Handoff {
 impl Workspace {
     pub(super) fn owns(&self, port: u32) -> bool {
         port == self.manager
+            || port == self.system
+            || self.system_clients.contains(&port)
             || self.clients.contains_key(&port)
             || self.handoffs.contains_key(&port)
     }
 
     pub(super) fn remove_port(&mut self, port: u32) -> Vec<(u32, u32)> {
+        self.system_clients.remove(&port);
         self.clients
             .retain(|channel, client| *channel != port && client.receiver != port);
         if self
@@ -84,12 +93,17 @@ impl Mach {
     pub(crate) fn install_workspace(&mut self) -> Option<()> {
         let manager = self.allocate_name()?;
         self.services.insert(SERVICE.to_vec(), manager);
+        let system = self.allocate_name()?;
+        self.services.insert(SYSTEM_SERVICE.to_vec(), system);
         self.workspace = Some(Workspace {
             manager,
+            system,
+            system_clients: HashSet::new(),
             clients: HashMap::new(),
             pending: None,
             foreground: None,
             retired: None,
+            terminated: None,
             handoffs: HashMap::new(),
         });
         Some(())
@@ -130,6 +144,25 @@ impl Mach {
                 },
             );
             return Ok(());
+        }
+        if self.workspace.as_ref().unwrap().system == destination {
+            if (bits, local, id) != (0x80000013, 0, xpc::CONNECT) {
+                return Err(SEND_INVALID_DATA);
+            }
+            // SpringBoard sends nothing that needs an answer, so its receiver is not kept.
+            let (channel, _) = self.open_xpc_channel(data)?;
+            self.workspace.as_mut().unwrap().system_clients.insert(channel);
+            return Ok(());
+        }
+        if self.workspace.as_ref().unwrap().system_clients.contains(&destination) {
+            if (bits, local, id) != (0x13, 0, xpc::MESSAGE) {
+                return Err(SEND_INVALID_DATA);
+            }
+            // libxpc stops SpringBoard if this send fails, so only malformed requests fail.
+            return match terminated_application(data)? {
+                Some(bundle) => self.workspace_terminate(&bundle),
+                None => Ok(()),
+            };
         }
         let (null_send_right, data) = match (bits, local, id) {
             (0x13, 0, xpc::MESSAGE) => (false, data),
@@ -260,6 +293,32 @@ impl Mach {
         }
         workspace.pending = Some(launch);
         Ok(())
+    }
+
+    /// `BKSTerminateApplicationForReasonAndReportWithDescription`, which SpringBoard calls when an
+    /// app is closed in the multitasking bar. Only the suspended app can be asked for here: the
+    /// bar leaves out the one in front, and others have already exited.
+    fn workspace_terminate(&mut self, bundle: &str) -> Result<(), u32> {
+        let workspace = self.workspace.as_ref().unwrap();
+        let Some(channel) = workspace.retired.as_ref()
+            .filter(|(_, retired)| retired == bundle)
+            .map(|(channel, _)| *channel)
+        else {
+            return Ok(());
+        };
+        // A failed send would stop SpringBoard. With its queue full, the exit is reported when
+        // the next application opens, as after the host released the suspended one.
+        if self.workspace_receiver(channel, 1).is_ok() {
+            self.workspace_report_exit(channel, &xpc::string(bundle.as_bytes()), 0, false)?;
+            self.workspace.as_mut().unwrap().retired = None;
+        }
+        self.workspace.as_mut().unwrap().terminated = Some(bundle.to_owned());
+        Ok(())
+    }
+
+    /// The application SpringBoard ended since the last call, if any.
+    pub(crate) fn workspace_termination(&mut self) -> Option<String> {
+        self.workspace.as_mut()?.terminated.take()
     }
 
     pub(crate) fn workspace_launch_requested(&mut self) -> Option<Launch> {
@@ -566,6 +625,44 @@ impl Mach {
 
 type Fields<'a> = BTreeMap<&'a [u8], &'a [u8]>;
 
+/// The bundle of `-[BKSSystemServicesServer client:terminateApplication:forReason:andReport:
+/// withDescription:]`, sent as an XPC invocation with the client proxy as its first argument.
+/// The other request of the service ends a group of applications; it is not used to close one,
+/// and nothing here ends for it.
+fn terminated_application(data: &[u8]) -> Result<Option<String>, u32> {
+    let fields = xpc::Dictionary::from_message(data)?.fields();
+    if fields.len() != 2 {
+        return Err(SEND_INVALID_DATA);
+    }
+    match xpc::text(field(&fields, b"XPCMessageSelectorNameKey"))? {
+        b"client:terminateApplication:forReason:andReport:withDescription:" => (),
+        b"client:terminateApplicationGroup:forReason:andReport:withDescription:" => return Ok(None),
+        _ => return Err(SEND_INVALID_DATA),
+    }
+    let arguments = xpc::items(field(&fields, b"XPCMessageArgumentsKey"))?;
+    let [_, bundle, _, _, _] = arguments.as_slice() else {
+        return Err(SEND_INVALID_DATA);
+    };
+    let argument = xpc::Dictionary::from_cell(bundle)?.fields();
+    if field(&argument, b"XPCArgumentTypeKey") != xpc::string(b"@") {
+        return Err(SEND_INVALID_DATA);
+    }
+    // NSXPCCoder puts an encoded object in an array of one.
+    let [string] = xpc::items(field(&argument, b"XPCArgumentValueKey"))?[..] else {
+        return Err(SEND_INVALID_DATA);
+    };
+    let string = xpc::Dictionary::from_cell(string)?.fields();
+    let bytes = field(&string, b"NS.bytes");
+    if field(&string, b"__XPCCoderClassKey") != xpc::string(b"NSString")
+        || bytes.len() < 8
+        || word(bytes, 0) != xpc::DATA
+    {
+        return Err(SEND_INVALID_DATA);
+    }
+    let bundle = bytes[8..].get(..word(bytes, 4) as usize).ok_or(SEND_INVALID_DATA)?;
+    String::from_utf8(bundle.to_vec()).map(Some).map_err(|_| SEND_INVALID_DATA)
+}
+
 fn field<'a>(fields: &Fields<'a>, key: &[u8]) -> &'a [u8] {
     fields.get(key).copied().unwrap_or(&NULL)
 }
@@ -589,6 +686,71 @@ fn optional_object<'a>(data: &'a [u8], class: &[u8]) -> Result<Option<Fields<'a>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn argument(kind: &[u8], value: &[u8]) -> Vec<u8> {
+        xpc::dictionary(&[(b"XPCArgumentValueKey", value), (b"XPCArgumentTypeKey", &xpc::string(kind))])
+    }
+
+    fn ns_string(text: &[u8]) -> Vec<u8> {
+        let value = xpc::dictionary(&[
+            (b"__XPCCoderClassKey", &xpc::string(b"NSString")),
+            (b"NS.bytes", &xpc::data(text)),
+        ]);
+        argument(b"@", &xpc::array(&[&value]))
+    }
+
+    /// What SpringBoard sends when Settings is closed in the multitasking bar.
+    fn termination(selector: &[u8], bundle: &[u8]) -> Vec<u8> {
+        let arguments = [
+            argument(b"@", &xpc::string(b"xpc_value_self_proxy")),
+            ns_string(bundle),
+            argument(b"i", &xpc::integer(1)),
+            argument(b"c", &xpc::integer(0)),
+            ns_string(b"killed from app switcher"),
+        ];
+        let arguments: Vec<&[u8]> = arguments.iter().map(Vec::as_slice).collect();
+        xpc::message(&[
+            (b"XPCMessageSelectorNameKey", &xpc::string(selector)),
+            (b"XPCMessageArgumentsKey", &xpc::array(&arguments)),
+        ])
+    }
+
+    const TERMINATE: &[u8] = b"client:terminateApplication:forReason:andReport:withDescription:";
+
+    #[test]
+    fn reads_the_application_springboard_terminates() {
+        assert_eq!(
+            terminated_application(&termination(TERMINATE, b"com.apple.Preferences")),
+            Ok(Some("com.apple.Preferences".to_owned()))
+        );
+        let group = b"client:terminateApplicationGroup:forReason:andReport:withDescription:";
+        assert_eq!(terminated_application(&termination(group, b"x")), Ok(None));
+        assert_eq!(terminated_application(&termination(b"client:open:", b"x")), Err(SEND_INVALID_DATA));
+    }
+
+    #[test]
+    fn a_terminated_suspended_application_exits_and_does_not_resume() {
+        let mut mach = Mach::new(true);
+        mach.install_workspace().unwrap();
+        let channel = mach.allocate_receive().unwrap();
+        let receiver = mach.allocate_receive().unwrap();
+        let workspace = mach.workspace.as_mut().unwrap();
+        workspace.clients.insert(channel, Client { receiver, registered: true, ..Client::default() });
+        workspace.retired = Some((channel, "com.apple.Preferences".to_owned()));
+        // Another bundle, such as one that already exited, changes nothing.
+        mach.workspace_terminate("com.apple.mobilenotes").unwrap();
+        assert!(mach.replies[&receiver].messages.is_empty());
+        assert_eq!(mach.workspace_termination(), None);
+        mach.workspace_terminate("com.apple.Preferences").unwrap();
+        // SpringBoard hears that it exited, and the host that it can let the process go.
+        assert_eq!(mach.replies[&receiver].messages.len(), 1);
+        assert_eq!(mach.workspace_termination().as_deref(), Some("com.apple.Preferences"));
+        assert_eq!(mach.workspace_termination(), None);
+        mach.workspace.as_mut().unwrap().pending =
+            Some(Launch { channel, bundle: "com.apple.Preferences".to_owned(), token: Vec::new() });
+        assert!(mach.workspace_resume_requested("com.apple.Preferences").is_none());
+        assert!(mach.workspace_launch_pending());
+    }
 
     #[test]
     fn only_the_application_suspended_last_resumes() {
