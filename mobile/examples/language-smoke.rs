@@ -39,16 +39,20 @@ fn main() -> io::Result<()> {
         device.tap(point)?;
         device.run(Duration::from_secs(2))?;
         if scroll {
-            // The language list stops with 简体中文 in its third row.
+            // The General list flicks to International; the language list is dragged without
+            // momentum, which leaves 简体中文 in its second row from the bottom.
             let end = (160.0, if point.1 == 97.0 { 120.0 } else { 100.0 });
-            device.drag((160.0, 420.0), end, 20)?;
-            device.run(Duration::from_millis(200))?;
+            // Small steps and a still finger: where scrolling starts and where it stops
+            // vary by less than a row.
+            let language_list = point.1 == 97.0;
+            device.drag((160.0, 420.0), end, if language_list { 100 } else { 20 })?;
+            device.run(Duration::from_millis(if language_list { 600 } else { 200 }))?;
             device.touch(portquarry_runtime::TouchPhase::Up, end);
             device.run(Duration::from_secs(2))?;
         }
     }
     device.save("languages")?;
-    device.tap((160.0, 182.0))?;
+    device.tap((160.0, 422.0))?;
     device.run(Duration::from_secs(1))?;
     device.tap((289.0, 41.0))?;
 
