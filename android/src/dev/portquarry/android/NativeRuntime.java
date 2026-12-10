@@ -17,8 +17,14 @@ final class NativeRuntime {
     static native void nativeImport(int fd, String destination) throws IOException;
     static native void nativeInstallIpsw(int fd, String key, String destination, String scratch,
                                          InstallProgress progress) throws IOException;
-    static native void nativeOpenHome(String firmwareRoot, String archive, String scratch, String data,
-                                      boolean network) throws IOException;
+    static native void nativeOpenHome(String firmwareRoot, String[] archives, String scratch, String data,
+                                      String documents, boolean network) throws IOException;
+    /** Adds an imported app to the running Home screen. */
+    static native void nativeInstallApplication(String archive, String scratch, String documents) throws IOException;
+    /** Takes an imported app off the running Home screen; false when it was not on it. */
+    static native boolean nativeUninstallApplication(String archive) throws IOException;
+    /** The imported app SpringBoard was asked to delete, or null. */
+    static native String nativeTakeApplicationRemoval();
     static native boolean nativeOpenApplication(String firmwareRoot, int fd, String scratch,
                                                 String data, boolean network) throws IOException;
     static native void nativeOpenSystemApp(String firmwareRoot, String data, String identifier,

@@ -1,5 +1,5 @@
 use crate::{install_firmware, ipsw, GuestSession, InstallStage};
-use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString, JValue};
+use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong};
 use jni::JNIEnv;
 use portquarry_runtime::{CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
@@ -97,22 +97,33 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenHome(
     mut env: JNIEnv,
     _: JClass,
     root: JString,
-    archive: JString,
+    archives: JObjectArray,
     scratch: JString,
     data: JString,
+    documents: JString,
     network: jboolean,
 ) {
     let result = (|| {
         let root = string(&mut env, &root)?;
-        let archive = string(&mut env, &archive)?;
         let scratch = string(&mut env, &scratch)?;
         let data = string(&mut env, &data)?;
-        let guest = GuestSession::open_home(
+        let documents = string(&mut env, &documents)?;
+        let count = env.get_array_length(&archives).map_err(io::Error::other)?;
+        if !(0..=4096).contains(&count) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid guest application list"));
+        }
+        let mut applications = Vec::new();
+        for index in 0..count {
+            let item = JString::from(env.get_object_array_element(&archives, index).map_err(io::Error::other)?);
+            applications.push(PathBuf::from(string(&mut env, &item)?));
+        }
+        let guest = GuestSession::open_home_with_documents(
             Path::new(&root),
             Path::new(&data),
             Path::new(&scratch),
-            &[PathBuf::from(archive)],
+            &applications,
             network != 0,
+            Some(Path::new(&documents)),
         )?;
         crate::host_touch::connect(Some(guest.touch_inbox()));
         SESSION.with(|session| session.replace(Some(guest)));
@@ -497,6 +508,64 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeReturnHome(
             0
         }
     }
+}
+
+/// Adds an imported app to the running Home screen.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeInstallApplication(
+    mut env: JNIEnv,
+    _: JClass,
+    archive: JString,
+    scratch: JString,
+    documents: JString,
+) {
+    let result = (|| {
+        let archive = string(&mut env, &archive)?;
+        let scratch = string(&mut env, &scratch)?;
+        let documents = string(&mut env, &documents)?;
+        SESSION.with(|session| match session.borrow_mut().as_mut() {
+            Some(guest) => guest
+                .install_application(Path::new(&archive), Path::new(&scratch), Some(Path::new(&documents)))
+                .map(drop),
+            None => Err(io::Error::other("no guest is running")),
+        })
+    })();
+    if let Err(error) = result {
+        report(&mut env, error);
+    }
+}
+
+/// Takes the app imported from `archive` off the running Home screen.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeUninstallApplication(
+    mut env: JNIEnv,
+    _: JClass,
+    archive: JString,
+) -> jboolean {
+    let result = string(&mut env, &archive).and_then(|archive| {
+        SESSION.with(|session| match session.borrow_mut().as_mut() {
+            Some(guest) => guest.uninstall_imported_application(Path::new(&archive)),
+            None => Ok(false),
+        })
+    });
+    match result {
+        Ok(removed) => jboolean::from(removed),
+        Err(error) => {
+            report(&mut env, error);
+            0
+        }
+    }
+}
+
+/// The imported app the user asked SpringBoard to delete, or null.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTakeApplicationRemoval<'local>(
+    env: JNIEnv<'local>,
+    _: JClass,
+) -> JString<'local> {
+    let path = SESSION.with(|session| session.borrow_mut().as_mut().and_then(GuestSession::take_application_removal));
+    path.and_then(|path| path.to_str().and_then(|path| env.new_string(path).ok()))
+        .unwrap_or_else(|| JString::from(JObject::null()))
 }
 
 #[no_mangle]
