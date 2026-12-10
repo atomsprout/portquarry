@@ -112,7 +112,7 @@ $(GUEST): build/abi-probe.o
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
 	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
-	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke
+	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -256,6 +256,14 @@ spotlight-swipe-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spotlight-swipe-smoke -- \
 		"$(FIRMWARE_ROOT)" build/spotlight-swipe
+
+# Picking another Region Format in Settings reaches the running Home screen, whose clock
+# turns to the region's 24-hour time.
+.PHONY: region-smoke
+region-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example region-smoke -- \
+		"$(FIRMWARE_ROOT)" build/region
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke

@@ -32,6 +32,8 @@ fn main() -> io::Result<()> {
     save_frame(output, "calendar-open", &opened)?;
     render_for(&mut app, Duration::from_secs(3))?;
     tap(&mut app, 296.0, 41.0)?;
+    // A new event starts at the next full hour, which is tomorrow from 23:00 on.
+    let tomorrow = local_hour() == 23;
     let sheet = expect_frame(&mut app, Duration::from_secs(60), |frame| {
         // The sheet's grey-blue grouped background along the left edge.
         count(frame, [0, 180, 20, 900], |[r, _, b]| b > r + 8 && r > 170 && r < 225) > 8000
@@ -45,6 +47,12 @@ fn main() -> io::Result<()> {
     type_hi(&mut app)?;
     render_for(&mut app, Duration::from_secs(2))?;
     tap(&mut app, 296.0, 41.0)?;
+    if tomorrow {
+        expect_frame(&mut app, Duration::from_secs(60), |frame| !shows_keyboard(frame))?;
+        render_for(&mut app, Duration::from_secs(2))?;
+        // The day view's next-day arrow.
+        tap(&mut app, 293.0, 87.0)?;
+    }
     let saved = expect_frame(&mut app, Duration::from_secs(60), |frame| {
         // The new event's light blue block in the day view.
         !shows_keyboard(frame)
@@ -174,6 +182,16 @@ fn tap(app: &mut Process, x: f32, y: f32) -> io::Result<()> {
         return Err(io::Error::other("the app did not accept touch up"));
     }
     Ok(())
+}
+
+/// The host's local hour, which is the guest's: the guest follows the host's time zone.
+fn local_hour() -> i32 {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
+    if unsafe { libc::localtime_r(&now, &mut local) }.is_null() {
+        return 0;
+    }
+    local.tm_hour
 }
 
 fn shows_keyboard(frame: &DisplayFrame) -> bool {
