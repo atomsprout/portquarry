@@ -731,6 +731,12 @@ impl Mach {
         self.deallocate_send(TASK_PORT, port);
     }
 
+    pub(crate) fn new_semaphore(&mut self, initial: u32) -> Option<u32> {
+        let port = self.allocate_name()?;
+        self.semaphores.insert(port, initial);
+        Some(self.issue_send(port))
+    }
+
     pub(crate) fn has_semaphore(&self, port: u32) -> bool {
         self.semaphores.contains_key(&port)
     }

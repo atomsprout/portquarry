@@ -67,6 +67,12 @@ pub(crate) fn bsd_call(
     wait(mach, port, duration, true)
 }
 
+/// `sem_wait` (no timeout) or `sem_trywait` (zero timeout) on a named semaphore.
+pub(crate) fn posix_wait(mach: &mut Mach, port: u32, try_only: bool) -> Result<Action, u32> {
+    wait(mach, port, try_only.then_some(Duration::ZERO), true)
+        .map_err(|error| if error == ETIMEDOUT { 35 } else { error }) // EAGAIN
+}
+
 pub(crate) fn signal(
     mach: &mut Mach,
     scheduler: &mut Scheduler,
