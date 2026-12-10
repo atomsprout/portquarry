@@ -139,6 +139,11 @@ struct SettingsView: View {
                     Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
                     Text(firmware.path.hasPrefix(session.support.path) ? "Installed in this app" : firmware.lastPathComponent)
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    if !GuestSession.hasChineseInput(firmware) {
+                        Label("Installed by an older PortQuarry without the Chinese keyboards. With iOS 6 set to Chinese, typing doesn't work. Install the firmware again below to add them.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                 } else {
                     Label("Not installed", systemImage: "arrow.down.circle")
                 }

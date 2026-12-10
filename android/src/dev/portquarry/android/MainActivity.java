@@ -350,6 +350,17 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams versionPosition = new LinearLayout.LayoutParams(-1, -2);
         versionPosition.topMargin = dp(3);
         panel.addView(version, versionPosition);
+        File installed = firmwareRoot();
+        if (installed != null && !new File(installed, "System/Library/TextInput/TextInput_zh.bundle").isDirectory()) {
+            // Firmware installed before 0.5.33 left out the Chinese keyboards, which iOS 6 needs
+            // to type at all once its language is Chinese.
+            TextView chinese = text(13, 0xFFFFA726, false);
+            chinese.setText("Installed by an older PortQuarry without the Chinese keyboards. With iOS 6 set "
+                + "to Chinese, typing doesn't work. Use Replace Firmware… with the iOS 6.0 file to add them.");
+            LinearLayout.LayoutParams chinesePosition = new LinearLayout.LayoutParams(-1, -2);
+            chinesePosition.topMargin = dp(6);
+            panel.addView(chinese, chinesePosition);
+        }
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);

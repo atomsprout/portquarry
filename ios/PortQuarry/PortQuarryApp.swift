@@ -128,6 +128,12 @@ struct ContentView: View {
                     }
                     return
                 }
+            } else if environment["PQ_AUTOINSTALL"] == "replace", let firmware = session.firmware,
+                      !GuestSession.hasChineseInput(firmware), !installer.isWorking,
+                      let package = session.firmwarePackages.first {
+                // Lets device checks bring firmware from before 0.5.33 up to date, as Install does.
+                installer.install(package: package, removeWhenDone: false)
+                return
             }
             autorunDone = true
             if let script = environment["PQ_SCRIPT"] { session.runScript(script, network: network, sound: sound) }
