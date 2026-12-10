@@ -99,6 +99,25 @@ pub(super) fn text(cell: &[u8]) -> Result<&[u8], u32> {
         .ok_or(SEND_INVALID_DATA)
 }
 
+/// The cells of an array.
+pub(super) fn items(cell: &[u8]) -> Result<Vec<&[u8]>, u32> {
+    if cell.len() < 12 || word(cell, 0) != ARRAY || word(cell, 4) as usize != cell.len() - 8 || word(cell, 8) > 128 {
+        return Err(SEND_INVALID_DATA);
+    }
+    let mut remaining = &cell[12..];
+    let mut items = Vec::new();
+    for _ in 0..word(cell, 8) {
+        let length = cell_length(remaining).ok_or(SEND_INVALID_DATA)?;
+        let (item, rest) = remaining.split_at_checked(length).ok_or(SEND_INVALID_DATA)?;
+        items.push(item);
+        remaining = rest;
+    }
+    if !remaining.is_empty() {
+        return Err(SEND_INVALID_DATA);
+    }
+    Ok(items)
+}
+
 pub(super) fn boolean(value: bool) -> [u8; 8] {
     let mut cell = [0; 8];
     cell[..4].copy_from_slice(&BOOL.to_le_bytes());
@@ -188,6 +207,7 @@ impl Mach {
                     || self.web_bookmarks.as_ref().is_some_and(|service| service.owns(port))
                     || self.search.as_ref().is_some_and(|service| service.owns(port))
                     || self.distnote.as_ref().is_some_and(|service| service.owns(port))
+                    || self.locationd.as_ref().is_some_and(|service| service.owns(port))
                     || self
                         .workspace
                         .as_ref()

@@ -21,6 +21,7 @@ use crate::{calendar, checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -34,6 +35,9 @@ const STACK_BASE: u32 = STACK_TOP - STACK_SIZE;
 const MAX_SEGMENT_SIZE: u32 = 128 * 1024 * 1024;
 pub(crate) const PID: u32 = 42;
 const THREAD_QUANTUM: u64 = 250_000;
+/// How long a Mach send without a timeout waits for room in a full queue. XNU waits forever, but
+/// a port that nothing in the runtime receives from must not hang the thread for good.
+const BLOCKED_SEND_LIMIT: Duration = Duration::from_secs(2);
 const PRIO_DARWIN_THREAD: u32 = 3;
 const PRIO_DARWIN_PROCESS: u32 = 4;
 const PRIO_DARWIN_BG: u32 = 0x1000;
@@ -235,6 +239,8 @@ pub struct Process {
     fmod_output: Option<crate::fmod_output::FmodOutput>,
     ui_sounds: crate::ui_sound::UiSounds,
     sound_enabled: bool,
+    /// When each thread whose Mach message waits for room in a full queue first tried to send it.
+    blocked_sends: HashMap<u32, Instant>,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
     scheduler: Scheduler,
@@ -260,6 +266,7 @@ pub struct Process {
     guest_pvrtc: bool,
     network_online: bool,
     parked: bool,
+    exited: bool,
 }
 
 struct CalendarSession {
@@ -374,6 +381,8 @@ impl Process {
                 }
                 mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
+                mach.install_locationd()
+                    .ok_or_else(|| io::Error::other("cannot register the location daemon"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
                     mach.install_offline_configd().ok_or_else(|| {
                         io::Error::other("cannot register the guest configuration store")
@@ -514,6 +523,7 @@ impl Process {
             fmod_output,
             ui_sounds: crate::ui_sound::UiSounds::new(true),
             sound_enabled: true,
+            blocked_sends: HashMap::new(),
             firmware,
             cache: None,
             scheduler,
@@ -539,6 +549,7 @@ impl Process {
             guest_pvrtc,
             network_online,
             parked: false,
+            exited: false,
         })
     }
 
@@ -577,6 +588,7 @@ impl Process {
                 accelerometer: self.accelerometer_interval(),
                 gyro: self.gyro_interval(),
                 magnetometer: self.magnetometer_interval(),
+                heading: self.heading_interval(),
             };
             let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
@@ -587,6 +599,9 @@ impl Process {
             }
             if let Some(field) = motion.magnetic_field {
                 self.input.set_magnetic_field(field);
+            }
+            if let Some(field) = motion.calibrated_field {
+                self.input.set_calibrated_field(field);
             }
             self.input.set_orientation(motion.orientation);
             if let Some(battery) = motion.battery {
@@ -621,7 +636,8 @@ impl Process {
     pub fn accelerometer_interval(&self) -> Option<Duration> {
         let uikit = self.mach.accelerometer_interval();
         let motion = self.mach.hid_interval(crate::mach::Sensor::Accelerometer);
-        uikit.into_iter().chain(motion).min()
+        // Headings use the accelerometer to know which way is down.
+        uikit.into_iter().chain(motion).chain(self.mach.heading_interval()).min()
     }
 
     /// How often the guest wants gyroscope readings, if at all.
@@ -634,9 +650,22 @@ impl Process {
         self.input.set_magnetic_field(field);
     }
 
-    /// How often the guest wants magnetometer readings, if at all.
+    /// How often the guest wants magnetometer readings, for Core Motion or for headings from
+    /// Core Location, if at all.
     pub fn magnetometer_interval(&self) -> Option<Duration> {
-        self.mach.hid_interval(crate::mach::Sensor::Compass)
+        let motion = self.mach.hid_interval(crate::mach::Sensor::Compass);
+        motion.into_iter().chain(self.mach.heading_interval()).min()
+    }
+
+    /// The magnetometer's reading with the device's own magnetism taken out, for headings from
+    /// Core Location. Without it, headings use the raw reading.
+    pub fn set_calibrated_magnetic_field(&mut self, field: [f32; 3]) {
+        self.input.set_calibrated_field(field);
+    }
+
+    /// How often the guest wants headings from Core Location, if at all.
+    pub fn heading_interval(&self) -> Option<Duration> {
+        self.mach.heading_interval()
     }
 
     pub fn cancel_touch(&mut self) {
@@ -710,6 +739,13 @@ impl Process {
             snapshot.frame = frame;
         }
         self.input.press_home();
+    }
+
+    /// Carries the system-wide notifications `app` posted to this process, as notifyd would.
+    pub fn hear_system_notifications(&mut self, app: &mut Self) {
+        for name in app.mach.take_system_notifications() {
+            self.mach.publish_notification(&name);
+        }
     }
 
     pub fn workspace_application_active(&self) -> bool {
@@ -913,6 +949,17 @@ impl Process {
         self.mach.workspace_resumed(launch).map_err(workspace_error)?;
         app.set_sound(self.sound_enabled);
         Ok(true)
+    }
+
+    /// The suspended application SpringBoard ended since the last call, as it does when one is
+    /// closed in the multitasking bar. SpringBoard already heard that it exited.
+    pub fn take_workspace_termination(&mut self) -> Option<String> {
+        self.mach.workspace_termination()
+    }
+
+    /// The bundle SpringBoard opened this application as.
+    pub fn workspace_bundle(&self) -> Option<&str> {
+        self.workspace_bundle.as_deref()
     }
 
     /// Whether the application stays in memory after Home, as its property list says.
@@ -1476,9 +1523,8 @@ impl Process {
         firmware.validate_ios6_window_server_cache()?;
         if let Some(snapshot) = &mut self.workspace_snapshot {
             snapshot.install(&mut self.cpu, &mut self.vm)?;
-            if firmware.has_managed_applications() {
-                self.springboard_uninstall = Some(SpringBoardUninstall::install(&mut self.cpu, &mut self.vm)?);
-            }
+            // Also with no imported app yet: one can be added while SpringBoard runs.
+            self.springboard_uninstall = Some(SpringBoardUninstall::install(&mut self.cpu, &mut self.vm)?);
         }
         self.mach.declare_service(WINDOW_SERVER.to_vec());
         self.mach.declare_service(b"PurpleSystemAppPort".to_vec());
@@ -1605,6 +1651,31 @@ impl Process {
     }
 
     fn run_until(
+        &mut self,
+        limit: u64,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+        boundary: Boundary<'_>,
+    ) -> io::Result<Completion> {
+        let completion = self.run_until_stop(limit, stdout, stderr, trace, boundary);
+        if matches!(completion, Ok(Completion::Exit(_))) {
+            self.exited = true;
+        }
+        completion
+    }
+
+    /// Whether the guest has ended its process, as SpringBoard does to relaunch itself.
+    pub fn has_exited(&self) -> bool {
+        self.exited
+    }
+
+    /// The firmware and data volume this process runs on, with the apps mounted into it.
+    pub fn firmware(&self) -> Option<&Firmware> {
+        self.firmware.as_ref()
+    }
+
+    fn run_until_stop(
         &mut self,
         limit: u64,
         stdout: &mut dyn Write,
@@ -2122,14 +2193,40 @@ impl Process {
                     )
                 } else if number == -31 {
                     let running = self.cpu.st;
-                    match self.mach.message(
+                    let thread = self.scheduler.current.port;
+                    let result = self.mach.message(
                         registers[..6].try_into().unwrap(),
                         &mut self.cpu.mem,
                         &mut self.vm,
                         |port| self.scheduler.thread_state(port, running),
-                    ) {
+                    );
+                    let first_try = match result {
+                        MessageResult::SendFull { .. } => {
+                            *self.blocked_sends.entry(thread).or_insert_with(Instant::now)
+                        }
+                        _ => self.blocked_sends.remove(&thread).unwrap_or_else(Instant::now),
+                    };
+                    match result {
                         MessageResult::Complete(status) => (status, Action::Continue),
                         MessageResult::Pending(wait) => (0, Action::WaitMach(wait)),
+                        // Core Animation sends every layer tree commit this way. Failing the
+                        // send would drop the commit, and the screen would keep the last state
+                        // the render server saw, such as a page halfway through scrolling.
+                        MessageResult::SendFull { timeout } => {
+                            if first_try.elapsed() >= timeout.unwrap_or(BLOCKED_SEND_LIMIT) {
+                                self.blocked_sends.remove(&thread);
+                                (crate::mach::SEND_TIMED_OUT, Action::Continue)
+                            } else {
+                                // Run the call again once the receiver has had a chance to run.
+                                self.cpu.st.r[15] -= if self.cpu.st.thumb { 2 } else { 4 };
+                                let action = if self.scheduler.has_runnable() {
+                                    Action::Yield
+                                } else {
+                                    Action::SleepUntil(Instant::now() + Duration::from_millis(1))
+                                };
+                                (registers[0], action)
+                            }
+                        }
                     }
                 } else {
                     let result = self
@@ -2824,6 +2921,7 @@ impl Process {
             .chain(self.mach.wifi_deadline())
             .chain(self.input.deadline())
             .chain(self.mach.hid_deadline())
+            .chain(self.mach.heading_deadline())
             .chain(
                 self.photo_session
                     .as_ref()

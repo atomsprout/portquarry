@@ -19,11 +19,16 @@ pub struct Device {
 impl Device {
     /// Starts the original Home screen on new guest data and unlocks it.
     pub fn unlocked(root: &Path, output: &Path, scratch: &Path) -> io::Result<Self> {
+        Self::unlocked_with(root, output, scratch, &[])
+    }
+
+    /// Like `unlocked`, with imported apps the host mounts at launch.
+    pub fn unlocked_with(root: &Path, output: &Path, scratch: &Path, apps: &[PathBuf]) -> io::Result<Self> {
         if std::env::var_os("PQ_NATIVE_CHECK").is_some() {
             portquarry_runtime::check_native_routines();
         }
         portquarry_runtime::set_uikit_window_server(std::env::var_os("PQ_BITMAP_CAPTURE").is_none());
-        let session = GuestSession::open_home(root, &scratch.join("data"), scratch, &[], false)?;
+        let session = GuestSession::open_home(root, &scratch.join("data"), scratch, apps, false)?;
         let mut device = Device { session, frame: None, output: output.to_owned() };
         device.wait("the lock screen", 600, |frame| frame.rgb_pixel(60, 860).iter().all(|&value| value > 170))?;
         device.run(Duration::from_secs(2))?;
@@ -81,6 +86,14 @@ impl Device {
     pub fn home(&mut self) -> io::Result<()> {
         self.session.return_home()?;
         self.wait("the Home screen", 15, shows_home)?;
+        self.run(Duration::from_millis(1500))
+    }
+
+    /// Presses Home twice in quick succession, which opens the multitasking bar on the Home screen.
+    pub fn double_home(&mut self) -> io::Result<()> {
+        self.session.return_home()?;
+        self.run(Duration::from_millis(200))?;
+        self.session.return_home()?;
         self.run(Duration::from_millis(1500))
     }
 

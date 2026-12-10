@@ -9,7 +9,13 @@
 
 ## Next release
 
-Nothing yet.
+- [x] Compass app and `CLLocationManager` headings: the runtime now serves `locationd`'s `com.apple.locationd.registration` for headings, worked out from the magnetometer and accelerometer. `make compass-smoke` checks Compass on the Mac.
+- [ ] Check Compass headings against a real compass on the phones, lying flat and tilted. On the Pixel 6 it showed a live heading in Chinese, and the magnetometer turned on in Compass and off at Home; the iPhone 14 (Core Motion's calibrated field) is still untested.
+- [ ] Region Format changes aren't sent to running apps; apps opened afterwards read the new format. Language changes restart the Home screen and its apps.
+- [ ] Searching "abc" in Spotlight lists the Search Web / Search Wikipedia group twice.
+- [ ] Traditional Chinese, Japanese and other non-English keyboards still fall back to English: the reduced firmware keeps only the Simplified Chinese keyboard data. Phones that installed firmware before 0.5.33 need to replace it (gear menu) to get Pinyin.
+- [ ] Diagnostic log and Export Log are on iOS only; add them to Android.
+- [ ] `make calendar-smoke` times out waiting for its expected frame, on main (0.5.32) as well; find out whether the date or the check changed.
 
 ## Known gaps
 
@@ -19,7 +25,6 @@ See [docs/compatibility.md](docs/compatibility.md) for details.
 - [ ] Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play.
 - [ ] Camera has no video recording, flash, or camera switching.
 - [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
-- [ ] Compass app and `CLLocationManager` headings: iOS 6 gets the heading from `locationd`, which the runtime doesn't serve (`com.apple.locationd.registration`). Core Motion's own magnetometer works.
 - [ ] Turn the phones (iPhone 14, Pixel 6) to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Hardware keyboard input and importing photos from the host aren't supported.
 - [ ] Joining or selecting a host Wi-Fi network from the guest isn't supported.

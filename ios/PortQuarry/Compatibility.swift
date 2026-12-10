@@ -51,6 +51,13 @@ struct CompatibleShareLink<Label: View>: View {
     }
 
     private func share() {
+        Share.present(item)
+    }
+}
+
+/// The system share sheet over whatever is on screen.
+enum Share {
+    static func present(_ item: URL) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         guard var top = scene?.windows.first(where: \.isKeyWindow)?.rootViewController else { return }
         while let presented = top.presentedViewController { top = presented }

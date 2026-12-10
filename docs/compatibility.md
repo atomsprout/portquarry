@@ -300,7 +300,7 @@ Each app was opened and exercised. “Mac” means the interpreter ran on macOS.
 | Clock | World Clock, Stopwatch, and the Timer sound list | The interfaces were usable. The tests did not wait for an alarm to sound. | Mac |
 | Weather | City list and settings on the back | The interface worked. Weather data was unavailable. | Mac |
 | Stocks | Stock list and chart area | The interface worked. Market data was unavailable. | Mac |
-| Compass | Opening the app | The compass appeared without heading data. | Mac |
+| Compass | Opening the app and turning a synthetic magnetic field | The dial and the heading text followed the field: 0° N, 90° E, 225° SW. The runtime serves `locationd`'s headings from the magnetometer and accelerometer. `make compass-smoke` checks this. | Mac |
 | Voice Memos | Tapping Record | The app reported that no microphone was available. | Mac |
 | Music and Videos | Opening each app | Displayed the empty library screens. | Mac |
 | Passbook and Game Center | Opening each app | Displayed the introduction and sign-in screens. | Mac |
@@ -347,12 +347,13 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 | Rotation | Apps get the device orientation through `UIDevice` and rotate their own interface, as on an iPhone 4. Like that phone's screen, the PortQuarry screen itself stays in portrait. |
 | Gyroscope | Apps that use `CMMotionManager` get the phone's gyroscope, in radians a second, at the rate they ask for (0.5.27), up to 200 a second for device motion (0.5.28). The host runs the sensor only while the app in front reads it. |
 | Device motion | `CMMotionManager`'s attitude, gravity, user acceleration and rotation rate, which Core Motion works out from the accelerometer and gyroscope (0.5.28). |
-| Magnetometer | Apps that use `CMMotionManager` get the phone's magnetometer in microtesla, raw as on iOS (0.5.28). The host runs it only while the app in front reads it. Headings from `CLLocationManager` and the Compass app aren't available. |
+| Magnetometer | Apps that use `CMMotionManager` get the phone's magnetometer in microtesla, raw as on iOS (0.5.28). The host runs it only while the app in front reads it or wants headings. |
+| Headings | The Compass app and apps that call `CLLocationManager`'s `startUpdatingHeading` get headings from the runtime's `locationd`, which works them out from the magnetometer and accelerometer, tilt compensated, about 20 times a second. With no location, the true heading is the magnetic one, and the accuracy is reported as 10°, so Compass doesn't ask for calibration. The iOS app passes on the field with the iPhone's own magnetism taken out; Android's magnetometer reads it that way already. |
 | Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
 | Battery | The status bar shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard is told when the battery changes, as on an iPhone. |
 | Spotlight search | The search page finds apps by name, shows each with its icon, and opens the one you tap. Other content, such as contacts, mail and notes, isn't searched yet. |
 | System sounds | The original interface sounds play on the host: the keyboard click, the lock and unlock sounds, the camera shutter, and the other sounds iOS 6 plays by their system sound IDs. Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play yet. |
-| Microphone and location | Unsupported. |
+| Microphone and location | Unsupported. Headings work; see above. |
 | Importing host photos into the guest | Unsupported. |
 | Wi-Fi | The guest switch controls a virtual network. Joining or selecting a host Wi-Fi network from the guest is unavailable. |
 | iPad | The app builds for iPhone and iPad, scaling the guest display proportionally. An iPad run has yet to be verified. |

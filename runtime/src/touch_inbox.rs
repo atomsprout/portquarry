@@ -24,6 +24,8 @@ pub(crate) struct HostMotion {
     pub(crate) rotation: Option<[f32; 3]>,
     /// A magnetometer reading in microtesla along the guest screen's axes.
     pub(crate) magnetic_field: Option<[f32; 3]>,
+    /// The same field with the device's own magnetism taken out, for headings.
+    pub(crate) calibrated_field: Option<[f32; 3]>,
     /// A UIDeviceOrientation, or 0 before the host knows.
     pub(crate) orientation: u32,
     /// The host's battery, once the host has reported it.
@@ -43,6 +45,8 @@ pub(crate) struct Wanted {
     pub(crate) accelerometer: Option<Duration>,
     pub(crate) gyro: Option<Duration>,
     pub(crate) magnetometer: Option<Duration>,
+    /// Headings from Core Location, which want the calibrated field.
+    pub(crate) heading: Option<Duration>,
 }
 
 impl TouchInbox {
@@ -74,6 +78,12 @@ impl TouchInbox {
     /// A magnetometer reading in microtesla along the guest screen's axes, as iOS reports it.
     pub fn post_magnetic_field(&self, field: [f32; 3]) {
         self.motion_lock().0.magnetic_field = Some(field);
+    }
+
+    /// A magnetometer reading in microtesla along the guest screen's axes, with the device's own
+    /// magnetism taken out, as a compass needs it. Headings fall back to the raw reading.
+    pub fn post_calibrated_magnetic_field(&self, field: [f32; 3]) {
+        self.motion_lock().0.calibrated_field = Some(field);
     }
 
     /// The device's orientation as a UIDeviceOrientation, relative to the guest screen. A change
@@ -116,6 +126,12 @@ impl TouchInbox {
     /// How often the guest in front wants magnetometer readings, if at all.
     pub fn magnetometer_interval(&self) -> Option<Duration> {
         self.motion_lock().1.magnetometer
+    }
+
+    /// How often the guest in front wants headings, for which the host can post the calibrated
+    /// field, if at all.
+    pub fn heading_interval(&self) -> Option<Duration> {
+        self.motion_lock().1.heading
     }
 
     /// Takes the latest motion and records how often the guest wants readings.

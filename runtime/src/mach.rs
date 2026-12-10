@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod configd;
 pub(crate) mod distnote;
 mod lsd;
+mod locationd;
 mod installation;
 mod hid_events;
 mod iokit;
@@ -71,7 +72,7 @@ const SEND_NOTIFY: u32 = 0x80;
 const RECEIVE_TIMEOUT: u32 = 0x100;
 const SEND_INVALID_DATA: u32 = 0x10000002;
 const SEND_INVALID_DEST: u32 = 0x10000003;
-const SEND_TIMED_OUT: u32 = 0x10000004;
+pub(crate) const SEND_TIMED_OUT: u32 = 0x10000004;
 const RECEIVE_INVALID_NAME: u32 = 0x10004002;
 const RECEIVE_TIMED_OUT: u32 = 0x10004003;
 const RECEIVE_TOO_LARGE: u32 = 0x10004004;
@@ -91,6 +92,9 @@ pub(crate) struct Receive {
 pub(crate) enum MessageResult {
     Complete(u32),
     Pending(Receive),
+    /// The destination's queue is full. XNU blocks the sender until the receiver makes room or
+    /// the send timeout passes, so the caller runs the whole call again later.
+    SendFull { timeout: Option<Duration> },
 }
 
 struct ReceivePort {
@@ -157,6 +161,7 @@ pub(crate) struct Mach {
     lsd_store: Option<Vec<u8>>,
     web_bookmarks: Option<web_bookmarks::WebBookmarks>,
     search: Option<search::Search>,
+    locationd: Option<locationd::Locationd>,
     distnote: Option<distnote::Distnote>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
@@ -208,6 +213,7 @@ impl Mach {
             lsd_store: None,
             web_bookmarks: None,
             search: None,
+            locationd: None,
             distnote: None,
             workspace: None,
             photo_proxy: None,
@@ -490,6 +496,9 @@ impl Mach {
         }
         if let Some(search) = &mut self.search {
             search.remove_port(name);
+        }
+        if let Some(locationd) = &mut self.locationd {
+            locationd.remove_port(name);
         }
         if let Some(distnote) = &mut self.distnote {
             distnote.remove_port(name);
@@ -873,6 +882,13 @@ impl Mach {
                 return MessageResult::Complete(SEND_INVALID_DATA);
             }
             if let Err(error) = self.send(&request, memory, vm, thread_state) {
+                let waits = options & SEND_TIMEOUT == 0 || timeout != 0;
+                if error == SEND_TIMED_OUT && waits && self.destination_full(&request) {
+                    return MessageResult::SendFull {
+                        timeout: (options & SEND_TIMEOUT != 0)
+                            .then(|| Duration::from_millis(u64::from(timeout))),
+                    };
+                }
                 return MessageResult::Complete(error);
             }
         }
@@ -892,6 +908,15 @@ impl Mach {
             Some(status) => MessageResult::Complete(status),
             None => MessageResult::Pending(request),
         }
+    }
+
+    /// Whether a message goes to a guest port whose queue is at its limit. Send-once rights are
+    /// exempt from the limit, as in XNU.
+    fn destination_full(&self, request: &[u8]) -> bool {
+        let remote = word(request, 8);
+        matches!(word(request, 0) as u8, 17 | 19)
+            && self.send_rights.contains_key(&remote)
+            && self.replies.get(&remote).is_some_and(|port| port.messages.len() >= port.queue_limit)
     }
 
     pub(crate) fn has_port_set(&self, name: u32) -> bool {
@@ -1043,6 +1068,9 @@ impl Mach {
         }
         if self.distnote.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.distnote_message(destination, request);
+        }
+        if self.locationd.as_ref().is_some_and(|service| service.owns(destination)) {
+            return self.locationd_message(destination, request);
         }
         if self
             .photo_proxy
@@ -1627,6 +1655,11 @@ impl Mach {
         self.publish_notification(name);
     }
 
+    /// The system-wide notifications this process posted since the last call.
+    pub(crate) fn take_system_notifications(&mut self) -> Vec<Vec<u8>> {
+        self.notify.take_outgoing()
+    }
+
     pub(crate) fn publish_notification(&mut self, name: &[u8]) {
         for (port, token) in self.notify.publish(name) {
             self.post_notification(port, token);
@@ -1963,6 +1996,37 @@ mod tests {
         mach.make_send(port);
         assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
         assert_eq!(mach.replies[&receiver].messages.len(), 1);
+    }
+
+    #[test]
+    fn a_send_to_a_full_queue_waits_unless_its_timeout_is_zero() {
+        let mut mach = Mach::new(true);
+        let mut memory = Memory::new();
+        let page = 0x1000;
+        assert!(memory.map(page, 0x1000, 3));
+        let port = mach.allocate_receive().unwrap();
+        mach.make_send(port);
+        // A layer tree commit as Core Animation sends it: copy-send, no reply port.
+        let header: Vec<_> = [19u32, HEADER_SIZE as u32, port, 0, 0, 40002]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert!(memory.write_raw(page, &header));
+        let mut send = |mach: &mut Mach, options: u32, timeout: u32| {
+            mach.message([page, options, HEADER_SIZE as u32, 0, 0, timeout], &mut memory, &mut Vm::default(), |_| None)
+        };
+        for _ in 0..QUEUE_LIMIT {
+            assert!(matches!(send(&mut mach, SEND, 0), MessageResult::Complete(0)));
+        }
+        assert!(matches!(send(&mut mach, SEND, 0), MessageResult::SendFull { timeout: None }));
+        assert!(matches!(
+            send(&mut mach, SEND | SEND_TIMEOUT, 5),
+            MessageResult::SendFull { timeout: Some(timeout) } if timeout == Duration::from_millis(5)
+        ));
+        assert!(matches!(send(&mut mach, SEND | SEND_TIMEOUT, 0), MessageResult::Complete(SEND_TIMED_OUT)));
+        assert_eq!(mach.replies[&port].messages.len(), QUEUE_LIMIT);
+        mach.replies.get_mut(&port).unwrap().dequeue();
+        assert!(matches!(send(&mut mach, SEND, 0), MessageResult::Complete(0)));
     }
 
     #[test]

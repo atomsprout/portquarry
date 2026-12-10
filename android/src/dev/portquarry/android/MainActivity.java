@@ -61,6 +61,7 @@ public final class MainActivity extends Activity {
     private static final String TAG = "PortQuarry";
     private static final int OPEN_ARCHIVE = 1;
     private static final int OPEN_IPA = 2;
+    private static final int ADD_IPA = 3;
     private static final String FIRMWARE_KEY = "firmware";
     private static final String NETWORK_KEY = "guestNetwork";
     private static final String WINDOW_SERVER_KEY = "uikitWindowServer";
@@ -124,6 +125,8 @@ public final class MainActivity extends Activity {
     private ImageButton settingsButton;
     private boolean foreground;
     private boolean guestOpen;
+    /** Whether the open guest is the Home screen; read and written on the guest thread. */
+    private boolean homeRunning;
     private boolean busy;
     private boolean waitingForDownload;
     private boolean destroyed;
@@ -347,6 +350,17 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams versionPosition = new LinearLayout.LayoutParams(-1, -2);
         versionPosition.topMargin = dp(3);
         panel.addView(version, versionPosition);
+        File installed = firmwareRoot();
+        if (installed != null && !new File(installed, "System/Library/TextInput/TextInput_zh.bundle").isDirectory()) {
+            // Firmware installed before 0.5.33 left out the Chinese keyboards, which iOS 6 needs
+            // to type at all once its language is Chinese.
+            TextView chinese = text(13, 0xFFFFA726, false);
+            chinese.setText("Installed by an older PortQuarry without the Chinese keyboards. With iOS 6 set "
+                + "to Chinese, typing doesn't work. Use Replace Firmware… with the iOS 6.0 file to add them.");
+            LinearLayout.LayoutParams chinesePosition = new LinearLayout.LayoutParams(-1, -2);
+            chinesePosition.topMargin = dp(6);
+            panel.addView(chinese, chinesePosition);
+        }
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
@@ -369,6 +383,10 @@ public final class MainActivity extends Activity {
                 pickArchive();
             });
         if (ready) {
+            addAction(panel, "Add App to Home…", QuarryIcon.Shape.FOLDER, view -> {
+                dialog.dismiss();
+                pickArchive(ADD_IPA);
+            });
             addAction(panel, "Open IPA…", QuarryIcon.Shape.FOLDER, view -> {
                 dialog.dismiss();
                 pickArchive(OPEN_IPA);
@@ -583,6 +601,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ADD_IPA && result == RESULT_OK && data != null && data.getData() != null) {
+            addApplication(data.getData());
+            return;
+        }
         if (request == OPEN_IPA && result == RESULT_OK && data != null && data.getData() != null) {
             openApplication(data.getData());
             return;
@@ -744,12 +766,115 @@ public final class MainActivity extends Activity {
             File archive = File.createTempFile("portquarry-buzzbee-", ".ipa", getCacheDir());
             try {
                 copyArchive(getAssets().open("BuzzBee.ipa"), archive);
-                NativeRuntime.nativeOpenHome(root.getAbsolutePath(), archive.getAbsolutePath(),
-                    getCacheDir().getAbsolutePath(), deviceDataPath(), network);
+                java.util.List<String> archives = new java.util.ArrayList<>();
+                for (File application : importedApplications()) archives.add(application.getAbsolutePath());
+                archives.add(archive.getAbsolutePath());
+                NativeRuntime.nativeOpenHome(root.getAbsolutePath(), archives.toArray(new String[0]),
+                    getCacheDir().getAbsolutePath(), deviceDataPath(), documentsDirectory().getAbsolutePath(),
+                    network);
+                homeRunning = true;
             } finally {
                 if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary BuzzBee archive");
             }
         });
+    }
+
+    /** Imported apps live here and appear on the Home screen, as in the iOS app's Documents/Apps. */
+    private File documentsDirectory() {
+        return new File(getFilesDir(), "Documents");
+    }
+
+    private File applicationsDirectory() {
+        return new File(documentsDirectory(), "Apps");
+    }
+
+    private java.util.List<File> importedApplications() {
+        File[] found = applicationsDirectory().listFiles(file ->
+            file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".ipa"));
+        java.util.List<File> applications = new java.util.ArrayList<>();
+        if (found != null) applications.addAll(java.util.Arrays.asList(found));
+        java.util.Collections.sort(applications);
+        return applications;
+    }
+
+    /** Copies a picked IPA into the app's folder and shows it on the running Home screen at once. */
+    private void addApplication(Uri uri) {
+        String name = null;
+        try (Cursor details = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (details != null && details.moveToFirst()) name = details.getString(0);
+        } catch (SecurityException ignored) {
+            // The name only labels the copy.
+        }
+        if (name == null || name.contains("/") || name.startsWith(".")
+                || !name.toLowerCase(Locale.ROOT).endsWith(".ipa")) {
+            name = "App-" + System.currentTimeMillis() + ".ipa";
+        }
+        File target = new File(applicationsDirectory(), name);
+        worker.post(() -> {
+            try {
+                File directory = applicationsDirectory();
+                if (!directory.isDirectory() && !directory.mkdirs()) {
+                    throw new IOException("Cannot create the folder for imported apps");
+                }
+                File staging = new File(directory, ".adding-" + System.nanoTime());
+                try {
+                    copyArchive(getContentResolver().openInputStream(uri), staging);
+                    if (!staging.renameTo(target)) throw new IOException("Cannot save the imported app");
+                } finally {
+                    if (staging.exists() && !staging.delete()) Log.w(TAG, "Unable to remove a partial import");
+                }
+            } catch (IOException | SecurityException error) {
+                fail("Add App", false, error instanceof IOException ? (IOException) error : new IOException(error));
+                return;
+            }
+            if (guestOpen && homeRunning) {
+                try {
+                    NativeRuntime.nativeInstallApplication(target.getAbsolutePath(),
+                        getCacheDir().getAbsolutePath(), documentsDirectory().getAbsolutePath());
+                    return;
+                } catch (IOException error) {
+                    // An app with the same identifier is already there, for example: start Home again.
+                    Log.w(TAG, "Live install failed; restarting the Home screen", error);
+                }
+            }
+            onUi(() -> {
+                if (guestOpen && !homeRunning) {
+                    Toast.makeText(this, "Added to the Home screen", Toast.LENGTH_SHORT).show();
+                } else {
+                    openHome();
+                }
+            });
+        });
+    }
+
+    /** SpringBoard's delete button asks first, as iOS does, then removes the imported app. */
+    private void confirmRemoval(File application) {
+        File parent = application.getParentFile();
+        try {
+            if (parent == null || !parent.getCanonicalFile().equals(applicationsDirectory().getCanonicalFile())) return;
+        } catch (IOException error) {
+            return;
+        }
+        String title = application.getName().replaceFirst("(?i)\\.ipa$", "");
+        new AlertDialog.Builder(this)
+            .setTitle("Remove “" + title + "”?")
+            .setMessage("The app is deleted from PortQuarry.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove", (dialog, which) -> worker.post(() -> {
+                if (!application.delete() && application.exists()) {
+                    fail("Remove App", false, new IOException("Cannot delete " + application.getName()));
+                    return;
+                }
+                if (!guestOpen || !homeRunning) return;
+                try {
+                    if (NativeRuntime.nativeUninstallApplication(application.getAbsolutePath())) return;
+                } catch (IOException error) {
+                    Log.w(TAG, "Live removal failed; restarting the Home screen", error);
+                }
+                onUi(this::openHome);
+            }))
+            .show();
     }
 
     private void openApplication(Uri uri) {
@@ -842,6 +967,7 @@ public final class MainActivity extends Activity {
         updateControls("Starting " + title + "…");
         worker.post(() -> {
             closeGuest();
+            homeRunning = false;
             try {
                 start.open();
                 if (!foreground) NativeRuntime.nativeSetSound(false);
@@ -882,6 +1008,8 @@ public final class MainActivity extends Activity {
             camera.update(NativeRuntime.nativeWantsCamera());
             motion.update(NativeRuntime.nativeAccelerometerInterval(), NativeRuntime.nativeGyroInterval(),
                 NativeRuntime.nativeMagnetometerInterval());
+            String removal = NativeRuntime.nativeTakeApplicationRemoval();
+            if (removal != null) onUi(() -> confirmRemoval(new File(removal)));
             if (rendered) {
                 publishFrame(false);
                 // A frame can span several native render calls. Allow short frames

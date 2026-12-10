@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.32
+PACKAGE_VERSION ?= 0.5.33
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20053
+ANDROID_VERSION_CODE ?= 20054
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -110,8 +110,8 @@ $(GUEST): build/abi-probe.o
 
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
-	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke
+	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
+	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke spotlight-swipe-smoke compass-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -125,6 +125,20 @@ notes-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example notes-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-notes
+
+# The Simplified Chinese Pinyin keyboard offers candidates and commits 你 in Notes.
+.PHONY: pinyin-smoke
+pinyin-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example pinyin-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-pinyin
+
+# A stroke on the Simplified Chinese handwriting keyboard is recognised and commits 一 in Notes.
+.PHONY: handwriting-smoke
+handwriting-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example handwriting-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-handwriting
 
 # The original Mail account form brings up the keyboard and takes typing.
 .PHONY: mail-smoke
@@ -173,6 +187,13 @@ battery-smoke: | build
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example battery-smoke -- \
 		"$(FIRMWARE_ROOT)" build/battery
 
+# The original Compass turns its dial with the heading locationd works out from the magnetometer.
+.PHONY: compass-smoke
+compass-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example compass-smoke -- \
+		"$(FIRMWARE_ROOT)" build/compass
+
 # Searching for "no" on SpringBoard's search page lists Notes, and the result opens it.
 .PHONY: search-smoke
 search-smoke: | build
@@ -199,6 +220,20 @@ live-install-smoke: buzzbee
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example live-install-smoke -- \
 		"$(FIRMWARE_ROOT)" build/live-install build/BuzzBee.ipa
+
+# Closing the suspended app in the multitasking bar ends it; its next launch starts afresh.
+.PHONY: app-switcher-kill-smoke
+app-switcher-kill-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-switcher-kill-smoke -- \
+		"$(FIRMWARE_ROOT)" build/app-switcher-kill
+
+# Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
+.PHONY: spotlight-swipe-smoke
+spotlight-swipe-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spotlight-swipe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/spotlight-swipe
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke

@@ -58,7 +58,7 @@ Keep this package for private testing by people who already have the Apple firmw
 The public app downloads firmware directly from Apple's servers. It includes the original PortQuarry game [BuzzBee](../games/buzzbee/README.md). You can supply other games yourself.
 
 1. On the welcome screen, tap `Download iOS 6.0`. In settings, the option under Firmware is `Download iOS 6.0 from Apple`. The app downloads `iPhone3,1_6.0_10A403_Restore.ipsw` (930 MB, with resume support), verifies its size and SHA-1, looks up the root filesystem key on `api.ipsw.me`, and decrypts and extracts the firmware on the device. Enter the key manually if the lookup fails.
-2. The Rust installer on iOS and Android reads the IPSW, decrypts the disk image, decompresses the UDIF blocks, and extracts the HFSX volume while preserving modification times. It skips speech and handwriting models, non-English input methods, and similar files by default. The installed firmware uses about 1.0 GB.
+2. The Rust installer on iOS and Android reads the IPSW, decrypts the disk image, decompresses the UDIF blocks, and extracts the HFSX volume while preserving modification times. It skips speech models, input methods other than English and Chinese, and similar files by default. The installed firmware uses about 1.1 GB.
 3. If you already have the IPSW, put it in the app's folder in Files or Finder File Sharing and tap `Install from …`. You can also select it with `Choose File` on the welcome screen or `Choose a Firmware File…` in settings. The welcome screen's `Copy Link` and `Safari` buttons let you download the file in Safari or on a computer. The app can still import `.tar` firmware archives from the older packaging tool.
 4. In `Your apps` under the gear menu, choose `Add App…` and select an unencrypted `.ipa`. An IPA you place in the app's `Apps` folder also appears in that list.
 
@@ -88,7 +88,7 @@ Run this on a device with the current build and firmware already installed. The 
 
 The Rust checker collects status, key frames, and guest logs for each run under `build/ios-device-check/` by default. Run individual scenarios with a command such as `ios/scripts/device-check.sh <UDID> build/device-settings settings settings-scroll`. Set `IOS_BUNDLE_ID` if the test package uses a different bundle identifier. The Camera scenario requires camera permission.
 
-On macOS, `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` checks persistence in the original Notes. It types Hi on the original keyboard, verifies the title and body in `notes.sqlite`, then reopens the app using the same guest data volume.
+On macOS, `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` checks persistence in the original Notes. It types Hi on the original keyboard, verifies the title and body in `notes.sqlite`, then reopens the app using the same guest data volume. `make pinyin-smoke FIRMWARE_ROOT=...` adds the Simplified Chinese Pinyin keyboard, switches to it with the globe key, types ni, and checks that Notes saves the first candidate 你.
 
 ## Automation environment variables
 
@@ -116,7 +116,7 @@ The app starts on the original Lock Screen. Slide to unlock, tap an icon to open
 
 The Rust session forwards touches to the foreground guest. Settings, Safari, and Photos in the gear menu share the current Home Screen session, preserving its unlock state and page when you return. Touches are delivered while the guest is running, and moves during a drag are combined until the guest has drawn the previous one.
 
-After you press Home, the most recent app stays suspended in memory. Tapping its icon again returns to the screen you left. Opening a different app or a shortcut from the gear menu closes the suspended one, as does a low-memory warning from the host. Apps that declare `UIApplicationExitsOnSuspend` always start again. `make app-resume-smoke FIRMWARE_ROOT=…` verifies this on macOS.
+After you press Home, the most recent app stays suspended in memory. Tapping its icon again returns to the screen you left. Opening a different app or a shortcut from the gear menu closes the suspended one, as does a low-memory warning from the host. Apps that declare `UIApplicationExitsOnSuspend` always start again. Double-press Home to show the multitasking bar; holding an icon there and tapping its red minus ends that app, so it starts afresh next time. `make app-resume-smoke FIRMWARE_ROOT=…` and `make app-switcher-kill-smoke FIRMWARE_ROOT=…` verify this on macOS.
 
 Rendering pauses while the host is in the background and resumes in the foreground. SpringBoard restarts when you quit and relaunch the host. [Device performance results](compatibility.md#portquarry-023-performance-retest)
 

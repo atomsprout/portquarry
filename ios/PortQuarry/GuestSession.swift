@@ -20,9 +20,28 @@ final class GuestSession: ObservableObject {
         case installing(String, Double)
         case running(String)
         case failed(String)
+
+        /// Without progress figures, so a log line marks each step once.
+        var description: String {
+            switch self {
+            case .starting: return "starting"
+            case .idle: return "idle"
+            case .importing: return "importing firmware"
+            case .installing(let label, _): return "installing \(label)"
+            case .running(let title): return "running \(title)"
+            case .failed(let message): return "failed: \(message)"
+            }
+        }
     }
 
-    @Published private(set) var phase: Phase = .starting
+    @Published private(set) var phase: Phase = .starting {
+        didSet {
+            // Progress updates come many times a second; the log keeps each change of step.
+            if phaseDescription != oldValue.description { DiagnosticLog.write("phase: \(phaseDescription)") }
+        }
+    }
+
+    var phaseDescription: String { phase.description }
     /// Frames go to `display` directly. Publishing each one would rebuild the views around it.
     private(set) var image: CGImage? {
         didSet {
@@ -148,7 +167,15 @@ final class GuestSession: ObservableObject {
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
                                                object: nil, queue: .main) { [weak self] _ in
+            DiagnosticLog.write("memory warning at \(DiagnosticLog.footprintMegabytes()) MB")
             self?.rustGuest?.releaseMemory()
+        }
+        for (name, event) in [(UIApplication.didEnterBackgroundNotification, "went to the background"),
+                              (UIApplication.willEnterForegroundNotification, "came to the foreground"),
+                              (UIApplication.willTerminateNotification, "is being closed")] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                DiagnosticLog.write("PortQuarry \(event)")
+            }
         }
         IOSJIT.shared.startDiagnostics(in: diagnosticsDirectory)
         IOSJIT.shared.refresh()
@@ -165,6 +192,7 @@ final class GuestSession: ObservableObject {
         if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
             startCapture()
         }
+        DiagnosticLog.startIfEnabled(session: self)
         phase = .idle
     }
 
@@ -507,6 +535,12 @@ final class GuestSession: ObservableObject {
         firmware = candidates.first {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("System/Library/CoreServices/SystemVersion.plist").path)
         }
+    }
+
+    /// Firmware installed before 0.5.33 left out the Chinese keyboards, which iOS 6 needs to type
+    /// at all once its language is Chinese.
+    static func hasChineseInput(_ firmware: URL) -> Bool {
+        FileManager.default.fileExists(atPath: firmware.appendingPathComponent("System/Library/TextInput/TextInput_zh.bundle").path)
     }
 
     /// A firmware archive shipped inside the app; it is unpacked on first launch.

@@ -15,6 +15,8 @@ struct SettingsView: View {
     @AppStorage("bitmapAcceleration") private var bitmapAcceleration = true
     @AppStorage("uikitWindowServer") private var uikitWindowServer = true
     @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
+    @AppStorage(DiagnosticLog.enabledKey) private var diagnosticLog = false
+    @State private var logMessage: String?
     @State private var showsAppPicker = false
     @State private var pickerError: String?
 
@@ -137,6 +139,11 @@ struct SettingsView: View {
                     Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
                     Text(firmware.path.hasPrefix(session.support.path) ? "Installed in this app" : firmware.lastPathComponent)
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    if !GuestSession.hasChineseInput(firmware) {
+                        Label("Installed by an older PortQuarry without the Chinese keyboards. With iOS 6 set to Chinese, typing doesn't work. Install the firmware again below to add them.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                 } else {
                     Label("Not installed", systemImage: "arrow.down.circle")
                 }
@@ -152,6 +159,29 @@ struct SettingsView: View {
                 Text("Feedback")
             } footer: {
                 Text("Opens a new GitHub issue in the browser with the lines below filled in. Nothing is sent until you submit it there; a GitHub account is needed.\n\n\(Report.details(session: session))")
+            }
+            Section {
+                Toggle("Record diagnostic log", isOn: $diagnosticLog)
+                    .onChange(of: diagnosticLog) { enabled in
+                        if enabled { DiagnosticLog.startIfEnabled(session: session) } else { DiagnosticLog.stop() }
+                    }
+                Button {
+                    if let log = DiagnosticLog.export(jitLog: jit.diagnosticsLog) {
+                        logMessage = nil
+                        Share.present(log)
+                    } else {
+                        logMessage = "There is no log yet. Turn on Record diagnostic log, then use the app until the problem happens."
+                    }
+                } label: {
+                    Label("Export Log…", systemImage: "square.and.arrow.up")
+                }
+                if let logMessage {
+                    Text(logMessage).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Diagnostic log")
+            } footer: {
+                Text("While on, each launch writes a log on this device: PortQuarry's own messages, what iOS 6 apps print, crashes, and every ten seconds the memory use. It stays on until you turn it off and keeps the last 10 launches. If PortQuarry closes by itself, open it again and export: the previous launch is included. Nothing is sent unless you share the file.")
             }
             Section {
                 Link(destination: Self.discord) { Label("Discord", systemImage: "bubble.left.and.bubble.right") }

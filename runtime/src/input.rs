@@ -116,6 +116,8 @@ pub(crate) struct Input {
     rotation: Option<[f32; 3]>,
     /// The latest magnetometer reading from the host, in microtesla along the same axes.
     magnetic_field: Option<[f32; 3]>,
+    /// The same with the device's own magnetism taken out, when the host can tell.
+    calibrated_field: Option<[f32; 3]>,
     next_reading: Option<Instant>,
     /// A UIDeviceOrientation from the host: 1 to 4 upright and turned, 5 and 6 lying flat.
     orientation: u32,
@@ -159,6 +161,10 @@ impl Input {
         self.magnetic_field = field.iter().all(|axis| axis.is_finite()).then_some(field);
     }
 
+    pub(crate) fn set_calibrated_field(&mut self, field: [f32; 3]) {
+        self.calibrated_field = field.iter().all(|axis| axis.is_finite()).then_some(field);
+    }
+
     pub(crate) fn set_orientation(&mut self, orientation: u32) {
         if (1..=6).contains(&orientation) {
             self.orientation = orientation;
@@ -184,6 +190,8 @@ impl Input {
         }
         // Core Motion reads both sensors from the HID event system.
         mach.deliver_hid_motion(now, self.acceleration, self.rotation, self.magnetic_field);
+        // Core Location's headings come from locationd.
+        mach.deliver_heading(now, self.acceleration, self.calibrated_field.or(self.magnetic_field));
         let (Some(interval), Some([x, y, z])) = (mach.accelerometer_interval(), self.acceleration) else {
             self.next_reading = None;
             return;

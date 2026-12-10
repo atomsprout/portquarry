@@ -10,8 +10,9 @@ import android.os.Handler;
 /**
  * Feeds the guest the device's motion from the accelerometer: the orientation, worked out as
  * backboardd does on an iPhone, and the readings themselves while the app in front asks for them.
- * It also passes on the gyroscope and magnetometer while the app reads them through Core Motion. The activity stays
- * in portrait, so the device's axes are the guest screen's.
+ * It also passes on the gyroscope and magnetometer while the app reads them through Core Motion or wants
+ * headings from Core Location; Android's magnetometer already leaves out the phone's own magnetism, as a
+ * compass needs. The activity stays in portrait, so the device's axes are the guest screen's.
  */
 final class MotionFeed implements SensorEventListener {
     /** Readings for the orientation alone: about five a second. */
