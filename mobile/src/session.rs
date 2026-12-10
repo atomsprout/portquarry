@@ -15,6 +15,12 @@ const WORKSPACE_LAUNCH_TRANSITION: Duration = Duration::from_millis(600);
 /// the guest, so a slow phone, or one in Low Power Mode, doesn't end apps that open in time on an
 /// iPhone 4. The Android permission dialog and backgrounding, which pause the guest, don't count.
 const WORKSPACE_LAUNCH_LIMIT: Duration = Duration::from_secs(25);
+/// How much guest time SpringBoard gets to take over from an app after Home before the app is
+/// ended. In guest time, so a slow host doesn't end apps that should stay suspended.
+const WORKSPACE_HOME_LIMIT: Duration = Duration::from_secs(10);
+// These two bound how long the host waits for the guest and stay in host time: the host may be
+// about to be suspended itself. A lifecycle change that runs out of time is still delivered the
+// next time the guest runs, and dirty preferences are saved again on the next request.
 const PREFERENCES_SAVE_TIMEOUT: Duration = Duration::from_millis(300);
 const LIFECYCLE_TIMEOUT: Duration = Duration::from_millis(650);
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
@@ -28,7 +34,8 @@ pub struct GuestSession {
     _bundles: Vec<TempDir>,
     frames: FrameSource,
     home: bool,
-    returning_home: Option<Instant>,
+    // SpringBoard's guest time by which it must have taken the app's place.
+    returning_home: Option<Duration>,
     // SpringBoard can draw the icons before UIKit accepts the next touch.
     settling_home: bool,
     home_frame: Option<DisplayFrame>,
@@ -431,7 +438,7 @@ impl GuestSession {
             self.process.press_single_workspace_home(app.snapshot.clone());
             #[cfg(not(target_os = "android"))]
             self.process.press_home_button(app.snapshot.clone());
-            self.returning_home = Some(Instant::now() + Duration::from_secs(10));
+            self.returning_home = Some(self.process.guest_time() + WORKSPACE_HOME_LIMIT);
             self.settling_home = true;
         }
         Ok(true)
@@ -581,7 +588,7 @@ impl GuestSession {
                 self.returning_home = None;
                 // After the handoff, present the zoom frames. Only the settled desktop is cached.
                 return Ok(frame.and_then(|frame| self.present_workspace_frame(frame)));
-            } else if Instant::now() >= deadline {
+            } else if self.process.guest_time() >= deadline {
                 self.process.close_workspace_application()?;
                 self.foreground = None;
                 self.returning_home = None;
