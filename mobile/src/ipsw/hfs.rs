@@ -503,16 +503,17 @@ impl Volume {
 
 fn essential(path: &Path) -> bool {
     let path = path.to_str().unwrap();
+    // Chinese keyboards stay: without TextInput_zh, its Mecabra dictionaries and the Chinese
+    // language model, UIKit drops Pinyin and the other Chinese input modes and keeps English.
     const OPTIONAL: &[&str] = &[
         "private/var/mobile/Library/PreinstalledAssets",
         "usr/standalone",
-        "usr/share/mecabra",
+        "usr/share/mecabra/ja",
         "usr/share/tokenizer",
         "System/Library/PrivateFrameworks/VoiceServices.framework/TTSResources",
         "System/Library/PrivateFrameworks/VoiceServices.framework/RecognitionResources",
         "System/Library/PrivateFrameworks/SportsWorkout.framework",
         "System/Library/PrivateFrameworks/CoreHandwriting.framework",
-        "System/Library/LinguisticData/zh",
     ];
     if OPTIONAL.iter().any(|prefix| {
         path == *prefix
@@ -524,7 +525,7 @@ fn essential(path: &Path) -> bool {
     }
     if let Some(input) = path.strip_prefix("System/Library/TextInput/TextInput_") {
         let bundle = input.split('/').next().unwrap();
-        return !bundle.ends_with(".bundle") || bundle == "en.bundle";
+        return !bundle.ends_with(".bundle") || matches!(bundle, "en.bundle" | "zh.bundle");
     }
     true
 }
@@ -547,4 +548,36 @@ fn set_modified(path: &Path, seconds: u32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::essential;
+    use std::path::Path;
+
+    #[test]
+    fn keeps_the_chinese_pinyin_keyboard_data() {
+        for path in [
+            "System/Library/TextInput/TextInput_en.bundle/Unigrams-en_US.dat",
+            "System/Library/TextInput/TextInput_zh.bundle",
+            "System/Library/TextInput/TextInput_zh.bundle/TextInput_zh",
+            "System/Library/TextInput/TextInput_zh.bundle/Keyboard-zh_Hans.plist",
+            "usr/share/mecabra",
+            "usr/share/mecabra/common/reading-lookup.dat",
+            "usr/share/mecabra/zh/Hans/sys.dic",
+            "usr/share/mecabra/zh/Hant/sys.dic",
+            "System/Library/LinguisticData/zh/lm.dat",
+        ] {
+            assert!(essential(Path::new(path)), "{path} was dropped");
+        }
+        for path in [
+            "System/Library/TextInput/TextInput_ja.bundle",
+            "System/Library/TextInput/TextInput_fr.bundle/Unigrams-fr.dat",
+            "usr/share/mecabra/ja",
+            "usr/share/mecabra/ja/sys.dic",
+            "usr/share/tokenizer/ja/dicrc",
+        ] {
+            assert!(!essential(Path::new(path)), "{path} was kept");
+        }
+    }
 }

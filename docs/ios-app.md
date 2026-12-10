@@ -88,7 +88,7 @@ Run this on a device with the current build and firmware already installed. The 
 
 The Rust checker collects status, key frames, and guest logs for each run under `build/ios-device-check/` by default. Run individual scenarios with a command such as `ios/scripts/device-check.sh <UDID> build/device-settings settings settings-scroll`. Set `IOS_BUNDLE_ID` if the test package uses a different bundle identifier. The Camera scenario requires camera permission.
 
-On macOS, `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` checks persistence in the original Notes. It types Hi on the original keyboard, verifies the title and body in `notes.sqlite`, then reopens the app using the same guest data volume.
+On macOS, `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` checks persistence in the original Notes. It types Hi on the original keyboard, verifies the title and body in `notes.sqlite`, then reopens the app using the same guest data volume. `make pinyin-smoke FIRMWARE_ROOT=...` adds the Simplified Chinese Pinyin keyboard, switches to it with the globe key, types ni, and checks that Notes saves the first candidate 你.
 
 ## Automation environment variables
 
