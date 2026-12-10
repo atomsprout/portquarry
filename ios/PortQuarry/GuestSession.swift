@@ -524,9 +524,13 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = true
+        homeNetwork = network
         runRustGuest(firmware, source: .home(applications, documents: documents, network: network),
                      title: "iOS 6", sound: sound)
     }
+
+    /// Whether the running Home screen was started with networking.
+    private var homeNetwork = false
 
     func runSettings(network: Bool) {
         guard let firmware else { return }
@@ -616,6 +620,20 @@ final class GuestSession: ObservableObject {
         if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
         try FileManager.default.copyItem(at: source, to: target)
         objectWillChange.send()
+        changeRunningHome(.install(target, documents: documents))
+    }
+
+    /// Shows an added or removed app on the running Home screen at once, as iOS does.
+    /// If the guest cannot, the Home screen starts again with the current apps.
+    private func changeRunningHome(_ change: RustGuest.ApplicationChange) {
+        guard runsHome, case .running = phase, let rustGuest else { return }
+        let sound = rustGuest.playsSound
+        rustGuest.changeApplication(change) { [weak self, weak rustGuest] reason in
+            guard let self, let rustGuest, self.rustGuest === rustGuest, self.runsHome else { return }
+            NSLog("PortQuarry: live app change failed: %@", reason)
+            let network = self.homeNetwork
+            self.switchTo { [weak self] in self?.runHome(network: network, sound: sound) }
+        }
     }
 
     func isRemovableApplication(_ application: URL) -> Bool {
@@ -630,9 +648,7 @@ final class GuestSession: ObservableObject {
         guard isRemovableApplication(application) else { throw CocoaError(.fileWriteNoPermission) }
         try FileManager.default.removeItem(at: application)
         objectWillChange.send()
-        if runsHome {
-            switchTo { [weak self] in self?.runHome(network: network, sound: sound) }
-        }
+        changeRunningHome(.uninstall(application))
     }
 
     func confirmApplicationRemoval(_ application: URL, network: Bool, sound: Bool) {

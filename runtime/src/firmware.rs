@@ -351,6 +351,48 @@ impl Firmware {
         Ok(program)
     }
 
+    /// The bundle identifier of a mounted application, from its executable's guest path.
+    pub fn mounted_application_identifier(&self, executable: &Path) -> Option<&str> {
+        self.bundles
+            .iter()
+            .find(|bundle| executable.starts_with(&bundle.guest_root))
+            .map(|bundle| bundle.identifier.as_str())
+    }
+
+    /// The bundle identifier of the application imported from `source`, also after the file
+    /// was deleted.
+    pub fn managed_application_identifier(&self, source: &Path) -> Option<&str> {
+        let parent = source.parent()?.canonicalize().ok()?;
+        let source = parent.join(source.file_name()?);
+        self.bundles
+            .iter()
+            .find(|bundle| bundle.removable.as_ref().is_some_and(|managed| managed.source == source))
+            .map(|bundle| bundle.identifier.as_str())
+    }
+
+    /// Takes back the application mounted last when another bundle already has its identifier.
+    pub fn reject_duplicate_mount(&mut self) -> io::Result<()> {
+        let Some(last) = self.bundles.last() else {
+            return Ok(());
+        };
+        let identifier = &last.identifier;
+        if self.bundles.iter().filter(|bundle| &bundle.identifier == identifier).count() > 1 {
+            self.bundles.pop();
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "an application with this bundle identifier is already installed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes an imported application out of the guest. Returns whether it was mounted.
+    pub fn unmount_application(&mut self, identifier: &str) -> bool {
+        let count = self.bundles.len();
+        self.bundles.retain(|bundle| bundle.identifier != identifier);
+        self.bundles.len() != count
+    }
+
     /// Only imported copies in the host's document folders can be removed from the guest.
     pub fn mount_managed_application(
         &mut self,

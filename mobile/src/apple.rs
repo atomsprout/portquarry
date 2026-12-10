@@ -513,6 +513,53 @@ unsafe extern "C" fn pq_guest_take_application_removal(path: *mut c_char, capaci
     })
 }
 
+/// Adds an imported app to the running Home screen. Fails when the guest is not the Home screen.
+#[no_mangle]
+unsafe extern "C" fn pq_guest_install_application(
+    application: *const c_char,
+    scratch: *const c_char,
+    documents: *const c_char,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = SESSION.with(|session| {
+        let mut session = session.borrow_mut();
+        let guest = session
+            .as_mut()
+            .ok_or_else(|| io::Error::other("no guest is running"))?;
+        guest.install_application(
+            &path_from_c(application)?,
+            &path_from_c(scratch)?,
+            Some(&path_from_c(documents)?),
+        )
+    });
+    match result {
+        Ok(_) => true,
+        Err(reason) => {
+            write_error(error, capacity, reason);
+            false
+        }
+    }
+}
+
+/// Takes the app imported from `application` off the running Home screen.
+#[no_mangle]
+unsafe extern "C" fn pq_guest_uninstall_application(application: *const c_char) -> bool {
+    let Ok(application) = path_from_c(application) else {
+        return false;
+    };
+    SESSION.with(|session| {
+        session.borrow_mut().as_mut().is_some_and(|guest| {
+            guest
+                .uninstall_imported_application(&application)
+                .unwrap_or_else(|error| {
+                    eprintln!("uninstall: {error}");
+                    false
+                })
+        })
+    })
+}
+
 #[no_mangle]
 extern "C" fn pq_guest_close() {
     crate::host_touch::connect(None);

@@ -134,6 +134,13 @@ impl Mach {
         Some(())
     }
 
+    /// Answers later lookups with this inventory, after an application was added or removed.
+    pub(crate) fn set_installed_applications(&mut self, applications: Dictionary) {
+        if let Some(installation) = &mut self.installation {
+            installation.applications = applications;
+        }
+    }
+
     pub(super) fn installation_message(
         &mut self,
         destination: u32,

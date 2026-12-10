@@ -390,6 +390,11 @@ impl Process {
                 if args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard" {
                     mach.install_search(firmware.search_applications())
                         .ok_or_else(|| io::Error::other("cannot register the search daemon"))?;
+                    mach.install_launch_services(crate::launch_services::current_store(&firmware))
+                        .ok_or_else(|| io::Error::other("cannot register LaunchServices"))?;
+                    mach.install_distributed_notifications().ok_or_else(|| {
+                        io::Error::other("cannot register the distributed notification server")
+                    })?;
                 }
             }
             if standalone {
@@ -776,6 +781,96 @@ impl Process {
         // when its run loop gets here, so the picture is worth showing.
         (self.input.drained(&self.mach) || self.input.only_moving())
             && (self.info.process_name() != b"Preferences" || !self.uikit_blocks_interaction())
+    }
+
+    /// Adds an application while SpringBoard runs, the way installd and lsd do on a device:
+    /// the bundle appears under /Applications, installd's lookups include it, and SpringBoard
+    /// hears `applicationRegistered` and puts its icon on the Home screen. `managed` names the
+    /// imported file and its documents folder when the guest may remove the application.
+    /// Returns the bundle identifier.
+    pub fn install_application(
+        &mut self,
+        bundle: &Path,
+        managed: Option<(&Path, &Path)>,
+    ) -> io::Result<String> {
+        let firmware = self
+            .firmware
+            .as_mut()
+            .ok_or_else(|| io::Error::other("installing an application requires firmware"))?;
+        let executable = match managed {
+            Some((source, documents)) => {
+                firmware.mount_managed_application(bundle, source, documents)?
+            }
+            None => firmware.mount_application(bundle)?,
+        };
+        firmware.reject_duplicate_mount()?;
+        let identifier = firmware
+            .mounted_application_identifier(&executable)
+            .unwrap_or_default()
+            .to_owned();
+        self.announce_applications(crate::mach::distnote::APPLICATION_REGISTERED, &identifier)?;
+        Ok(identifier)
+    }
+
+    /// Removes the application imported from `source` while SpringBoard runs.
+    pub fn uninstall_imported_application(&mut self, source: &Path) -> io::Result<bool> {
+        let Some(identifier) = self
+            .firmware
+            .as_ref()
+            .and_then(|firmware| firmware.managed_application_identifier(source))
+            .map(str::to_owned)
+        else {
+            return Ok(false);
+        };
+        self.uninstall_application(&identifier)
+    }
+
+    /// Removes an imported application while SpringBoard runs, and takes its icon away.
+    pub fn uninstall_application(&mut self, identifier: &str) -> io::Result<bool> {
+        let firmware = self
+            .firmware
+            .as_mut()
+            .ok_or_else(|| io::Error::other("removing an application requires firmware"))?;
+        if !firmware.unmount_application(identifier) {
+            return Ok(false);
+        }
+        self.announce_applications(crate::mach::distnote::APPLICATION_UNREGISTERED, identifier)?;
+        Ok(true)
+    }
+
+    fn announce_applications(&mut self, notification: &[u8], identifier: &str) -> io::Result<()> {
+        // lsd rebuilds the LaunchServices store, which SpringBoard's LSApplicationWorkspace reads
+        // again once `com.apple.LaunchServices.database` changes.
+        let firmware = self.firmware.take().unwrap();
+        let firmware = match crate::launch_services::prepare_launch_services(firmware.clone(), false) {
+            Ok(updated) => updated,
+            Err(error) => {
+                self.firmware = Some(firmware);
+                return Err(error);
+            }
+        };
+        self.mach
+            .set_launch_services_store(crate::launch_services::current_store(&firmware));
+        self.firmware = Some(firmware);
+        self.mach.publish_notification(b"com.apple.LaunchServices.database");
+        let firmware = self.firmware.as_ref().unwrap();
+        crate::icons::prepare(firmware)?;
+        self.mach
+            .set_installed_applications(firmware.application_inventory()?);
+        self.mach
+            .set_search_applications(firmware.search_applications());
+        let mut info = plist::Dictionary::new();
+        info.insert(
+            "bundleIDs".to_owned(),
+            plist::Value::Array(vec![plist::Value::String(identifier.to_owned())]),
+        );
+        let mut bytes = Vec::new();
+        plist::Value::Dictionary(info)
+            .to_writer_binary(&mut bytes)
+            .map_err(io::Error::other)?;
+        self.mach
+            .post_distributed_notification(notification, Some(&bytes));
+        Ok(())
     }
 
     pub fn open_workspace_application(

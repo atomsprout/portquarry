@@ -397,6 +397,46 @@ impl GuestSession {
         Ok(true)
     }
 
+    /// Adds an imported .ipa or .app to the running Home screen without restarting it.
+    /// `documents` lets the guest remove it again, as for apps present at startup.
+    /// Returns the bundle identifier.
+    pub fn install_application(
+        &mut self,
+        application: &Path,
+        scratch: &Path,
+        documents: Option<&Path>,
+    ) -> io::Result<String> {
+        if !self.home {
+            return Err(io::Error::other("applications can only be added to the Home screen"));
+        }
+        let (unpacked, bundle) = if application.is_dir() {
+            (None, application.to_owned())
+        } else {
+            let (unpacked, bundle) = crate::bundle::unpack(application, scratch)?;
+            (Some(unpacked), bundle)
+        };
+        let managed = documents.map(|documents| (application, documents));
+        let identifier = self.process.install_application(&bundle, managed)?;
+        self._bundles.extend(unpacked);
+        Ok(identifier)
+    }
+
+    /// Takes an imported application off the running Home screen.
+    pub fn uninstall_application(&mut self, identifier: &str) -> io::Result<bool> {
+        if !self.home {
+            return Ok(false);
+        }
+        self.process.uninstall_application(identifier)
+    }
+
+    /// Takes the application imported from `source` off the running Home screen.
+    pub fn uninstall_imported_application(&mut self, source: &Path) -> io::Result<bool> {
+        if !self.home {
+            return Ok(false);
+        }
+        self.process.uninstall_imported_application(source)
+    }
+
     pub fn open_shortcut(&mut self, identifier: &str, network: bool, url: Option<&str>) -> io::Result<bool> {
         if !self.home {
             return Ok(false);

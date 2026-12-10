@@ -75,6 +75,12 @@ impl Mach {
         Some(())
     }
 
+    pub(crate) fn set_search_applications(&mut self, applications: Vec<(String, String)>) {
+        if let Some(search) = &mut self.search {
+            search.applications = applications;
+        }
+    }
+
     pub(super) fn search_message(&mut self, destination: u32, request: &[u8]) -> Result<(), u32> {
         if !self.send_rights.contains_key(&destination) {
             return Err(SEND_INVALID_DEST);
