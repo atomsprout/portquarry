@@ -111,7 +111,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke
+	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke compass-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -172,6 +172,13 @@ battery-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example battery-smoke -- \
 		"$(FIRMWARE_ROOT)" build/battery
+
+# The original Compass turns its dial with the heading locationd works out from the magnetometer.
+.PHONY: compass-smoke
+compass-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example compass-smoke -- \
+		"$(FIRMWARE_ROOT)" build/compass
 
 # Searching for "no" on SpringBoard's search page lists Notes, and the result opens it.
 .PHONY: search-smoke

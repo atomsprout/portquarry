@@ -188,6 +188,7 @@ impl Mach {
                     || self.web_bookmarks.as_ref().is_some_and(|service| service.owns(port))
                     || self.search.as_ref().is_some_and(|service| service.owns(port))
                     || self.distnote.as_ref().is_some_and(|service| service.owns(port))
+                    || self.locationd.as_ref().is_some_and(|service| service.owns(port))
                     || self
                         .workspace
                         .as_ref()
