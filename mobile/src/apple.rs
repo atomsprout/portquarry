@@ -271,7 +271,15 @@ unsafe fn open_session(
     match result {
         Ok(guest) => {
             let log = std::env::var_os("PQ_GUEST_LOG").and_then(|path| {
-                let output = File::create(path).ok()?;
+                // The diagnostic log keeps every session of a launch in one file.
+                let append = std::env::var_os("PQ_GUEST_LOG_APPEND").is_some();
+                let output = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(append)
+                    .truncate(!append)
+                    .open(path)
+                    .ok()?;
                 Some((output.try_clone().ok()?, output))
             });
             GUEST_LOG.with(|current| current.replace(log));
@@ -590,4 +598,61 @@ unsafe fn path_from_c(path: *const c_char) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsStr::from_bytes(
         CStr::from_ptr(path).to_bytes(),
     )))
+}
+
+/// Descriptors 1 and 2 as they were before the diagnostic log took them over.
+static SAVED_OUTPUT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// Sends the app's standard output and error, which carry the runtime's messages and Rust
+/// panics, to the diagnostic log at `path`, and notes fatal signals there before the app ends.
+#[no_mangle]
+unsafe extern "C" fn pq_diagnostics_start(path: *const c_char) -> bool {
+    if path.is_null() {
+        return false;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()))
+    else {
+        return false;
+    };
+    use std::os::fd::AsRawFd;
+    let mut saved = SAVED_OUTPUT.lock().unwrap();
+    if saved.is_none() {
+        *saved = Some((libc::dup(1), libc::dup(2)));
+    }
+    libc::dup2(file.as_raw_fd(), 1);
+    libc::dup2(file.as_raw_fd(), 2);
+    for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGABRT, libc::SIGFPE, libc::SIGTRAP] {
+        libc::signal(signal, note_fatal_signal as extern "C" fn(i32) as libc::sighandler_t);
+    }
+    true
+}
+
+/// Gives standard output and error back to the system log.
+#[no_mangle]
+unsafe extern "C" fn pq_diagnostics_stop() {
+    if let Some((output, error)) = SAVED_OUTPUT.lock().unwrap().take() {
+        libc::dup2(output, 1);
+        libc::dup2(error, 2);
+        libc::close(output);
+        libc::close(error);
+    }
+    for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGABRT, libc::SIGFPE, libc::SIGTRAP] {
+        libc::signal(signal, libc::SIG_DFL);
+    }
+}
+
+/// Only async-signal-safe calls: write the signal number, then let the default action end the app.
+extern "C" fn note_fatal_signal(signal: i32) {
+    let mut line = *b"\n*** PortQuarry stopped by fatal signal 00\n";
+    let digits = line.len() - 3;
+    line[digits] = b'0' + (signal / 10 % 10) as u8;
+    line[digits + 1] = b'0' + (signal % 10) as u8;
+    unsafe {
+        libc::write(2, line.as_ptr().cast(), line.len());
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }

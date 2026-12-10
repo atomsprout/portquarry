@@ -11,6 +11,8 @@ void pq_ios_jit_allow_legacy(bool allowed);
 bool pq_ios_jit_available(void);
 bool pq_ios_jit_prepare(void);
 void pq_ios_jit_log(const char *message);
+bool pq_diagnostics_start(const char *path);
+void pq_diagnostics_stop(void);
 #endif
 
 #endif
