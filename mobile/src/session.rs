@@ -10,6 +10,17 @@ pub use portquarry_runtime::DisplayFrame as ScreenFrame;
 const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
 const WORKSPACE_LAUNCH_TRANSITION: Duration = Duration::from_millis(600);
+/// An app that hasn't drawn after this much guest time fails to open, a little later than on an
+/// iPhone 4, whose watchdog allows 20 seconds. Guest time doesn't depend on how fast the host runs
+/// the guest, so a slow phone, or one in Low Power Mode, doesn't end apps that open in time on an
+/// iPhone 4. The Android permission dialog and backgrounding, which pause the guest, don't count.
+const WORKSPACE_LAUNCH_LIMIT: Duration = Duration::from_secs(25);
+/// How much guest time SpringBoard gets to take over from an app after Home before the app is
+/// ended. In guest time, so a slow host doesn't end apps that should stay suspended.
+const WORKSPACE_HOME_LIMIT: Duration = Duration::from_secs(10);
+// These two bound how long the host waits for the guest and stay in host time: the host may be
+// about to be suspended itself. A lifecycle change that runs out of time is still delivered the
+// next time the guest runs, and dirty preferences are saved again on the next request.
 const PREFERENCES_SAVE_TIMEOUT: Duration = Duration::from_millis(300);
 const LIFECYCLE_TIMEOUT: Duration = Duration::from_millis(650);
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
@@ -23,7 +34,8 @@ pub struct GuestSession {
     _bundles: Vec<TempDir>,
     frames: FrameSource,
     home: bool,
-    returning_home: Option<Instant>,
+    // SpringBoard's guest time by which it must have taken the app's place.
+    returning_home: Option<Duration>,
     // SpringBoard can draw the icons before UIKit accepts the next touch.
     settling_home: bool,
     home_frame: Option<DisplayFrame>,
@@ -39,7 +51,8 @@ enum FrameSource {
 
 struct Foreground {
     process: Process,
-    startup_remaining: Option<Duration>,
+    // Opened but not drawn yet.
+    starting: bool,
     launch_transition_until: Option<Instant>,
     snapshot: Option<DisplayFrame>,
     shortcut: bool,
@@ -413,7 +426,7 @@ impl GuestSession {
             self.present_home_frame = true;
             return Ok(true);
         }
-        if app.startup_remaining.is_some() {
+        if app.starting {
             self.process
                 .finish_workspace_launch(&mut app.process, false)?;
             self.foreground = None;
@@ -425,7 +438,7 @@ impl GuestSession {
             self.process.press_single_workspace_home(app.snapshot.clone());
             #[cfg(not(target_os = "android"))]
             self.process.press_home_button(app.snapshot.clone());
-            self.returning_home = Some(Instant::now() + Duration::from_secs(10));
+            self.returning_home = Some(self.process.guest_time() + WORKSPACE_HOME_LIMIT);
             self.settling_home = true;
         }
         Ok(true)
@@ -499,7 +512,7 @@ impl GuestSession {
         let process = self.process.open_system_shortcut(&shortcut.identifier, shortcut.network, shortcut.url.as_deref())?;
         self.foreground = Some(Foreground {
             process,
-            startup_remaining: Some(Duration::from_secs(25)),
+            starting: true,
             launch_transition_until: None,
             snapshot: None,
             shortcut: true,
@@ -513,7 +526,7 @@ impl GuestSession {
     #[cfg(target_os = "ios")]
     pub(crate) fn jit_active(&self) -> bool {
         let visible_app = self.foreground.as_ref().filter(|app| {
-            app.startup_remaining.is_none() && self.returning_home.is_none()
+            !app.starting && self.returning_home.is_none()
         });
         visible_app.map_or(&self.process, |app| &app.process).jit_active()
     }
@@ -522,7 +535,8 @@ impl GuestSession {
         self.render_with_output(timeout, &mut io::sink(), &mut io::sink())
     }
 
-    pub(crate) fn render_with_output(
+    /// Like `render`, with the guest's standard output and error written to the given streams.
+    pub fn render_with_output(
         &mut self,
         timeout: Duration,
         stdout: &mut dyn Write,
@@ -574,7 +588,7 @@ impl GuestSession {
                 self.returning_home = None;
                 // After the handoff, present the zoom frames. Only the settled desktop is cached.
                 return Ok(frame.and_then(|frame| self.present_workspace_frame(frame)));
-            } else if Instant::now() >= deadline {
+            } else if self.process.guest_time() >= deadline {
                 self.process.close_workspace_application()?;
                 self.foreground = None;
                 self.returning_home = None;
@@ -618,7 +632,7 @@ impl GuestSession {
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
                     Err(error) => return Err(error),
                 }
-            } else if app.keep_workspace_running || (!app.shortcut && app.startup_remaining.is_none()) {
+            } else if app.keep_workspace_running || (!app.shortcut && !app.starting) {
                 self.process.advance_workspace(
                     HOME_BUDGET,
                     workspace_slice,
@@ -631,7 +645,7 @@ impl GuestSession {
             } else {
                 Process::run_to_uikit_frame
             };
-            let render_start = Instant::now();
+            self.process.share_status_clock(&mut app.process);
             let frame = capture(
                 &mut app.process,
                 GUEST_BUDGET,
@@ -643,7 +657,7 @@ impl GuestSession {
             self.process.hear_system_notifications(&mut app.process);
             match &frame {
                 Ok(frame) => {
-                    if app.startup_remaining.take().is_some() {
+                    if std::mem::take(&mut app.starting) {
                         self.process
                             .finish_workspace_launch(&mut app.process, true)?;
                         if !app.shortcut {
@@ -658,16 +672,7 @@ impl GuestSession {
                 }
                 Err(error)
                     if error.kind() == io::ErrorKind::TimedOut
-                        && app
-                            .startup_remaining
-                            .is_none_or(|remaining| remaining > render_start.elapsed()) =>
-                {
-                    // The Android permission dialog and backgrounding pause this worker.
-                    // Only time spent running the guest counts toward workspace startup.
-                    if let Some(remaining) = &mut app.startup_remaining {
-                        *remaining = remaining.saturating_sub(render_start.elapsed());
-                    }
-                }
+                        && (!app.starting || app.process.guest_time() < WORKSPACE_LAUNCH_LIMIT) => {}
                 Err(error) => {
                     Self::log_application_error(&error.to_string());
                     app.failed = true;
@@ -700,7 +705,7 @@ impl GuestSession {
                 .open_workspace_application(&mut diagnostics)?
                 .map(|process| Foreground {
                     process,
-                    startup_remaining: Some(Duration::from_secs(25)),
+                    starting: true,
                     launch_transition_until: None,
                     snapshot: None,
                     shortcut: false,
@@ -746,7 +751,7 @@ impl GuestSession {
         if self.process.resume_workspace_application(&mut app.process)? {
             self.foreground = Some(Foreground {
                 process: app.process,
-                startup_remaining: None,
+                starting: false,
                 launch_transition_until: Some(Instant::now() + WORKSPACE_LAUNCH_TRANSITION),
                 snapshot: app.snapshot,
                 shortcut: false,

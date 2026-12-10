@@ -20,6 +20,8 @@ const BAD_PARAMETER: i32 = -50;
 const NO_MEMORY: i32 = -108;
 const INVALID_PROPERTY: i32 = 0x70726f70; // 'prop'
 const MAGIC_COOKIE: u32 = u32::from_be_bytes(*b"aqmc");
+const CHANNEL_LAYOUT: u32 = u32::from_be_bytes(*b"aqcl");
+const HARDWARE_CODEC_POLICY: u32 = u32::from_be_bytes(*b"aqcp");
 const IS_RUNNING: u32 = u32::from_be_bytes(*b"aqrn");
 const VOLUME: u32 = 1;
 const MAX_QUEUES: usize = 32;
@@ -27,6 +29,7 @@ const MAX_BUFFERS: usize = 32;
 const MAX_BYTES: u32 = 1024 * 1024;
 const MAX_BUFFER_BYTES: u32 = 32 * 1024 * 1024;
 const BUFFER_HEADER: u32 = 32;
+const PACKET_DESCRIPTION: u32 = 16;
 
 // AudioToolbox exports from the verified iPhone3,1 10A403 shared cache.
 const NEW_OUTPUT: u32 = 0x376cfa84;
@@ -51,6 +54,11 @@ const HOOKS: &[(u32, Call, &[u8])] = &[
     (0x376de24c, Call::Start, b"Start"),
     (0x376de598, Call::Stop, b"Stop"),
     (0x376df75c, Call::GetCurrentTime, b"GetCurrentTime"),
+    (
+        0x3772d314,
+        Call::AllocateBufferWithPacketDescriptions,
+        b"AllocateBufferWithPacketDescriptions",
+    ),
     (0x3772cea0, Call::Dispose, b"Dispose"),
     (0x3772d33c, Call::FreeBuffer, b"FreeBuffer"),
     (0x3772d668, Call::Prime, b"Prime"),
@@ -65,6 +73,7 @@ enum Call {
     NewOutput,
     AddPropertyListener,
     AllocateBuffer,
+    AllocateBufferWithPacketDescriptions,
     GetProperty,
     Reset,
     Enqueue,
@@ -231,7 +240,7 @@ impl AudioQueues {
             return Ok(());
         }
 
-        if matches!(call, Call::AllocateBuffer) {
+        if matches!(call, Call::AllocateBuffer | Call::AllocateBufferWithPacketDescriptions) {
             let total: u32 = self
                 .queues
                 .values()
@@ -245,7 +254,10 @@ impl AudioQueues {
         let queue = self.queues.get_mut(&id).ok_or(BAD_PARAMETER)?;
         match call {
             Call::NewOutput => unreachable!(),
-            Call::AllocateBuffer => queue.allocate(memory, vm, second, third),
+            Call::AllocateBuffer => queue.allocate(memory, vm, second, 0, third),
+            Call::AllocateBufferWithPacketDescriptions => {
+                queue.allocate(memory, vm, second, third, fourth)
+            }
             Call::GetProperty => {
                 if second != IS_RUNNING {
                     return Err(INVALID_PROPERTY);
@@ -271,7 +283,7 @@ impl AudioQueues {
                 queue.close()?;
                 let queue = self.queues.remove(&id).unwrap();
                 for (address, buffer) in &queue.buffers {
-                    let _ = vm.deallocate(memory, *address, BUFFER_HEADER + buffer.capacity);
+                    let _ = vm.deallocate(memory, *address, buffer.length);
                 }
                 Ok(())
             }
@@ -341,15 +353,37 @@ impl AudioQueues {
                 status(result)
             }
             Call::SetProperty => {
-                // The magic cookie is a byte string. CF objects and other pointer-bearing
-                // AudioToolbox properties require explicit translation before forwarding.
-                if second != MAGIC_COOKIE {
-                    return Err(INVALID_PROPERTY);
+                // The magic cookie and channel layout are plain bytes. CF objects and other
+                // pointer-bearing AudioToolbox properties require translation before forwarding.
+                match second {
+                    MAGIC_COOKIE => {
+                        let cookie = read_bytes(memory, third, fourth)?;
+                        status(unsafe {
+                            AudioQueueSetProperty(queue.host, second, cookie.as_ptr().cast(), fourth)
+                        })
+                    }
+                    CHANNEL_LAYOUT => {
+                        // AudioChannelLayout: three UInt32s, then 20-byte channel descriptions.
+                        let layout = read_bytes(memory, third, fourth)?;
+                        let channels = layout
+                            .get(8..12)
+                            .map(|count| u64::from(u32::from_le_bytes(count.try_into().unwrap())));
+                        if channels.is_none_or(|channels| u64::from(fourth) < 12 + channels * 20) {
+                            return Err(BAD_PARAMETER);
+                        }
+                        match unsafe {
+                            AudioQueueSetProperty(queue.host, second, layout.as_ptr().cast(), fourth)
+                        } {
+                            // The stream format's channel count already gives the default layout.
+                            INVALID_PROPERTY => Ok(()),
+                            result => status(result),
+                        }
+                    }
+                    // The host picks its own decoder; a software or hardware preference is moot.
+                    HARDWARE_CODEC_POLICY if fourth == 4 => read_word(memory, third).map(drop),
+                    HARDWARE_CODEC_POLICY => Err(BAD_PARAMETER),
+                    _ => Err(INVALID_PROPERTY),
                 }
-                let cookie = read_bytes(memory, third, fourth)?;
-                status(unsafe {
-                    AudioQueueSetProperty(queue.host, second, cookie.as_ptr().cast(), fourth)
-                })
             }
             Call::CreateTimeline => {
                 if !writable(memory, second, 4) || queue.timelines.len() >= MAX_BUFFERS {
@@ -422,6 +456,7 @@ mod tests {
             b"_AudioQueueNewOutput".as_slice(),
             b"_AudioFileReadPacketData",
             b"_AudioQueueAllocateBuffer",
+            b"_AudioQueueAllocateBufferWithPacketDescriptions",
         ];
         assert!(supports_imports(symbols.iter().copied()));
         symbols.push(b"_AudioQueueOfflineRender");
@@ -527,16 +562,24 @@ impl Queue {
         memory: &mut Memory,
         vm: &mut Vm,
         capacity: u32,
+        descriptions: u32,
         output: u32,
     ) -> Result<(), i32> {
         if capacity == 0
             || capacity > MAX_BYTES
+            || descriptions > MAX_BYTES / PACKET_DESCRIPTION
             || self.buffers.len() >= MAX_BUFFERS
             || !writable(memory, output, 4)
         {
             return Err(BAD_PARAMETER);
         }
-        let length = BUFFER_HEADER + capacity;
+        // Packet descriptions follow the audio data, aligned for their 64-bit offsets.
+        let descriptions_at = (BUFFER_HEADER + capacity).next_multiple_of(8);
+        let length = if descriptions == 0 {
+            BUFFER_HEADER + capacity
+        } else {
+            descriptions_at + descriptions * PACKET_DESCRIPTION
+        };
         let address = vm
             .allocate(memory, length, (PROT_R | PROT_W) as u32)
             .map_err(|_| NO_MEMORY)?;
@@ -549,6 +592,10 @@ impl Queue {
         let mut header = [0; BUFFER_HEADER as usize];
         header[..4].copy_from_slice(&capacity.to_le_bytes());
         header[4..8].copy_from_slice(&(address + BUFFER_HEADER).to_le_bytes());
+        if descriptions != 0 {
+            header[16..20].copy_from_slice(&descriptions.to_le_bytes());
+            header[20..24].copy_from_slice(&(address + descriptions_at).to_le_bytes());
+        }
         if !memory.write_raw(address, &header) || write_word(memory, output, address).is_err() {
             unsafe { AudioQueueFreeBuffer(self.host, host) };
             let _ = vm.deallocate(memory, address, length);
@@ -559,6 +606,8 @@ impl Queue {
             Buffer {
                 host,
                 capacity,
+                length,
+                descriptions,
                 queued: false,
             },
         );
@@ -573,7 +622,7 @@ impl Queue {
             .lock()
             .unwrap()
             .retain(|event| !matches!(event, Event::Buffer(done) if *done == host));
-        let _ = vm.deallocate(memory, address, BUFFER_HEADER + buffer.capacity);
+        let _ = vm.deallocate(memory, address, buffer.length);
         self.buffers.remove(&address);
         Ok(())
     }
@@ -582,20 +631,25 @@ impl Queue {
         &mut self,
         memory: &mut Memory,
         address: u32,
-        count: u32,
-        descriptions: u32,
+        mut count: u32,
+        mut descriptions: u32,
         options: EnqueueOptions,
     ) -> Result<(), i32> {
         let buffer = self.buffers.get_mut(&address).ok_or(BAD_PARAMETER)?;
         let size = read_word(memory, address + 8)?;
+        if count == 0 && buffer.descriptions != 0 {
+            // A buffer with its own packet descriptions is enqueued without separate ones.
+            descriptions = read_word(memory, address + 20)?;
+            count = read_word(memory, address + 24)?;
+        }
         if buffer.queued || size > buffer.capacity || count > MAX_BYTES / 16 {
             return Err(BAD_PARAMETER);
         }
         let bytes = read_bytes(memory, address + BUFFER_HEADER, size)?;
         let packets = if count != 0 {
-            let bytes = read_bytes(memory, descriptions, count * 16)?;
+            let bytes = read_bytes(memory, descriptions, count * PACKET_DESCRIPTION)?;
             let packets: Vec<_> = bytes
-                .chunks_exact(16)
+                .chunks_exact(PACKET_DESCRIPTION as usize)
                 .map(|entry| Packet {
                     offset: i64::from_le_bytes(entry[..8].try_into().unwrap()),
                     frames: u32::from_le_bytes(entry[8..12].try_into().unwrap()),
@@ -657,6 +711,9 @@ impl Drop for Queue {
 struct Buffer {
     host: HostBuffer,
     capacity: u32,
+    /// The guest allocation: header, audio data and packet descriptions.
+    length: u32,
+    descriptions: u32,
     queued: bool,
 }
 

@@ -248,7 +248,12 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeRender(
             let guest = session
                 .as_mut()
                 .ok_or_else(|| io::Error::other("no active guest session"))?;
-            guest.render(timeout)
+            if crate::diagnostics::active() {
+                // What the guest apps print goes to the diagnostic log along with the runtime's.
+                guest.render_with_output(timeout, &mut io::stdout(), &mut io::stderr())
+            } else {
+                guest.render(timeout)
+            }
         })?;
         let Some(frame) = frame else {
             return Ok(false);
@@ -598,7 +603,11 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetForeground
 ) {
     SESSION.with(|session| {
         if let Some(guest) = session.borrow_mut().as_mut() {
-            guest.set_foreground(foreground != 0);
+            if crate::diagnostics::active() {
+                guest.set_foreground_with_output(foreground != 0, &mut io::stdout(), &mut io::stderr());
+            } else {
+                guest.set_foreground(foreground != 0);
+            }
         }
     });
 }
@@ -620,6 +629,22 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClose(_: JNIE
             guest.set_foreground(false);
         }
     });
+}
+
+/// Sends the app's standard output and error, and what guest apps print, to the diagnostic log.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeDiagnosticsStart(
+    mut env: JNIEnv,
+    _: JClass,
+    path: JString,
+) -> jboolean {
+    let started = string(&mut env, &path).and_then(|path| crate::diagnostics::start(Path::new(&path)));
+    jboolean::from(started.is_ok())
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeDiagnosticsStop(_: JNIEnv, _: JClass) {
+    crate::diagnostics::stop();
 }
 
 fn string(env: &mut JNIEnv, value: &JString) -> io::Result<String> {

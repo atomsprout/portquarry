@@ -35,6 +35,8 @@ const STACK_BASE: u32 = STACK_TOP - STACK_SIZE;
 const MAX_SEGMENT_SIZE: u32 = 128 * 1024 * 1024;
 pub(crate) const PID: u32 = 42;
 const THREAD_QUANTUM: u64 = 250_000;
+/// The iPhone 4's 800 MHz Cortex-A8 completes roughly this many instructions a second in app code.
+const IPHONE_4_INSTRUCTIONS_PER_SECOND: f64 = 500_000_000.0;
 /// How long a Mach send without a timeout waits for room in a full queue. XNU waits forever, but
 /// a port that nothing in the runtime receives from must not hang the thread for good.
 const BLOCKED_SEND_LIMIT: Duration = Duration::from_secs(2);
@@ -274,6 +276,8 @@ pub struct Process {
     network_online: bool,
     parked: bool,
     exited: bool,
+    /// How long every guest thread has waited for a timer or a message, in host time.
+    waited: Duration,
 }
 
 struct CalendarSession {
@@ -390,6 +394,8 @@ impl Process {
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 mach.install_locationd()
                     .ok_or_else(|| io::Error::other("cannot register the location daemon"))?;
+                mach.install_accounts()
+                    .ok_or_else(|| io::Error::other("cannot register the account store"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
                     mach.install_offline_configd().ok_or_else(|| {
                         io::Error::other("cannot register the guest configuration store")
@@ -560,6 +566,7 @@ impl Process {
             network_online,
             parked: false,
             exited: false,
+            waited: Duration::ZERO,
         })
     }
 
@@ -756,6 +763,12 @@ impl Process {
         for name in app.mach.take_system_notifications() {
             self.mach.publish_notification(&name);
         }
+        self.share_status_clock(app);
+    }
+
+    /// Shows SpringBoard's status bar time in the status bar of an app it launched.
+    pub fn share_status_clock(&self, app: &mut Self) {
+        app.mach.set_status_clock(self.mach.status_clock());
     }
 
     pub fn workspace_application_active(&self) -> bool {
@@ -1043,6 +1056,7 @@ impl Process {
         }
         let mut app = Self::prepare(&image, Some(firmware), args, &[], pid)?;
         app.set_sound(self.sound_enabled);
+        self.share_status_clock(&mut app);
         app.start_ios6_window_server(entry, 120_000_000, &mut io::sink(), &mut io::sink(), false)?;
         Ok(app)
     }
@@ -1676,6 +1690,13 @@ impl Process {
             self.exited = true;
         }
         completion
+    }
+
+    /// The time this process has taken as an iPhone 4 would see it: its instructions at the
+    /// speed of that phone's processor, plus the time its threads waited for timers and
+    /// messages. Unlike the host's clock, this doesn't grow when the host runs the guest slowly.
+    pub fn guest_time(&self) -> Duration {
+        Duration::from_secs_f64(self.cpu.executed as f64 / IPHONE_4_INSTRUCTIONS_PER_SECOND) + self.waited
     }
 
     /// Whether the guest has ended its process, as SpringBoard does to relaunch itself.
@@ -2962,11 +2983,13 @@ impl Process {
                 (Some(deadline), None) | (None, Some(deadline)) => deadline,
                 (None, None) => return Ok(false),
             };
-            let idle = wake.saturating_duration_since(Instant::now());
+            let started = Instant::now();
+            let idle = wake.saturating_duration_since(started);
             match &self.touches {
                 Some(touches) => touches.wait(idle),
                 None => std::thread::sleep(idle),
             }
+            self.waited += started.elapsed();
         }
     }
 

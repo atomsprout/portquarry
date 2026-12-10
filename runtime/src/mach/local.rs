@@ -1,4 +1,4 @@
-use super::{Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT};
+use super::{status_bar, Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT};
 use crate::macho::word;
 use crate::vm::Vm;
 use pqcpu::mem::Memory;
@@ -74,6 +74,11 @@ impl Mach {
             matches!(descriptor, Descriptor::Port { name, disposition: 21 } if *name != 0)
         }).count() as u32;
         self.next_port.checked_add(aliases * 4).ok_or(NO_BUFFER)?;
+        if word(request, 20) == status_bar::POST_DATA {
+            if let Some(Descriptor::Memory { bytes, .. }) = descriptors.first() {
+                self.note_status_bar_post(bytes);
+            }
+        }
         // Stage every out-of-line copy before consuming any sender rights or mappings.
         Self::copy_regions(&descriptors, &mut received[HEADER_SIZE..], memory, vm)?;
         let alias = if local == 0 {

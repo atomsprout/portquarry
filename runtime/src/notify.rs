@@ -19,10 +19,15 @@ struct Subscription {
 /// Posts that the whole system hears on a phone, where one notifyd serves every process. Here
 /// each process has its own notification center, so the session carries these to SpringBoard.
 /// Preferences posts the first one when the user picks another language, and SpringBoard
-/// answers it by relaunching itself in that language.
+/// answers it by relaunching itself in that language. It posts the date, time and number ones
+/// when the user picks another region format or the 24-hour clock, and CoreFoundation in every
+/// process that hears them reloads the current locale, which redraws dates and times.
 pub(crate) const SYSTEM_WIDE: &[&[u8]] = &[
     b"AppleLanguagePreferencesChangedNotification",
     b"com.apple.language.changed",
+    b"AppleDatePreferencesChangedNotification",
+    b"AppleTimePreferencesChangedNotification",
+    b"AppleNumberPreferencesChangedNotification",
 ];
 
 pub(crate) struct Notify {
@@ -230,6 +235,28 @@ mod tests {
         notify
             .request(BASE + operation, &body, memory, |port| port == 0x55)
             .unwrap()
+    }
+
+    #[test]
+    fn a_region_format_change_is_carried_to_the_other_processes() {
+        let mut memory = Memory::new();
+        assert!(memory.map(0, 0x2000, 3));
+        let mut preferences = Notify::new();
+        let mut springboard = Notify::new();
+        request(&mut springboard, &mut memory, 5, b"AppleTimePreferencesChangedNotification");
+
+        // What Preferences posts when the user picks another region format.
+        for name in [
+            b"AppleDatePreferencesChangedNotification".as_slice(),
+            b"AppleTimePreferencesChangedNotification",
+            b"AppleNumberPreferencesChangedNotification",
+        ] {
+            request(&mut preferences, &mut memory, 0, name);
+        }
+        let outgoing = preferences.take_outgoing();
+        assert_eq!(outgoing.len(), 3);
+        let posts: Vec<_> = outgoing.iter().flat_map(|name| springboard.publish(name)).collect();
+        assert_eq!(posts, [(0x55, 7)]);
     }
 
     #[test]
