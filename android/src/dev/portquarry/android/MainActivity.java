@@ -54,6 +54,7 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -62,6 +63,7 @@ public final class MainActivity extends Activity {
     private static final int OPEN_ARCHIVE = 1;
     private static final int OPEN_IPA = 2;
     private static final int ADD_IPA = 3;
+    private static final int EXPORT_LOG = 4;
     private static final String FIRMWARE_KEY = "firmware";
     private static final String NETWORK_KEY = "guestNetwork";
     private static final String WINDOW_SERVER_KEY = "uikitWindowServer";
@@ -137,6 +139,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         preferences = getSharedPreferences("portquarry", MODE_PRIVATE);
         NativeRuntime.nativeSetWindowServer(preferences.getBoolean(WINDOW_SERVER_KEY, true));
+        if (preferences.getBoolean(DiagnosticLog.ENABLED_KEY, false)) DiagnosticLog.start(this, diagnosticDetails());
         firmwareDownload = new FirmwareDownload(this, preferences);
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
@@ -428,6 +431,35 @@ public final class MainActivity extends Activity {
             });
             panel.addView(windowServer, new LinearLayout.LayoutParams(-1, -2));
         }
+        addHeading(panel, "Diagnostic log");
+        android.widget.Switch record = new android.widget.Switch(this);
+        record.setText("Record diagnostic log");
+        record.setTextColor(TEXT);
+        record.setMinHeight(dp(48));
+        record.setChecked(preferences.getBoolean(DiagnosticLog.ENABLED_KEY, false));
+        record.setOnCheckedChangeListener((button, checked) -> {
+            preferences.edit().putBoolean(DiagnosticLog.ENABLED_KEY, checked).apply();
+            if (checked) DiagnosticLog.start(this, diagnosticDetails());
+            else DiagnosticLog.stop();
+        });
+        panel.addView(record, new LinearLayout.LayoutParams(-1, -2));
+        TextView recordDetails = text(13, MUTED, false);
+        recordDetails.setText("Keeps what PortQuarry and iOS 6 apps print, crashes, and memory use for "
+            + "the last 10 launches. Turn it on, reproduce the problem, then export the log and send it with "
+            + "your report.");
+        panel.addView(recordDetails, new LinearLayout.LayoutParams(-1, -2));
+        addAction(panel, "Export Log…", null, view -> {
+            if (DiagnosticLog.logs(this).isEmpty()) {
+                Toast.makeText(this, "No diagnostic log yet", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dialog.dismiss();
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_TITLE, "PortQuarry-log.txt");
+            startActivityForResult(intent, EXPORT_LOG);
+        });
         addHeading(panel, "Community");
         addAction(panel, "Discord", null, view -> openLink("https://discord.gg/eGzEaP6TzR"));
         addAction(panel, "Telegram", null, view -> openLink("https://t.me/atomsprout"));
@@ -488,6 +520,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        DiagnosticLog.write("Foreground");
         screen.logsTouches = Log.isLoggable(TOUCH_TAG, Log.VERBOSE);
         if (firmwareDownload.active() && (!busy || waitingForDownload)) checkFirmwareDownload();
         worker.post(() -> {
@@ -516,12 +549,14 @@ public final class MainActivity extends Activity {
                 NativeRuntime.nativeSetForeground(false);
             }
         });
+        DiagnosticLog.write("Background");
         super.onPause();
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        DiagnosticLog.write("Memory warning, trim level " + level);
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE) {
             worker.post(() -> {
                 if (guestOpen) NativeRuntime.nativeReleaseSuspended();
@@ -601,6 +636,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == EXPORT_LOG && result == RESULT_OK && data != null && data.getData() != null) {
+            exportLog(data.getData());
+            return;
+        }
         if (request == ADD_IPA && result == RESULT_OK && data != null && data.getData() != null) {
             addApplication(data.getData());
             return;
@@ -788,6 +827,32 @@ public final class MainActivity extends Activity {
         return new File(documentsDirectory(), "Apps");
     }
 
+    /** Settings and apps for the diagnostic log's header, as in the iOS app. */
+    private String diagnosticDetails() {
+        File root = firmwareRoot();
+        StringBuilder apps = new StringBuilder();
+        for (File application : importedApplications()) {
+            if (apps.length() > 0) apps.append(", ");
+            apps.append(application.getName());
+        }
+        return "Firmware: " + (root == null ? "not installed" : "iOS 6.0 (10A403) " + root.getName())
+            + "\nOptions: guestNetwork=" + preferences.getBoolean(NETWORK_KEY, false)
+            + ", uikitWindowServer=" + preferences.getBoolean(WINDOW_SERVER_KEY, true)
+            + "\nApps: " + (apps.length() == 0 ? "none" : apps);
+    }
+
+    private void exportLog(Uri destination) {
+        worker.post(() -> {
+            try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                if (output == null) throw new IOException("Cannot write the selected file");
+                DiagnosticLog.export(this, output);
+                onUi(() -> Toast.makeText(this, "Log exported", Toast.LENGTH_SHORT).show());
+            } catch (IOException | SecurityException error) {
+                onUi(() -> Toast.makeText(this, "Export failed: " + error.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
     private java.util.List<File> importedApplications() {
         File[] found = applicationsDirectory().listFiles(file ->
             file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".ipa"));
@@ -965,6 +1030,7 @@ public final class MainActivity extends Activity {
         running = false;
         screen.clear();
         updateControls("Starting " + title + "…");
+        DiagnosticLog.setState("starting " + title);
         worker.post(() -> {
             closeGuest();
             homeRunning = false;
@@ -984,6 +1050,7 @@ public final class MainActivity extends Activity {
                     }
                 }
                 guestOpen = true;
+                DiagnosticLog.setState("running " + title);
                 publishFrame(true);
                 scheduleFrame(0);
             } catch (IOException error) {
@@ -1011,6 +1078,7 @@ public final class MainActivity extends Activity {
             String removal = NativeRuntime.nativeTakeApplicationRemoval();
             if (removal != null) onUi(() -> confirmRemoval(new File(removal)));
             if (rendered) {
+                DiagnosticLog.frame();
                 publishFrame(false);
                 // A frame can span several native render calls. Allow short frames
                 // to use spare time accumulated while earlier frames were slow.
@@ -1067,6 +1135,8 @@ public final class MainActivity extends Activity {
 
     private void fail(String operation, boolean guest, Exception error) {
         Log.e(TAG, operation, error);
+        DiagnosticLog.write(operation + " failed: " + error);
+        if (guest) DiagnosticLog.setState("stopped");
         onUi(() -> {
             busy = false;
             String message = operation + " failed. " + error.getMessage();

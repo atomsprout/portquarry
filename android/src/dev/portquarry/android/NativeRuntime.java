@@ -63,4 +63,6 @@ final class NativeRuntime {
     /** Ends the app that waits behind the Home screen, to give its memory back. */
     static native void nativeReleaseSuspended();
     static native void nativeClose();
+    static native boolean nativeDiagnosticsStart(String path);
+    static native void nativeDiagnosticsStop();
 }
