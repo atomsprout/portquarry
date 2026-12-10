@@ -111,7 +111,8 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke spotlight-swipe-smoke compass-smoke
+	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
+	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -139,6 +140,27 @@ handwriting-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example handwriting-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-handwriting
+
+# The Traditional Chinese Pinyin keyboard commits 國 or 過 for "guo" in Notes.
+.PHONY: traditional-pinyin-smoke
+traditional-pinyin-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example traditional-pinyin-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-traditional-pinyin
+
+# The Japanese Romaji keyboard composes に from "ni" and commits it in Notes.
+.PHONY: romaji-smoke
+romaji-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example romaji-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-romaji
+
+# The Korean keyboard composes 한 and commits it in Notes.
+.PHONY: korean-smoke
+korean-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example korean-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-korean
 
 # The original Mail account form brings up the keyboard and takes typing.
 .PHONY: mail-smoke
