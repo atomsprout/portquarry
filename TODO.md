@@ -1,14 +1,14 @@
 # TODO
 
-Updated for 0.5.35 (2026-12-10).
+Updated for 0.5.36 (2026-12-11).
 
 ## Next release
 
 ### Audio
 
-- [x] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. RemoteIO (and Voice-Processing IO) units are now emulated: a guest worker calls the app's render callback on the clock and the host plays the slices; `make game-sound-smoke`. FMOD games now take this path instead of the silent-mixer patch. Check on the phones.
-- [x] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device. A queue the host can't open now runs silently on the clock; `PQ_HOST_AUDIO_UNAVAILABLE=1` turns off every host output for checks (`make silent-audio-smoke`, and the second half of `make game-sound-smoke`).
-- [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped.
+- [ ] Where's My Water's music is still silent. Its effects now play (RemoteIO), but FMOD decodes its compressed music with `AudioQueueOfflineRender` / `AudioQueueSetOfflineRenderFormat`, which the AudioQueue hooks don't cover, so the hooks stay off for the whole app and the firmware's AudioQueue logs "Couldn't connect to com.apple.audio.AudioQueueServer". Support offline render (decode on the host), then check other FMOD games.
+- [ ] RemoteIO on slow phones and SharkDash's silent menus (RemoteIO without FMOD) are unchecked; render notifications and IsRunning listeners are never fired.
+- [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped. Branch `worktree-agent-a6c540985570d0293` emulates `com.apple.fig.movie` so the movie runs silently for its length and the game continues (`make intro-video-smoke`); merge it in the next release, then work on real pictures and sound (SPY mouse's movie is MPEG-4 Part 2 with AAC).
 
 ### Checks
 
@@ -33,6 +33,13 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.5.36
+
+- [x] [#66](https://github.com/atomsprout/portquarry/issues/66): fixed-step games (Flappy Bird) ran at half speed at a normal frame rate: each frame came back to the host twice and the host waited 1/60 s after each, so the display link fired every other refresh. `make game-speed-smoke`.
+- [x] RemoteIO output units are emulated: Where's My Water's effects, Tekken Bowl, Beach Buggy Blitz and Subway Surfers sound through them (`make game-sound-smoke`).
+- [x] AudioQueue and every host output fall back to silent, on-time playback when the host can't open audio (`PQ_HOST_AUDIO_UNAVAILABLE=1`, `make silent-audio-smoke`).
+- [x] [#70](https://github.com/atomsprout/portquarry/pull/70) (dreampiggy): one host OpenAL context for every guest output, with separate gains, so effects don't stall; guest file writes over 1 MiB complete (BeatMaster2012's music).
+
 ## Done in 0.5.35
 
 - [x] Removing an app also removes its data. Apps added from 0.5.35 on get their own container (`/var/mobile/Applications/<bundle id>`); apps added before keep the shared home and their saves, and lose only their preferences and caches when removed.
@@ -55,7 +62,6 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 ## Waiting on reporters
 
 - [ ] [#67](https://github.com/atomsprout/portquarry/issues/67): no sound in Sonic 1 and Minecraft PE (Minecraft had sound before). Reported against 0.5.33; 0.5.34's OpenAL changes may fix it. Minecraft PE 0.3.3 plays its sounds through OpenAL (from AAC files it decodes with ExtAudioFile); on the Mac its footsteps reach the host's OpenAL (`make game-sound-smoke`). Likely cause on iOS hosts: from 0.5.25 the runtime's interface-sound stream opened a second host OpenAL device, which iOS's OpenAL probably refuses, so the game's own device failed (unverified, no phone); 0.5.34 shares the device and #70 the context. Ask for a retest on a phone; we have no Sonic 1 IPA.
-- [ ] [#66](https://github.com/atomsprout/portquarry/issues/66): Sonic 1 and Flappy Bird run slow at a normal frame rate. Flappy Bird looked normal on the Pixel 6 with 0.5.34; ask for a retest and the device model.
 
 - [ ] Moves (user report): "还是闪退" in 0.5.32. Ask for a diagnostic log from Export Log (iOS since 0.5.33, Android since 0.5.34).
 - [ ] [#53](https://github.com/atomsprout/portquarry/issues/53): after Spotlight, icons on a Home screen page turn nearly transparent or swap places. 0.5.33 fixes dropped screen updates after Spotlight and the vanishing page-2 icons; ask for a retest.
