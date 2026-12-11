@@ -111,7 +111,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke sound-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
+	input-probe-smoke sound-probe-smoke battery-smoke low-battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
 	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke
 
 .PHONY: rust-photos-smoke
@@ -231,6 +231,13 @@ battery-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example battery-smoke -- \
 		"$(FIRMWARE_ROOT)" build/battery
+
+# Dismissing SpringBoard's Low Battery alert, then opening apps, leaves SpringBoard running (#64).
+.PHONY: low-battery-smoke
+low-battery-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example low-battery-smoke -- \
+		"$(FIRMWARE_ROOT)" build/low-battery
 
 # The original Compass turns its dial with the heading locationd works out from the magnetometer.
 .PHONY: compass-smoke
