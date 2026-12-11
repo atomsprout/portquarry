@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/usr/lib/libobjc.A.dylib'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ _objc_msgSend, _objc_msgSendSuper2, _objc_msgSend_stret, __objc_empty_cache, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop ]
+    objc-classes: [ NSObject ]
+...

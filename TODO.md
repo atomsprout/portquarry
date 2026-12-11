@@ -1,38 +1,40 @@
 # TODO
 
-Updated after 0.5.33 (2026-12-10).
+Updated for 0.5.34 (2026-12-10).
 
 ## Next release
 
-Ordered by priority.
+### Audio
 
-### Crashes reported by users
+- [ ] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. A general RemoteIO render-callback output would fix it.
+- [ ] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device.
+- [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped.
 
-- [ ] [#57](https://github.com/atomsprout/portquarry/issues/57): Flappy Bird sometimes drops back to the Home screen when opened. Angry Birds does the same, and its Rovio title is garbled for about a second first.
-- [ ] [#55](https://github.com/atomsprout/portquarry/issues/55): SPY mouse 1.0.3, 1.0.5 and 1.1.1 abort with SIGABRT, sometimes taking PortQuarry down with them; 1.1.1 gets past its loading screen first. In 1.0.1, which plays, sound effects are silent and the music plays only in short bursts, when a sound effect should play. That points at app-created sounds, below.
-- [ ] Moves (user report): "还是闪退" in 0.5.32. Ask for a diagnostic log from 0.5.33's Export Log.
+### Checks
 
-### Bugs found while testing 0.5.33
-
-- [ ] `make calendar-smoke` times out waiting for its expected frame, on 0.5.32 as well; find out whether the date or the check changed.
-- [ ] Searching "abc" in Spotlight lists the Search Web / Search Wikipedia group twice.
-- [ ] Region Format changes aren't sent to running apps; apps opened afterwards read the new format. Language changes already restart the Home screen and its apps.
-
-### Features
-
-- [ ] Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play (#42, #55).
-- [ ] Traditional Chinese, Japanese and other non-English keyboards fall back to English: the reduced firmware keeps only the Simplified Chinese keyboards (Pinyin, handwriting).
-- [ ] Diagnostic log and Export Log are on iOS only; add them to Android.
-
-### Checks on the phones
-
-- [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading (东南 118–119° at the desk); neither has been compared with a real compass.
+- [ ] Angry Birds' garbled Rovio splash (#57) wasn't reproduced on the Mac or the iPhone 14. Ask the reporter for a diagnostic log.
+- [ ] SPY mouse once took PortQuarry itself down on the reporter's phone (#55). Not reproduced; check with 0.5.34 on the phones.
+- [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
+- [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
+- [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading; neither has been compared with a real compass.
 - [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
 - [ ] Turn the phones to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Test two-finger input on the Pixel 6 in Minecraft PE: hold the D-pad with one finger and drag to look with another. adb can't inject two fingers at once, so Android multi-touch has only been tested with one finger.
 
+## Done in 0.5.34
+
+- [x] [#57](https://github.com/atomsprout/portquarry/issues/57): Flappy Bird fell back to Home. Its OpenAL device failed to open on iOS hosts, and slow phones also hit the launch limit, which counted host time. Guests now always get an OpenAL device (silent if the host has none), and launch and Home limits count guest time.
+- [x] [#55](https://github.com/atomsprout/portquarry/issues/55): SPY mouse 1.0.3, 1.0.5 and 1.1.1 aborted; 1.0.1 had no sound effects and choppy music. AudioQueue properties and packet descriptions, OpenAL context attributes, and thread time slices are fixed; all four reach their menu with sound.
+- [x] Sounds apps create from their own files (`AudioServicesCreateSystemSoundID`, CAF/WAV/AIFF/IMA4) play, with completion callbacks; AudioSession calls succeed.
+- [x] Calendar and Reminders hung waiting on accountsd; `make calendar-smoke` passes again.
+- [x] Spotlight listed Search Web / Search Wikipedia twice.
+- [x] Region Format changes reach running apps; app status bars follow the region and 24-Hour Time; the Weather icon has its Celsius version.
+- [x] Every keyboard iOS 6 offers keeps its data (Traditional Chinese, Japanese, Korean, …); firmware is about 1.2 GB.
+- [x] Diagnostic log and Export Log on Android.
+
 ## Waiting on reporters
 
+- [ ] Moves (user report): "还是闪退" in 0.5.32. Ask for a diagnostic log from Export Log (iOS since 0.5.33, Android since 0.5.34).
 - [ ] [#53](https://github.com/atomsprout/portquarry/issues/53): after Spotlight, icons on a Home screen page turn nearly transparent or swap places. 0.5.33 fixes dropped screen updates after Spotlight and the vanishing page-2 icons; ask for a retest.
 - [ ] [#39](https://github.com/atomsprout/portquarry/issues/39): fingers took turns in 0.5.22. Fixed in 0.5.23; waiting for confirmation.
 - [ ] [#36](https://github.com/atomsprout/portquarry/issues/36): entity lighting in Minecraft PE 0.8.0 and later. Waiting for a retest, plus the log line that lists the untranslated OpenGL ES functions.

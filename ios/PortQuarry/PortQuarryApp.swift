@@ -129,9 +129,9 @@ struct ContentView: View {
                     return
                 }
             } else if environment["PQ_AUTOINSTALL"] == "replace", let firmware = session.firmware,
-                      !GuestSession.hasChineseInput(firmware), !installer.isWorking,
+                      !GuestSession.hasAllKeyboards(firmware), !installer.isWorking,
                       let package = session.firmwarePackages.first {
-                // Lets device checks bring firmware from before 0.5.33 up to date, as Install does.
+                // Lets device checks bring firmware from before 0.5.34 up to date, as Install does.
                 installer.install(package: package, removeWhenDone: false)
                 return
             }
@@ -203,7 +203,7 @@ struct SetupView: View {
                                       detail: "The system that came with this copy is unpacked once. It takes about a minute.")
                         } else {
                             SetupStep(number: 1, title: "Download iOS 6 from Apple",
-                                      detail: "930 MB from Apple's own servers, unpacked on this device; about 1 GB stays. Use Wi-Fi, and allow wireless data if iOS asks. It takes a few minutes.")
+                                      detail: "930 MB from Apple's own servers, unpacked on this device; about 1.2 GB stays. Use Wi-Fi, and allow wireless data if iOS asks. It takes a few minutes.")
                         }
                         SetupStep(number: 2, title: "Slide to unlock",
                                   detail: "The Home screen opens by itself. Tap icons to open apps; the round button below the screen is the Home button.")

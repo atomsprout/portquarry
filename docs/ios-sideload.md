@@ -63,7 +63,7 @@ A paid developer account gives signatures a one-year validity period and removes
 ## Set up iOS 6
 
 1. On first launch, the welcome screen lists the next three steps. Tap `Download iOS 6.0` to download 930 MB. Wi-Fi is recommended. Tap `Pause` to stop the download and resume it later.
-2. The app verifies the download, decrypts the system image, and extracts the firmware. This took under one minute on an iPhone 14. The app deletes the installer when extraction finishes. The firmware uses about 1 GB afterward. Keep about 3.2 GB free during setup.
+2. The app verifies the download, decrypts the system image, and extracts the firmware. This took under one minute on an iPhone 14. The app deletes the installer when extraction finishes. The firmware uses about 1.2 GB afterward. Keep about 3.2 GB free during setup.
 3. The original Lock Screen opens when setup finishes. Slide to unlock and reach the iOS 6 Home Screen. The round button beneath the guest display is Home. The first launch shows a `Slide to unlock.` hint below the screen. The hint disappears after you unlock. The app opens directly to the guest on later launches.
 4. Swipe to the second Home Screen page to play the included game BuzzBee. Tap to fly the bee through the gaps between honeycomb columns. To add another game, open the gear menu and choose `Add App…` in `Your apps`. Select an unencrypted `.ipa` targeting iOS 6 or earlier. Tap an entry to open it by itself. Imported apps also appear on the second Home Screen page the next time you enter it. To remove an imported copy, hold its Home Screen icon, tap the close button, and confirm. You can also swipe left on the entry in `Your apps` and tap `Remove`.
 5. Press Home to leave an iOS 6 app and tap its icon to return to where you left it. PortQuarry keeps the most recent app this way, and opening another one closes it. If iOS ends PortQuarry in the background, the next launch starts from the Lock Screen.
@@ -111,7 +111,7 @@ To use JIT with an independently installed app, sign PortQuarry for development 
 | The app fails to open or asks for Developer Mode | Follow step 1 under [Before first launch](#before-first-launch) and restart the device. |
 | The app suddenly stops opening | After the free 7-day signature expires, sign and install the app again. |
 | Firmware download reports no network | In iOS settings, open Wi-Fi or Cellular and allow PortQuarry to use wireless data. |
-| The device is low on storage | Free about 3.2 GB for download and extraction. The installed firmware uses about 1 GB. |
+| The device is low on storage | Free about 3.2 GB for download and extraction. The installed firmware uses about 1.2 GB. |
 | Firmware verification fails | The downloaded file is corrupt. The app deletes it, so tap the download button again. |
 | Safari reports that it is offline | Check the device's connection and whether PortQuarry can use wireless data. |
 

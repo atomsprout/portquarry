@@ -537,10 +537,11 @@ final class GuestSession: ObservableObject {
         }
     }
 
-    /// Firmware installed before 0.5.33 left out the Chinese keyboards, which iOS 6 needs to type
-    /// at all once its language is Chinese.
-    static func hasChineseInput(_ firmware: URL) -> Bool {
-        FileManager.default.fileExists(atPath: firmware.appendingPathComponent("System/Library/TextInput/TextInput_zh.bundle").path)
+    /// Firmware installed before 0.5.34 left out the keyboards for languages other than English and
+    /// Chinese (and before 0.5.33 Chinese too, which iOS 6 needs to type at all once its language is
+    /// Chinese). The Japanese keyboard is one of those newly kept.
+    static func hasAllKeyboards(_ firmware: URL) -> Bool {
+        FileManager.default.fileExists(atPath: firmware.appendingPathComponent("System/Library/TextInput/TextInput_ja.bundle").path)
     }
 
     /// A firmware archive shipped inside the app; it is unpacked on first launch.

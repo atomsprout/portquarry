@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.33
+PACKAGE_VERSION ?= 0.5.34
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20054
+ANDROID_VERSION_CODE ?= 20055
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -111,7 +111,8 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke spotlight-swipe-smoke compass-smoke
+	input-probe-smoke sound-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
+	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -139,6 +140,27 @@ handwriting-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example handwriting-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-handwriting
+
+# The Traditional Chinese Pinyin keyboard commits 國 or 過 for "guo" in Notes.
+.PHONY: traditional-pinyin-smoke
+traditional-pinyin-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example traditional-pinyin-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-traditional-pinyin
+
+# The Japanese Romaji keyboard composes に from "ni" and commits it in Notes.
+.PHONY: romaji-smoke
+romaji-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example romaji-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-romaji
+
+# The Korean keyboard composes 한 and commits it in Notes.
+.PHONY: korean-smoke
+korean-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example korean-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-korean
 
 # The original Mail account form brings up the keyboard and takes typing.
 .PHONY: mail-smoke
@@ -179,6 +201,29 @@ input-probe-smoke: input-probe
 	unzip -qo build/InputProbe.ipa -d build/input-probe
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example input-probe-smoke -- \
 		"$(FIRMWARE_ROOT)" build/input-probe/Payload/InputProbe.app
+
+# SoundProbe makes system sounds of its own files, sets up its audio session, opens OpenAL and
+# streams an AudioQueue while its main thread stays busy; the check reads what reached the host.
+.PHONY: sound-probe
+sound-probe: | build
+	tests/sound-probe/build.sh build/SoundProbe.ipa
+
+.PHONY: sound-probe-smoke
+sound-probe-smoke: sound-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	mkdir -p build/sound-probe
+	unzip -qo build/SoundProbe.ipa -d build/sound-probe
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example sound-probe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/sound-probe/Payload/SoundProbe.app
+
+# SPY mouse's sound effects and music (#55). The games aren't in the repository:
+# make game-audio-smoke FIRMWARE_ROOT=... SPYMOUSE_IPAS="SPYmouse-1.0.1.ipa SPYmouse-1.1.1.ipa"
+.PHONY: game-audio-smoke
+game-audio-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
 # The status bar of Notes and SpringBoard's lock screen follow the host's battery.
 .PHONY: battery-smoke
@@ -228,12 +273,42 @@ app-switcher-kill-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-switcher-kill-smoke -- \
 		"$(FIRMWARE_ROOT)" build/app-switcher-kill
 
+# Imported games open afresh, again and again, without falling back to the Home screen (#57).
+# GAME_IPAS lists Angry Birds Rio 1.2.1 and Flappy Bird 1.2, in that order, quoted for the shell
+# if a path has spaces. GAME_ROUNDS sets the launches of each (3). PQ_SLOW_HOST=20 runs
+# the guest about 20 times slower, as on a slow phone; the games must still open.
+# PQ_HOST_OPENAL_UNAVAILABLE=1 keeps the host's OpenAL device from opening, as on an iPhone whose
+# audio session another app holds; the games must still open, silently.
+.PHONY: game-launch-smoke
+game-launch-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(GAME_IPAS)" || { echo "Set GAME_IPAS to AngryBirdsRio-1.2.1.ipa and FlappyBird-1.2.ipa" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-launch-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-launch $(or $(GAME_ROUNDS),3) $(GAME_IPAS)
+
+# Each given SPY mouse IPA gets from a fresh Home screen to its main menu without aborting.
+# Not part of firmware-ios6-smoke: the IPAs are not in the repository.
+.PHONY: spymouse-smoke
+spymouse-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spymouse-smoke -- \
+		"$(FIRMWARE_ROOT)" build/spymouse-smoke $(SPYMOUSE_IPAS)
+
 # Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
 .PHONY: spotlight-swipe-smoke
 spotlight-swipe-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spotlight-swipe-smoke -- \
 		"$(FIRMWARE_ROOT)" build/spotlight-swipe
+
+# Picking another Region Format in Settings reaches the running Home screen, whose clock
+# turns to the region's 24-hour time.
+.PHONY: region-smoke
+region-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example region-smoke -- \
+		"$(FIRMWARE_ROOT)" build/region
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke

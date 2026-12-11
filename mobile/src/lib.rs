@@ -3,6 +3,8 @@ mod apple;
 mod archive;
 mod bundle;
 #[cfg(any(target_os = "android", target_os = "ios"))]
+mod diagnostics;
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod host_touch;
 mod ipsw;
 #[cfg(target_os = "android")]
