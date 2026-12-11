@@ -13,6 +13,10 @@ bool pq_ios_jit_prepare(void);
 void pq_ios_jit_log(const char *message);
 bool pq_diagnostics_start(const char *path);
 void pq_diagnostics_stop(void);
+bool pq_crash_install(const char *directory, const char *header, char *report, size_t capacity);
+void pq_crash_note(const char *message);
+void pq_crash_fatal(const char *message);
+void pq_crash_test(const char *kind);
 #endif
 
 #endif

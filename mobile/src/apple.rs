@@ -605,15 +605,18 @@ extern "C" fn pq_guest_close() {
 }
 
 unsafe fn write_error(output: *mut c_char, capacity: usize, reason: io::Error) {
+    write_text(output, capacity, &reason.to_string());
+}
+
+unsafe fn write_text(output: *mut c_char, capacity: usize, text: &str) {
     if capacity == 0 || output.is_null() {
         return;
     }
-    let reason = reason.to_string();
-    let mut length = reason.len().min(capacity - 1);
-    while !reason.is_char_boundary(length) {
+    let mut length = text.len().min(capacity - 1);
+    while !text.is_char_boundary(length) {
         length -= 1;
     }
-    ptr::copy_nonoverlapping(reason.as_ptr(), output.cast(), length);
+    ptr::copy_nonoverlapping(text.as_ptr(), output.cast(), length);
     output.add(length).write(0);
 }
 
@@ -639,4 +642,50 @@ unsafe extern "C" fn pq_diagnostics_start(path: *const c_char) -> bool {
 #[no_mangle]
 unsafe extern "C" fn pq_diagnostics_stop() {
     crate::diagnostics::stop();
+}
+
+/// Starts this launch's crash record in `directory`, headed by `header`. Returns true, with the
+/// file's path in `report`, if the previous launch crashed.
+#[no_mangle]
+unsafe extern "C" fn pq_crash_install(
+    directory: *const c_char,
+    header: *const c_char,
+    report: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let Ok(directory) = path_from_c(directory) else {
+        return false;
+    };
+    match crate::crash::install(&directory, &text_from_c(header)) {
+        Ok(Some(path)) => {
+            write_text(report, capacity, &path.to_string_lossy());
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Notes in the crash record what PortQuarry is doing.
+#[no_mangle]
+unsafe extern "C" fn pq_crash_note(message: *const c_char) {
+    crate::crash::note(&text_from_c(message));
+}
+
+/// Records a failure the app caught itself, such as an uncaught exception.
+#[no_mangle]
+unsafe extern "C" fn pq_crash_fatal(message: *const c_char) {
+    crate::crash::fatal(&text_from_c(message));
+}
+
+/// Crashes on purpose ("panic" or "signal"), to check the crash record on a device.
+#[no_mangle]
+unsafe extern "C" fn pq_crash_test(kind: *const c_char) {
+    crate::crash::test(&text_from_c(kind));
+}
+
+unsafe fn text_from_c(text: *const c_char) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(text).to_string_lossy().into_owned()
 }

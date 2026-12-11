@@ -5,7 +5,7 @@ import UIKit
 /// something goes wrong. It holds the runtime's messages and panics (standard output and error),
 /// what the guest apps print, what PortQuarry did (sessions, failures, memory warnings, going to
 /// the background), and every ten seconds the phase, frame rate, memory use and thermal state.
-/// A fatal signal leaves a last line before the app ends. iOS ends an app that uses too much
+/// The crash record's details of a fatal signal end the log. iOS ends an app that uses too much
 /// memory without a signal; then the samples show the memory rising until the log stops.
 enum DiagnosticLog {
     static let enabledKey = "diagnosticLog"
@@ -74,8 +74,10 @@ enum DiagnosticLog {
         #endif
     }
 
-    /// Adds a timestamped line. Does nothing while the log is off.
+    /// Adds a timestamped line, and notes it in the crash record. The log itself gets nothing
+    /// while it is off.
     static func write(_ message: String) {
+        if !message.hasPrefix("sample: ") { CrashRecord.note(message) }
         guard current != nil else { return }
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
                                                 formatOptions: [.withFullDate, .withFullTime, .withFractionalSeconds])
@@ -92,9 +94,10 @@ enum DiagnosticLog {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
-    /// One text file with the newest logs and the JIT log, ready to share.
+    /// One text file with the newest logs, the JIT log and the crash record, ready to share.
     static func export(jitLog: URL?) -> URL? {
         let parts = Array(logs().prefix(exportedLogs)).reversed() + (jitLog.map { [$0] } ?? [])
+            + CrashRecord.exportedFiles()
         guard !parts.isEmpty else { return nil }
         var text = "PortQuarry \(Report.version), \(UIDevice.current.systemName) \(UIDevice.current.systemVersion), "
             + "\(Report.model)\n"

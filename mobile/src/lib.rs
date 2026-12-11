@@ -2,6 +2,8 @@
 mod apple;
 mod archive;
 mod bundle;
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+mod crash;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod diagnostics;
 #[cfg(any(target_os = "android", target_os = "ios"))]

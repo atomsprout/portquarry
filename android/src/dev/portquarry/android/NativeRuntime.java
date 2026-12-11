@@ -71,4 +71,8 @@ final class NativeRuntime {
     static native void nativeClose();
     static native boolean nativeDiagnosticsStart(String path);
     static native void nativeDiagnosticsStop();
+    /** Starts the crash record; returns the report the previous launch left, or null. */
+    static native String nativeCrashInstall(String directory, String header);
+    static native void nativeCrashNote(String message, boolean fatal);
+    static native void nativeCrashTest(String kind);
 }

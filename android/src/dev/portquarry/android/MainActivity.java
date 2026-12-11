@@ -147,7 +147,14 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         preferences = getSharedPreferences("portquarry", MODE_PRIVATE);
         NativeRuntime.nativeSetWindowServer(preferences.getBoolean(WINDOW_SERVER_KEY, true));
+        File crashReport = DiagnosticLog.startCrashRecord(this, diagnosticDetails());
         if (preferences.getBoolean(DiagnosticLog.ENABLED_KEY, false)) DiagnosticLog.start(this, diagnosticDetails());
+        if (crashReport != null) offerCrashReport();
+        // For checking the crash record on a device: --es pq_crash_test panic, or signal.
+        String crashTest = getIntent().getStringExtra("pq_crash_test");
+        if (crashTest != null) {
+            new Handler(getMainLooper()).postDelayed(() -> NativeRuntime.nativeCrashTest(crashTest), 10_000);
+        }
         firmwareDownload = new FirmwareDownload(this, preferences);
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
@@ -470,19 +477,12 @@ public final class MainActivity extends Activity {
         TextView recordDetails = text(13, MUTED, false);
         recordDetails.setText("Keeps what PortQuarry and iOS 6 apps print, crashes, and memory use for "
             + "the last 10 launches. Turn it on, reproduce the problem, then export the log and send it with "
-            + "your report.");
+            + "your report. A short crash report is always kept, even while the log is off, and Export Log "
+            + "includes it.");
         panel.addView(recordDetails, new LinearLayout.LayoutParams(-1, -2));
         addAction(panel, "Export Log…", null, view -> {
-            if (DiagnosticLog.logs(this).isEmpty()) {
-                Toast.makeText(this, "No diagnostic log yet", Toast.LENGTH_SHORT).show();
-                return;
-            }
             dialog.dismiss();
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("text/plain");
-            intent.putExtra(Intent.EXTRA_TITLE, "PortQuarry-log.txt");
-            startActivityForResult(intent, EXPORT_LOG);
+            chooseLogDestination();
         });
         addHeading(panel, "Community");
         addAction(panel, "Discord", null, view -> openLink("https://discord.gg/eGzEaP6TzR"));
@@ -888,6 +888,26 @@ public final class MainActivity extends Activity {
             + "\nOptions: guestNetwork=" + preferences.getBoolean(NETWORK_KEY, false)
             + ", uikitWindowServer=" + preferences.getBoolean(WINDOW_SERVER_KEY, true)
             + "\nApps: " + (apps.length() == 0 ? "none" : apps);
+    }
+
+    private void chooseLogDestination() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "PortQuarry-log.txt");
+        startActivityForResult(intent, EXPORT_LOG);
+    }
+
+    /** Shown at launch when the previous launch crashed. */
+    private void offerCrashReport() {
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("PortQuarry closed unexpectedly last time")
+            .setMessage("A crash report was saved on this device. Sending it to us with a few words about what "
+                + "you were doing helps us find the cause. Nothing is sent unless you share it. You can also "
+                + "save it later with Export Log in the gear menu.")
+            .setPositiveButton("Save Report…", (dialog, which) -> chooseLogDestination())
+            .setNegativeButton("Not Now", null)
+            .show();
     }
 
     private void exportLog(Uri destination) {

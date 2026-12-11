@@ -204,6 +204,7 @@ final class GuestSession: ObservableObject {
         }
         IOSJIT.shared.startDiagnostics(in: diagnosticsDirectory)
         IOSJIT.shared.refresh()
+        CrashRecord.start(session: self)
         // No guest is running yet. Clear bundles left by a terminated session.
         let scratch = FileManager.default.temporaryDirectory
         let abandoned = (try? FileManager.default.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)) ?? []

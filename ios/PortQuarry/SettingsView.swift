@@ -181,7 +181,7 @@ struct SettingsView: View {
                         logMessage = nil
                         Share.present(log)
                     } else {
-                        logMessage = "There is no log yet. Turn on Record diagnostic log, then use the app until the problem happens."
+                        logMessage = "There is nothing to export yet. Turn on Record diagnostic log, then use the app until the problem happens."
                     }
                 } label: {
                     Label("Export Log…", systemImage: "square.and.arrow.up")
@@ -192,7 +192,7 @@ struct SettingsView: View {
             } header: {
                 Text("Diagnostic log")
             } footer: {
-                Text("While on, each launch writes a log on this device: PortQuarry's own messages, what iOS 6 apps print, crashes, and every ten seconds the memory use. It stays on until you turn it off and keeps the last 10 launches. If PortQuarry closes by itself, open it again and export: the previous launch is included. Nothing is sent unless you share the file.")
+                Text("While on, each launch writes a log on this device: PortQuarry's own messages, what iOS 6 apps print, crashes, and every ten seconds the memory use. It stays on until you turn it off and keeps the last 10 launches. If PortQuarry closes by itself, open it again and export: the previous launch is included. A short crash report is always kept, even while the log is off, and Export Log includes it. Nothing is sent unless you share the file.")
             }
             Section {
                 Link(destination: Self.discord) { Label("Discord", systemImage: "bubble.left.and.bubble.right") }

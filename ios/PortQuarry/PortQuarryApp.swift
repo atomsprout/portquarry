@@ -63,6 +63,7 @@ struct ContentView: View {
     @State private var autorunDone = false
     @State private var homeStarted = false
     @State private var showsSettings = false
+    @State private var offersCrashReport = false
 
     var body: some View {
         Group {
@@ -101,6 +102,15 @@ struct ContentView: View {
         } message: { application in
             Text("Remove \(application.deletingPathExtension().lastPathComponent) from the iOS 6 Home Screen?")
         }
+        .alert("PortQuarry closed unexpectedly last time", isPresented: $offersCrashReport) {
+            Button("Share Report…") {
+                CrashRecord.answered()
+                if let log = DiagnosticLog.export(jitLog: IOSJIT.shared.diagnosticsLog) { Share.present(log) }
+            }
+            Button("Not Now", role: .cancel) { CrashRecord.answered() }
+        } message: {
+            Text("A crash report was saved on this device. Sending it to us with a few words about what you were doing helps us find the cause. Nothing is sent unless you share it. You can also share it later with Export Log in the gear menu.")
+        }
         .sheet(isPresented: $showsSettings) {
             CompatibleNavigationStack {
                 SettingsView()
@@ -110,7 +120,11 @@ struct ContentView: View {
             }
             .environmentObject(session)
         }
-        .onAppear { UpdateChecker.shared.check() }
+        .onAppear {
+            UpdateChecker.shared.check()
+            session.start()
+            offersCrashReport = CrashRecord.offersReport
+        }
         .onOpenURL { url in
             // An .ipa opened in PortQuarry from Files or Safari; Settings shows it being added.
             guard url.isFileURL, ["ipa", "app"].contains(url.pathExtension.lowercased()) else { return }

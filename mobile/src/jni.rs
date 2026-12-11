@@ -673,6 +673,52 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeDiagnosticsSt
     crate::diagnostics::stop();
 }
 
+/// Starts this launch's crash record. Returns the report the previous launch left, or null.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeCrashInstall<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    directory: JString<'local>,
+    header: JString<'local>,
+) -> JString<'local> {
+    let report = string(&mut env, &directory)
+        .and_then(|directory| Ok((directory, string(&mut env, &header)?)))
+        .and_then(|(directory, header)| crate::crash::install(Path::new(&directory), &header));
+    match report {
+        Ok(Some(path)) => env.new_string(path.to_string_lossy()).unwrap_or_default(),
+        _ => JString::default(),
+    }
+}
+
+/// Notes in the crash record what PortQuarry is doing; `fatal` marks a failure the app caught.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeCrashNote(
+    mut env: JNIEnv,
+    _: JClass,
+    message: JString,
+    fatal: jboolean,
+) {
+    if let Ok(message) = string(&mut env, &message) {
+        if fatal != 0 {
+            crate::crash::fatal(&message);
+        } else {
+            crate::crash::note(&message);
+        }
+    }
+}
+
+/// Crashes on purpose ("panic" or "signal"), to check the crash record on a device.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeCrashTest(
+    mut env: JNIEnv,
+    _: JClass,
+    kind: JString,
+) {
+    if let Ok(kind) = string(&mut env, &kind) {
+        crate::crash::test(&kind);
+    }
+}
+
 fn string(env: &mut JNIEnv, value: &JString) -> io::Result<String> {
     env.get_string(value)
         .map(Into::into)

@@ -30,7 +30,7 @@ import java.util.Locale;
  * it when something goes wrong, as in the iOS app. It holds the runtime's messages and Rust
  * panics (standard output and error), what the guest apps print, what PortQuarry did (sessions,
  * failures, memory warnings, going to the background), uncaught Java exceptions, and every ten
- * seconds the state, frame rate, memory use and thermal status. A fatal signal leaves a last line
+ * seconds the state, frame rate, memory use and thermal status. A fatal signal leaves its details
  * before the app ends.
  */
 final class DiagnosticLog {
@@ -47,9 +47,74 @@ final class DiagnosticLog {
     private static long sampledAt;
     private static int frames;
     private static volatile String state = "idle";
-    private static Thread.UncaughtExceptionHandler previousHandler;
+
+    private static final long CRASH_SAMPLE_INTERVAL_MS = 30_000;
+    private static final int EXPORTED_CRASH_REPORTS = 3;
+    private static boolean crashRecordStarted;
+    private static int crashFrames;
+    private static long crashSampledAt;
 
     private DiagnosticLog() {}
+
+    static File crashDirectory(Context context) {
+        return new File(context.getFilesDir(), "Diagnostics/Crashes");
+    }
+
+    /**
+     * Starts the crash record, which is always on and stays on the device: notes of what
+     * PortQuarry is doing, and the details of a fatal signal, a runtime panic or an uncaught
+     * exception. {@code details} describes the app's settings. Returns the report the previous launch left if it crashed, or null. When Android
+     * ends the app without a signal, the notes of that launch stay in previous.txt.
+     */
+    static synchronized File startCrashRecord(Context context, String details) {
+        if (crashRecordStarted) return null;
+        crashRecordStarted = true;
+        application = context.getApplicationContext();
+        String report = NativeRuntime.nativeCrashInstall(crashDirectory(context).getAbsolutePath(),
+            header(context) + details);
+        Thread.UncaughtExceptionHandler earlier = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            StringWriter trace = new StringWriter();
+            error.printStackTrace(new PrintWriter(trace));
+            NativeRuntime.nativeCrashNote("Uncaught exception on " + thread.getName() + ": " + trace, true);
+            write("Uncaught exception on " + thread.getName() + ": " + trace);
+            if (earlier != null) earlier.uncaughtException(thread, error);
+        });
+        crashSampledAt = System.nanoTime();
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                long now = System.nanoTime();
+                int taken;
+                synchronized (DiagnosticLog.class) {
+                    taken = crashFrames;
+                    crashFrames = 0;
+                }
+                double seconds = Math.max(0.001, (now - crashSampledAt) / 1e9);
+                crashSampledAt = now;
+                NativeRuntime.nativeCrashNote(state + ", " + Math.round(taken / seconds) + " fps, memory "
+                    + residentMegabytes() + " MB", false);
+                main.postDelayed(this, CRASH_SAMPLE_INTERVAL_MS);
+            }
+        }, CRASH_SAMPLE_INTERVAL_MS);
+        return report == null ? null : new File(report);
+    }
+
+    /** Oldest first: the newest crash reports, then the notes of the previous launch and of this one. */
+    private static List<File> crashFiles(Context context) {
+        File directory = crashDirectory(context);
+        File[] found = directory.listFiles(file ->
+            file.getName().startsWith("crash-") && file.getName().endsWith(".txt"));
+        List<File> reports = found == null ? new ArrayList<>() : new ArrayList<>(Arrays.asList(found));
+        Collections.sort(reports, (a, b) -> b.getName().compareTo(a.getName()));
+        reports = new ArrayList<>(reports.subList(0, Math.min(reports.size(), EXPORTED_CRASH_REPORTS)));
+        Collections.reverse(reports);
+        for (String name : new String[] {"previous.txt", "current.txt"}) {
+            File notes = new File(directory, name);
+            if (notes.isFile()) reports.add(notes);
+        }
+        return reports;
+    }
 
     static File directory(Context context) {
         return new File(context.getFilesDir(), "Diagnostics/Logs");
@@ -75,14 +140,6 @@ final class DiagnosticLog {
         current = file;
         write("Diagnostic log started");
         write(header(context) + details);
-        Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
-        if (previousHandler == null) previousHandler = previous;
-        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
-            StringWriter trace = new StringWriter();
-            error.printStackTrace(new PrintWriter(trace));
-            write("Uncaught exception on " + thread.getName() + ": " + trace);
-            if (previousHandler != null) previousHandler.uncaughtException(thread, error);
-        });
         sampledAt = System.nanoTime();
         frames = 0;
         sampler = new Runnable() {
@@ -102,13 +159,14 @@ final class DiagnosticLog {
         main.removeCallbacks(sampler);
         sampler = null;
         current = null;
-        if (previousHandler != null) Thread.setDefaultUncaughtExceptionHandler(previousHandler);
-        previousHandler = null;
         NativeRuntime.nativeDiagnosticsStop();
     }
 
-    /** Adds a timestamped line. Does nothing while the log is off. */
+    /** Adds a timestamped line, and notes it in the crash record. The log gets nothing while it is off. */
     static synchronized void write(String message) {
+        if (crashRecordStarted && !message.startsWith("sample: ") && !message.startsWith("Uncaught exception")) {
+            NativeRuntime.nativeCrashNote(message, false);
+        }
         if (current == null) return;
         String stamp = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(new Date());
         // Appends, like the runtime's own output to the same file.
@@ -128,6 +186,7 @@ final class DiagnosticLog {
 
     /** Counts a presented frame for the frame rate in the samples. */
     static synchronized void frame() {
+        crashFrames++;
         frames++;
     }
 
@@ -140,12 +199,12 @@ final class DiagnosticLog {
         return items;
     }
 
-    /** Writes the newest logs to {@code output} as one text file. Returns false if there are none. */
-    static boolean export(Context context, OutputStream output) throws IOException {
+    /** Writes the newest logs and the crash record to {@code output} as one text file. */
+    static void export(Context context, OutputStream output) throws IOException {
         List<File> newest = logs(context);
         newest = new ArrayList<>(newest.subList(0, Math.min(newest.size(), EXPORTED_LOGS)));
-        if (newest.isEmpty()) return false;
         Collections.reverse(newest);
+        newest.addAll(crashFiles(context));
         output.write(header(context).getBytes(StandardCharsets.UTF_8));
         byte[] buffer = new byte[64 * 1024];
         for (File file : newest) {
@@ -156,7 +215,6 @@ final class DiagnosticLog {
                 while ((read = input.read(buffer)) > 0) output.write(buffer, 0, read);
             }
         }
-        return true;
     }
 
     private static synchronized void sample() {
