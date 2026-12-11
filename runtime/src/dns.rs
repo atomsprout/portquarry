@@ -1,4 +1,4 @@
-use crate::network::{read_dns_message, NetworkSocket};
+use crate::network::{read_dns_message, NetworkSocket, Reach};
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::ffi::{CStr, CString};
 use std::io::{self, Write};
@@ -34,7 +34,9 @@ impl Drop for Connection {
     }
 }
 
-pub(crate) fn open(no_sigpipe: bool) -> Result<NetworkSocket, u32> {
+/// Opens a guest connection to the resolver. Offline it finds no records; blocked it also counts
+/// the names asked for as attempts to use the network.
+pub(crate) fn open(no_sigpipe: bool, reach: Reach) -> Result<NetworkSocket, u32> {
     CONNECTIONS
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |open| {
             (open < MAX_CONNECTIONS).then_some(open + 1)
@@ -50,13 +52,14 @@ pub(crate) fn open(no_sigpipe: bool) -> Result<NetworkSocket, u32> {
         .name("PortQuarry guest DNS".into())
         .spawn(move || {
             let _connection = connection;
-            let _ = serve(service.into());
+            let _ = serve(service.into(), reach);
         })
         .map_err(crate::bsd::errno)?;
     Ok(client)
 }
 
-fn serve(mut socket: UnixStream) -> io::Result<()> {
+fn serve(mut socket: UnixStream, reach: Reach) -> io::Result<()> {
+    let offline = reach != Reach::Online;
     let mut shared = false;
     loop {
         let mut header = [0; HEADER];
@@ -98,13 +101,18 @@ fn serve(mut socket: UnixStream) -> io::Result<()> {
             }
         };
         write_status(&mut socket, status_channel, 0)?;
+        if reach == Reach::Blocked && records.iter().any(|&record| record != PTR) && !local_name(name) {
+            crate::network::note_blocked_attempt();
+        }
         if flags & 1 != 0 {
             continue;
         }
         let answers: Vec<_> = records
             .into_iter()
             .flat_map(|record| {
-                let entries = if record == PTR {
+                let entries = if offline {
+                    vec![]
+                } else if record == PTR {
                     reverse_lookup(name).into_iter().collect()
                 } else {
                     lookup(name, record)
@@ -123,6 +131,12 @@ fn serve(mut socket: UnixStream) -> io::Result<()> {
             socket.write_all(&reply_frame(reply, context, name, *record, data, more))?;
         }
     }
+}
+
+/// Whether a name stays on the device, so that looking it up is no attempt to use the network.
+fn local_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local") || name.parse::<IpAddr>().is_ok()
 }
 
 fn invalid_status() -> io::Error {

@@ -401,12 +401,11 @@ impl Process {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
             if firmware.commpage == 0xffff1000 {
                 mach.share_brightness(firmware.brightness.clone());
-                mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled)
+                mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled())
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
-                if firmware.network_enabled {
-                    mach.install_trust()
-                        .ok_or_else(|| io::Error::other("cannot register the guest certificate service"))?;
-                }
+                // The host can turn the network on while the guest runs.
+                mach.install_trust()
+                    .ok_or_else(|| io::Error::other("cannot register the guest certificate service"))?;
                 mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 mach.install_locationd()
@@ -419,11 +418,11 @@ impl Process {
                     std::env::var_os("PQ_MEDIA_TRACE").is_some(),
                 )
                 .ok_or_else(|| io::Error::other("cannot register the media server"))?;
-                if args[0] == b"/Applications/MobileMail.app/MobileMail" {
-                    mach.install_offline_configd().ok_or_else(|| {
-                        io::Error::other("cannot register the guest configuration store")
-                    })?;
-                }
+                mach.install_configd(firmware.network_online()).ok_or_else(|| {
+                    io::Error::other("cannot register the guest configuration store")
+                })?;
+                mach.install_sc_helper()
+                    .ok_or_else(|| io::Error::other("cannot register the configuration helper"))?;
                 if matches!(
                     args[0],
                     b"/usr/libexec/lsd"
@@ -663,6 +662,16 @@ impl Process {
         }
     }
 
+    /// Turns Guest network access on or off while the guest runs, for this process and every
+    /// other one that shares its firmware. Each follows when it next runs: its status bar,
+    /// MobileWiFi and the configuration store change, and its sockets disconnect when it
+    /// goes offline.
+    pub fn set_network(&self, enabled: bool) {
+        if let Some(firmware) = &self.firmware {
+            firmware.set_network(enabled);
+        }
+    }
+
     /// The host's battery, for the status bar and for SpringBoard.
     pub fn set_battery(&mut self, battery: crate::battery::HostBattery) {
         self.mach.set_battery(battery, &mut self.cpu.mem, &mut self.vm);
@@ -750,7 +759,7 @@ impl Process {
         if !self
             .firmware
             .as_ref()
-            .is_some_and(|firmware| firmware.commpage == 0xffff1000 && firmware.network_enabled)
+            .is_some_and(|firmware| firmware.commpage == 0xffff1000 && firmware.network_enabled())
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1044,6 +1053,21 @@ impl Process {
         self.cpu.jit_active()
     }
 
+    /// Where this process's sockets can go. Only an app's attempts past the host's Guest network
+    /// access setting are noted for the host to explain; SpringBoard and the daemons look up
+    /// Apple's servers on their own.
+    fn network_reach(&self) -> crate::network::Reach {
+        if self.network_online {
+            crate::network::Reach::Online
+        } else if self.firmware.as_ref().is_some_and(Firmware::network_enabled)
+            || !(self.info.executable().starts_with(b"/Applications/") || self.is_imported_application())
+        {
+            crate::network::Reach::Offline
+        } else {
+            crate::network::Reach::Blocked
+        }
+    }
+
     pub fn is_imported_application(&self) -> bool {
         self.firmware.as_ref().is_some_and(|firmware| {
             firmware.is_imported_application(Path::new(OsStr::from_bytes(self.info.executable())))
@@ -1098,7 +1122,7 @@ impl Process {
         ];
         let mut firmware = firmware.clone();
         if let Some(network) = network {
-            firmware.network_enabled = network;
+            firmware.override_network(network);
         }
         let mut app = Self::prepare(&image, Some(firmware), args, &[], pid)?;
         app.set_sound(self.sound_enabled);
@@ -2576,9 +2600,11 @@ impl Process {
                 }),
                 46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
-                54 => self
-                    .files
-                    .ioctl(&mut self.cpu.mem, args[..3].try_into().unwrap()),
+                54 => self.files.ioctl(
+                    &mut self.cpu.mem,
+                    args[..3].try_into().unwrap(),
+                    self.network_online,
+                ),
                 58 => bsd::readlink(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
@@ -2621,13 +2647,12 @@ impl Process {
                     (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
                     _ => Err(ENOTSUP),
                 },
-                97 => self
-                    .files
-                    .socket(args[0], args[1], args[2], self.network_online),
+                97 => self.files.socket(args[0], args[1], args[2], self.network_reach()),
                 98 | 409 => self.files.connect(
                     self.firmware.as_ref(),
                     &self.cpu.mem,
                     args[..3].try_into().unwrap(),
+                    self.network_reach(),
                 ),
                 100 => match (args[0], args[1]) {
                     (PRIO_DARWIN_THREAD, 0) => Ok(u32::from(self.scheduler.current.background)),
@@ -3182,6 +3207,10 @@ impl Process {
             self.files.disconnect_guest_network();
         }
         self.network_online = network_online;
+        if let Some(firmware) = &self.firmware {
+            self.mach
+                .follow_network(firmware.network_enabled(), &mut self.cpu.mem, &mut self.vm);
+        }
         self.mach.expire_timers();
         self.mach.refresh_display();
         self.mach.refresh_media();

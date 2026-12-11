@@ -164,7 +164,12 @@ fn command() -> io::Result<u8> {
         if let Some(url) = url {
             process.queue_open_url(url)?;
         }
-        return run(process, startup);
+        let status = run(process, startup)?;
+        let blocked = portquarry_runtime::blocked_network_attempts();
+        if blocked != 0 {
+            eprintln!("portquarry-runtime: Guest network access is off; the app tried to use the network {blocked} times");
+        }
+        return Ok(status);
     }
     let [path, guest_args @ ..] = args else {
         return Err(usage());

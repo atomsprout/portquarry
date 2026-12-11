@@ -113,7 +113,7 @@ firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-s
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
 	input-probe-smoke sound-probe-smoke battery-smoke low-battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
 	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke \
-	app-container-smoke
+	app-container-smoke network-status-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -384,6 +384,27 @@ region-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example region-smoke -- \
 		"$(FIRMWARE_ROOT)" build/region
+
+# Guest network access shows in iOS 6 as Wi-Fi: SCNetworkReachability finds the internet through
+# Wi-Fi only with it on, and with it off an app's lookup and connection fail and are counted for
+# the host to explain. The status bar and Settings follow the setting while iOS 6 runs.
+.PHONY: network-status-smoke
+network-status-smoke: build/reachability-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo build --locked --manifest-path runtime/Cargo.toml --release
+	runtime/target/release/portquarry-runtime run-firmware --network --image $< "$(FIRMWARE_ROOT)" \
+		/Applications/ReachabilityProbe.app/ReachabilityProbe online
+	runtime/target/release/portquarry-runtime run-firmware --image $< "$(FIRMWARE_ROOT)" \
+		/Applications/ReachabilityProbe.app/ReachabilityProbe offline 2> build/reachability-offline.log \
+		|| { cat build/reachability-offline.log >&2; exit 1; }
+	grep "the app tried to use the network" build/reachability-offline.log
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example network-status-smoke -- \
+		"$(FIRMWARE_ROOT)" build/network-status
+
+build/reachability-probe: guest/reachability-probe.c guest/link/libSystem-reachability.tbd \
+		guest/link/SystemConfiguration.tbd | build
+	xcrun clang -target armv7-apple-ios6.0 -isysroot /var/empty -marm -O2 -ffreestanding \
+		-fno-stack-protector -nostdlib -Wno-incompatible-sysroot $^ -o $@
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke

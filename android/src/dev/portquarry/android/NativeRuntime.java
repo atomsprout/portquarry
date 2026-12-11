@@ -59,6 +59,10 @@ final class NativeRuntime {
     static native void nativeClearCamera();
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeSetSound(boolean enabled);
+    /** Turns Guest network access on or off while the guest runs. */
+    static native void nativeSetNetwork(boolean enabled);
+    /** Any thread. How many times iOS 6 tried to use the network while Guest network access was off. */
+    static native long nativeBlockedNetworkAttempts();
     /** Any thread. Selects the original window server or bitmaps for system apps. */
     static native void nativeSetWindowServer(boolean enabled);
     static native void nativeSetForeground(boolean foreground);

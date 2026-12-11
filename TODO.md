@@ -13,7 +13,7 @@ Updated for 0.5.36 (2026-12-11).
 ### Next version
 
 - [ ] Keep the screen on while an iOS 6 app is in front, following the guest: forward `-[UIApplication setIdleTimerDisabled:]` (games set it) to the host (`isIdleTimerDisabled` on iOS, `FLAG_KEEP_SCREEN_ON` on Android). Today both hosts keep the screen on only while firmware downloads, so the Pixel 6 (30 s timeout) slept during intro screens and tilt play.
-- [ ] Make guest network state visible: with Guest network access on, show Wi-Fi bars in the iOS 6 status bar and a joined network on the Wi-Fi settings page; with it off, tell the user when an app tries to reach the network. A user reported "Wi-Fi doesn't work" with no log; the setting is off by default and the status bar always shows "Searching…".
+- [x] Make guest network state visible. With Guest network access on, the iOS 6 status bar shows full Wi-Fi bars, Settings shows the joined network `PortQuarry Host`, and SCNetworkReachability finds the internet through Wi-Fi. Changing the setting takes effect at once, without restarting iOS 6. With it off, the first time an app looks up a name or connects past the device, a note says to turn on Guest network access. `make network-status-smoke`. Check the note on the phones.
 
 ### Checks
 

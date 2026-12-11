@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod configd;
+mod sc_helper;
 pub(crate) mod distnote;
 mod lsd;
 mod media_server;
@@ -146,6 +147,7 @@ pub(crate) struct Mach {
     wide_context: bool,
     notify: Notify,
     configd: configd::Configd,
+    sc_helper: sc_helper::ScHelper,
     services: HashMap<Vec<u8>, u32>,
     owned_prefix: Option<Vec<u8>>,
     timers: BTreeMap<u32, Option<u64>>,
@@ -201,6 +203,7 @@ impl Mach {
             wide_context,
             notify: Notify::new(),
             configd: configd::Configd::default(),
+            sc_helper: sc_helper::ScHelper::default(),
             services: [(notify::SERVICE.to_vec(), NOTIFY_PORT)].into(),
             owned_prefix: None,
             timers: BTreeMap::new(),
@@ -855,6 +858,7 @@ impl Mach {
                 self.iokit.release(port);
                 self.wifi.release(port);
                 self.configd.release(port);
+                self.sc_helper.release(port);
                 self.notify_no_senders(port);
             }
         } else {
@@ -1155,6 +1159,7 @@ impl Mach {
             || self.iokit.expects_complex(destination, message_id)
             || self.wifi.expects_complex(destination, message_id)
             || self.configd.expects_complex(destination, message_id)
+            || self.sc_helper.expects_complex(destination, message_id)
             || self.hid_events.expects_complex(destination, message_id)
         {
             0x80001513
@@ -1199,6 +1204,9 @@ impl Mach {
             self.issue_send(IO_MASTER_PORT);
             reply_bits |= 0x80000000;
             append_port(&mut reply, IO_MASTER_PORT, 17);
+        } else if self.sc_helper.owns(destination) {
+            reply.extend(self.sc_helper_request(destination, message_id, body, memory)?);
+            reply_bits |= 0x80000000;
         } else if self.configd.owns(destination) {
             let (complex, payload) =
                 self.configd_request(destination, message_id, body, memory, vm)?;

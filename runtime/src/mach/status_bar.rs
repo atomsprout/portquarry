@@ -48,6 +48,13 @@ impl Mach {
         }
     }
 
+    /// Draws the status bar this runtime serves again at once.
+    pub(super) fn status_bar_changed(&mut self) {
+        if let Some(bar) = self.status_bar.as_mut().filter(|bar| bar.port.is_some()) {
+            bar.deadline = Some(Instant::now());
+        }
+    }
+
     pub(crate) fn status_bar_deadline(&self) -> Option<Instant> {
         self.status_bar.as_ref()?.deadline
     }
@@ -128,7 +135,7 @@ impl Mach {
     fn publish_status_bar(&mut self, port: u32, memory: &mut Memory, vm: &mut Vm) -> bool {
         let wall = wall_clock();
         let clock = clock_text(&self.clock, wall.as_secs());
-        let record = record(self.wide_context, &clock, self.battery);
+        let record = record(self.wide_context, &clock, self.battery, self.wifi_online());
         let length = record.len() as u32;
         let Ok(address) = vm.allocate(memory, length, 3) else {
             return false;
@@ -184,7 +191,13 @@ fn clock_text(clock: &Clock, seconds: u64) -> Vec<u8> {
     format!("{hour}:{:02} {half}", local.tm_min).into_bytes()
 }
 
-fn record(wide: bool, clock: &[u8], battery: HostBattery) -> Vec<u8> {
+/// UIStatusBarComposedData's item for the data network: Wi-Fi bars, or a cellular network type.
+const DATA_NETWORK_ITEM: usize = 5;
+/// The data network type for Wi-Fi, and the most Wi-Fi bars.
+const WIFI_NETWORK: u32 = 5;
+const WIFI_BARS: u32 = 3;
+
+fn record(wide: bool, clock: &[u8], battery: HostBattery, wifi: bool) -> Vec<u8> {
     let (size, clock_offset, battery_offset) = if wide {
         (1964, 0x18, 0x600)
     } else {
@@ -198,6 +211,12 @@ fn record(wide: bool, clock: &[u8], battery: HostBattery) -> Vec<u8> {
     }
     data[6] = 1;
     data[BATTERY_PERCENT_ITEM] = 1;
+    if wifi {
+        // The Wi-Fi signal's bars and the data network type come right before the battery.
+        data[DATA_NETWORK_ITEM] = 1;
+        data[battery_offset - 8..battery_offset - 4].copy_from_slice(&WIFI_BARS.to_le_bytes());
+        data[battery_offset - 4..battery_offset].copy_from_slice(&WIFI_NETWORK.to_le_bytes());
+    }
     // The capacity, the state (unplugged, charging or charged) and the percentage shown beside it.
     let state = match battery.state {
         BatteryState::Unplugged => 0u32,
@@ -230,7 +249,7 @@ mod tests {
         assert_eq!(clock, "下午1:52".as_bytes());
         // Until SpringBoard's own minute timer posts the next minute.
         assert_eq!(clock_text(&app.clock, now + 60), clock);
-        let record = record(false, &clock, HostBattery::default());
+        let record = record(false, &clock, HostBattery::default(), false);
         assert_eq!(&record[0x17..0x17 + 11], "下午1:52\0".as_bytes());
     }
 

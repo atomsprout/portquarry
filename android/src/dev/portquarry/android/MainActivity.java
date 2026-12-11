@@ -127,6 +127,9 @@ public final class MainActivity extends Activity {
     private ImageButton settingsButton;
     private boolean foreground;
     private boolean guestOpen;
+    /** Worker thread. The blocked network attempts seen so far, and whether the user was told, once per launch. */
+    private static long blockedNetworkAttempts;
+    private static boolean toldAboutNetwork;
     /** Whether the open guest is the Home screen; read and written on the guest thread. */
     private boolean homeRunning;
     private boolean busy;
@@ -437,7 +440,8 @@ public final class MainActivity extends Activity {
             network.setChecked(preferences.getBoolean(NETWORK_KEY, false));
             network.setOnCheckedChangeListener((button, checked) -> {
                 preferences.edit().putBoolean(NETWORK_KEY, checked).apply();
-                Toast.makeText(this, "Applies when iOS 6 is restarted", Toast.LENGTH_SHORT).show();
+                // The running guest follows at once; the guest lives on the worker thread.
+                worker.post(() -> NativeRuntime.nativeSetNetwork(checked));
             });
             panel.addView(network, new LinearLayout.LayoutParams(-1, -2));
             android.widget.Switch windowServer = new android.widget.Switch(this);
@@ -1127,6 +1131,7 @@ public final class MainActivity extends Activity {
             }
             String removal = NativeRuntime.nativeTakeApplicationRemoval();
             if (removal != null) onUi(() -> confirmRemoval(new File(removal)));
+            noticeBlockedNetwork();
             if (rendered) {
                 DiagnosticLog.frame();
                 publishFrame(false);
@@ -1142,6 +1147,19 @@ public final class MainActivity extends Activity {
             closeGuest();
             fail("iOS 6", true, error);
         }
+    }
+
+    /** Worker thread. Tells the user once per launch that iOS 6 wanted the network it may not use. */
+    private void noticeBlockedNetwork() {
+        long blocked = NativeRuntime.nativeBlockedNetworkAttempts();
+        if (blocked == blockedNetworkAttempts) return;
+        blockedNetworkAttempts = blocked;
+        if (toldAboutNetwork) return;
+        toldAboutNetwork = true;
+        DiagnosticLog.write("iOS 6 tried to use the network while Guest network access was off");
+        onUi(() -> Toast.makeText(this,
+            "iOS 6 tried to use the network. Turn on Guest network access in Settings to allow it.",
+            Toast.LENGTH_LONG).show());
     }
 
     private void publishFrame(boolean first) {
