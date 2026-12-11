@@ -26,11 +26,23 @@ impl Device {
 
     /// Like `unlocked`, with imported apps the host mounts at launch.
     pub fn unlocked_with(root: &Path, output: &Path, scratch: &Path, apps: &[PathBuf]) -> io::Result<Self> {
+        Self::unlocked_with_documents(root, output, scratch, apps, None)
+    }
+
+    /// Like `unlocked_with`; the apps imported to `documents` can be removed, as in the apps.
+    pub fn unlocked_with_documents(
+        root: &Path,
+        output: &Path,
+        scratch: &Path,
+        apps: &[PathBuf],
+        documents: Option<&Path>,
+    ) -> io::Result<Self> {
         if std::env::var_os("PQ_NATIVE_CHECK").is_some() {
             portquarry_runtime::check_native_routines();
         }
         portquarry_runtime::set_uikit_window_server(std::env::var_os("PQ_BITMAP_CAPTURE").is_none());
-        let session = GuestSession::open_home(root, &scratch.join("data"), scratch, apps, false)?;
+        let session =
+            GuestSession::open_home_with_documents(root, &scratch.join("data"), scratch, apps, false, documents)?;
         let mut device = Device { session, frame: None, output: output.to_owned(), log: None };
         device.wait("the lock screen", 600, |frame| frame.rgb_pixel(60, 860).iter().all(|&value| value > 170))?;
         device.run(Duration::from_secs(2))?;
