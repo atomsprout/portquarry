@@ -1,4 +1,5 @@
 use crate::{
+    guest_call::{Argument, Script},
     macho::Image,
     vm::{range_allows, Vm},
 };
@@ -6,11 +7,13 @@ use pqcpu::cpu::Cpu;
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::io;
 use std::ptr;
 use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
 mod android_codec;
+mod offline;
 mod virtual_queue;
 #[cfg(target_vendor = "apple")]
 use host::*;
@@ -20,6 +23,8 @@ use virtual_queue::*;
 const BAD_PARAMETER: i32 = -50;
 const NO_MEMORY: i32 = -108;
 const INVALID_PROPERTY: i32 = 0x70726f70; // 'prop'
+/// kAudioQueueErr_InvalidOfflineMode.
+const INVALID_OFFLINE_MODE: i32 = -66626;
 const MAGIC_COOKIE: u32 = u32::from_be_bytes(*b"aqmc");
 const CHANNEL_LAYOUT: u32 = u32::from_be_bytes(*b"aqcl");
 const HARDWARE_CODEC_POLICY: u32 = u32::from_be_bytes(*b"aqcp");
@@ -67,6 +72,12 @@ const HOOKS: &[(u32, Call, &[u8])] = &[
     (0x3772da34, Call::Flush, b"Flush"),
     (0x3772e018, Call::CreateTimeline, b"CreateTimeline"),
     (0x3772e214, Call::DisposeTimeline, b"DisposeTimeline"),
+    (
+        0x3772eb18,
+        Call::SetOfflineRenderFormat,
+        b"SetOfflineRenderFormat",
+    ),
+    (0x3772edd4, Call::OfflineRender, b"OfflineRender"),
 ];
 
 #[derive(Clone, Copy)]
@@ -91,6 +102,8 @@ enum Call {
     Flush,
     CreateTimeline,
     DisposeTimeline,
+    SetOfflineRenderFormat,
+    OfflineRender,
 }
 
 pub(crate) struct AudioQueues {
@@ -101,7 +114,22 @@ pub(crate) struct AudioQueues {
     pub(crate) worker_thread: Option<u32>,
     #[cfg(target_os = "android")]
     next_poll: std::time::Instant,
+    /// Buffer callbacks an offline render makes before it returns, by thread.
+    rendering: HashMap<u32, Script>,
+    /// The callbacks the last call asked for.
+    callbacks: Vec<(u32, [u32; 3])>,
 }
+
+/// What a hooked AudioQueue call did.
+pub(crate) enum Outcome {
+    /// Return this status to the caller.
+    Return(u32),
+    /// The thread runs buffer callbacks before the call returns.
+    Running,
+}
+
+/// Where buffer callbacks made during an offline render return, past the worker's breakpoint.
+const CALLBACK_RETURN: u32 = 4;
 
 impl AudioQueues {
     pub(crate) fn supports(image: &Image) -> bool {
@@ -121,6 +149,8 @@ impl AudioQueues {
             worker_thread: None,
             #[cfg(target_os = "android")]
             next_poll: std::time::Instant::now(),
+            rendering: HashMap::new(),
+            callbacks: Vec::new(),
         }
     }
 
@@ -129,20 +159,24 @@ impl AudioQueues {
             let address = vm
                 .allocate(&mut cpu.mem, PAGE_SIZE, (PROT_R | PROT_W) as u32)
                 .map_err(|_| NO_MEMORY)?;
-            if !cpu.mem.write_raw(address, &[0, 0xbf])
+            // Thumb NOPs: the worker's loop, then where offline render callbacks return.
+            if !cpu.mem.write_raw(address, &[0, 0xbf, 0, 0xbf, 0, 0xbf])
                 || !cpu.mem.protect(address, u64::from(PAGE_SIZE), 5)
             {
                 return Err(NO_MEMORY);
             }
-            cpu.breaks.insert(address);
-            cpu.mark(address);
+            for stop in [address, address + CALLBACK_RETURN] {
+                cpu.breaks.insert(stop);
+                cpu.mark(stop);
+            }
             self.worker = address;
         }
         Ok(self.worker | 1)
     }
 
+    /// Whether a queue plays: offline queues call back only while they render.
     pub(crate) fn has_queues(&self) -> bool {
-        !self.queues.is_empty()
+        self.queues.values().any(|queue| queue.offline.is_none())
     }
 
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
@@ -215,11 +249,36 @@ impl AudioQueues {
         address == NEW_OUTPUT
     }
 
-    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
-        let &(_, call, _) = HOOKS
-            .iter()
-            .find(|&&(address, _, _)| address == cpu.st.r[15])?;
-        Some(self.call(call, cpu, vm).err().unwrap_or(0) as u32)
+    /// Handles a hooked call, or the return of a callback an offline render made, on `thread`.
+    pub(crate) fn invoke(&mut self, cpu: &mut Cpu, vm: &mut Vm, thread: u32) -> io::Result<Option<Outcome>> {
+        let address = cpu.st.r[15];
+        if self.worker != 0 && address == self.worker + CALLBACK_RETURN {
+            let script = self
+                .rendering
+                .get_mut(&thread)
+                .ok_or_else(|| io::Error::other("unexpected AudioQueue callback return"))?;
+            if !script.returned(cpu)? {
+                return Ok(Some(Outcome::Running));
+            }
+            self.rendering.remove(&thread).unwrap().finish(cpu);
+            return Ok(Some(Outcome::Return(0)));
+        }
+        let Some(&(_, call, _)) = HOOKS.iter().find(|&&(hook, _, _)| hook == address) else {
+            return Ok(None);
+        };
+        self.callbacks.clear();
+        let status = self.call(call, cpu, vm).err().unwrap_or(0);
+        if status != 0 || self.callbacks.is_empty() || self.rendering.contains_key(&thread) {
+            return Ok(Some(Outcome::Return(status as u32)));
+        }
+        let calls = self
+            .callbacks
+            .drain(..)
+            .map(|(callback, arguments)| (callback, arguments.map(Argument::Number).to_vec()))
+            .collect();
+        let script = Script::start(cpu, calls, self.worker + CALLBACK_RETURN)?;
+        self.rendering.insert(thread, script);
+        Ok(Some(Outcome::Running))
     }
 
     fn call(&mut self, call: Call, cpu: &mut Cpu, vm: &mut Vm) -> Result<(), i32> {
@@ -259,8 +318,79 @@ impl AudioQueues {
             }
         }
         let queue = self.queues.get_mut(&id).ok_or(BAD_PARAMETER)?;
+        if let Some(offline) = queue.offline.as_mut() {
+            // An offline queue plays nothing; its host queue stays stopped.
+            match call {
+                Call::Start | Call::Pause => return Ok(()),
+                Call::Prime => {
+                    return if third == 0 { Ok(()) } else { write_word(memory, third, 0) };
+                }
+                Call::Stop if second == 0 => {
+                    offline.flush();
+                    return Ok(());
+                }
+                Call::Stop | Call::Reset => {
+                    // FMOD enqueues again itself after stopping, so no callbacks come.
+                    offline.reset();
+                    for buffer in queue.buffers.values_mut() {
+                        buffer.queued = false;
+                    }
+                    return Ok(());
+                }
+                Call::Flush => {
+                    offline.flush();
+                    return Ok(());
+                }
+                _ => (),
+            }
+        }
         match call {
             Call::NewOutput => unreachable!(),
+            Call::SetOfflineRenderFormat => {
+                if second == 0 {
+                    queue.offline = None;
+                    for buffer in queue.buffers.values_mut() {
+                        buffer.queued = false;
+                    }
+                    return Ok(());
+                }
+                let output = align_record(read_record::<40>(memory, second)?);
+                // The channel layout at `third` only names the channels the format counts.
+                queue.offline = Some(offline::Offline::new(queue.format, &queue.cookie, output)?);
+                Ok(())
+            }
+            Call::OfflineRender => {
+                let offline = queue.offline.as_mut().ok_or(INVALID_OFFLINE_MODE)?;
+                if second == 0 || !range_allows(memory, second, 64, PROT_R as u32) {
+                    return Err(BAD_PARAMETER);
+                }
+                let buffer = queue.buffers.get(&third).ok_or(BAD_PARAMETER)?;
+                let frame = offline.bytes_per_frame();
+                if buffer.queued || u64::from(fourth) * u64::from(frame) > u64::from(buffer.capacity) {
+                    return Err(BAD_PARAMETER);
+                }
+                let data = read_word(memory, third + 4)?;
+                let size = fourth * frame;
+                if size != 0 && !writable(memory, data, u64::from(size)) {
+                    return Err(BAD_PARAMETER);
+                }
+                let (pcm, used) = offline.render(fourth);
+                if !pcm.is_empty() && !memory.write_raw(data, &pcm) {
+                    return Err(BAD_PARAMETER);
+                }
+                write_word(memory, third + 8, pcm.len() as u32)?;
+                if crate::audio_tap::recording() && fourth != 0 {
+                    let audible = offline.is_pcm16() && crate::audio_tap::audible_pcm16(&pcm);
+                    crate::audio_tap::record(crate::audio_tap::AudioPath::QueueOfflineRender, id, pcm.len() as u32, audible);
+                }
+                for address in used {
+                    if let Some(buffer) = queue.buffers.get_mut(&address) {
+                        buffer.queued = false;
+                        self.callbacks.push((queue.callback, [queue.context, id, address]));
+                    }
+                }
+                Ok(())
+            }
             Call::AllocateBuffer => queue.allocate(memory, vm, second, 0, third),
             Call::AllocateBufferWithPacketDescriptions => {
                 queue.allocate(memory, vm, second, third, fourth)
@@ -365,6 +495,10 @@ impl AudioQueues {
                 match second {
                     MAGIC_COOKIE => {
                         let cookie = read_bytes(memory, third, fourth)?;
+                        if let Some(offline) = queue.offline.as_mut() {
+                            offline.set_cookie(&cookie)?;
+                        }
+                        queue.cookie.clone_from(&cookie);
                         status(unsafe {
                             AudioQueueSetProperty(queue.host, second, cookie.as_ptr().cast(), fourth)
                         })
@@ -466,7 +600,10 @@ mod tests {
             b"_AudioQueueAllocateBufferWithPacketDescriptions",
         ];
         assert!(supports_imports(symbols.iter().copied()));
-        symbols.push(b"_AudioQueueOfflineRender");
+        // FMOD decodes compressed streams with offline rendering.
+        symbols.extend([b"_AudioQueueOfflineRender".as_slice(), b"_AudioQueueSetOfflineRenderFormat"]);
+        assert!(supports_imports(symbols.iter().copied()));
+        symbols.push(b"_AudioQueueNewInput");
         assert!(!supports_imports(symbols.into_iter()));
         assert!(!supports_imports(
             [b"_AudioQueueStart".as_slice()].into_iter()
@@ -496,6 +633,11 @@ struct Queue {
     volume: f32,
     /// 16-bit linear PCM, which the audio tap can look into.
     linear_pcm: bool,
+    /// The stream format, as the host lays it out.
+    format: offline::Description,
+    cookie: Vec<u8>,
+    /// Set with an offline render format: buffers are decoded for AudioQueueOfflineRender.
+    offline: Option<offline::Offline>,
 }
 
 impl Queue {
@@ -516,6 +658,9 @@ impl Queue {
             next_timeline: 1,
             volume: 1.0,
             linear_pcm,
+            format,
+            cookie: Vec::new(),
+            offline: None,
         };
         let data = (&mut *queue.completed as *mut Completions).cast();
         status(unsafe {
@@ -624,6 +769,9 @@ impl Queue {
     fn free(&mut self, memory: &mut Memory, vm: &mut Vm, address: u32) -> Result<(), i32> {
         let buffer = self.buffers.get(&address).ok_or(BAD_PARAMETER)?;
         status(unsafe { AudioQueueFreeBuffer(self.host, buffer.host) })?;
+        if let Some(offline) = self.offline.as_mut() {
+            offline.remove(address);
+        }
         let host = buffer.host as usize;
         self.completed
             .lock()
@@ -673,6 +821,14 @@ impl Queue {
         } else {
             Vec::new()
         };
+        if let Some(offline) = self.offline.as_mut() {
+            offline.enqueue(offline::Input { address, data: bytes, packets });
+            buffer.queued = true;
+            if options.timestamp_out != 0 {
+                write_timestamp(memory, options.timestamp_out, [0; 8])?;
+            }
+            return Ok(());
+        }
         let mut actual = [0u64; 8];
         unsafe {
             ptr::copy_nonoverlapping(bytes.as_ptr(), (*buffer.host).data.cast(), bytes.len());
@@ -854,6 +1010,7 @@ struct NativeBuffer {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Packet {
     offset: i64,
     frames: u32,

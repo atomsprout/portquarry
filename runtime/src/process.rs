@@ -2214,15 +2214,19 @@ impl Process {
                             continue;
                         }
                     }
-                    if let Some(result) = queues.invoke(&mut self.cpu, &mut self.vm) {
-                        if trace {
-                            writeln!(
-                                stderr,
-                                "[guest] AudioQueue at {address:#010x} returned {result:#x}"
-                            )?;
+                    match queues.invoke(&mut self.cpu, &mut self.vm, self.scheduler.current.id)? {
+                        Some(crate::audio_queue::Outcome::Return(result)) => {
+                            if trace {
+                                writeln!(
+                                    stderr,
+                                    "[guest] AudioQueue at {address:#010x} returned {result:#x}"
+                                )?;
+                            }
+                            self.return_from_break(result);
+                            continue;
                         }
-                        self.return_from_break(result);
-                        continue;
+                        Some(crate::audio_queue::Outcome::Running) => continue,
+                        None => (),
                     }
                 }
                 #[cfg(any(target_vendor = "apple", target_os = "android"))]

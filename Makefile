@@ -226,8 +226,9 @@ game-audio-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
-# Games that play through a RemoteIO audio unit render sound on time, and Minecraft PE's OpenAL
-# footsteps reach the host (#67); then the same with no host output (PQ_HOST_AUDIO_UNAVAILABLE=1).
+# Games that play through a RemoteIO audio unit render sound on time, with the MP3 music FMOD
+# decodes by AudioQueue offline rendering, and Minecraft PE's OpenAL footsteps reach the host (#67);
+# then the same with no host output (PQ_HOST_AUDIO_UNAVAILABLE=1).
 # The games aren't in the repository; list Where's My Water and Minecraft PE 0.3.3 (named mcpe-*):
 # make game-sound-smoke FIRMWARE_ROOT=... GAME_SOUND_IPAS="'.../WheresMyWaterFree-1.0.2.ipa' .../mcpe-0.3.3.ipa"
 .PHONY: game-sound-smoke
