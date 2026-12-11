@@ -1861,6 +1861,10 @@ impl Process {
             let stop = self
                 .cpu
                 .run(quantum, stop_at.map_or(u32::MAX, |entry| entry & !1));
+            // Unopposed execution must not consume a newly contested timeslice.
+            if !runnable {
+                self.slice.1 = self.cpu.executed;
+            }
             if stop == Stop::Until {
                 return Ok(Completion::Address);
             }
