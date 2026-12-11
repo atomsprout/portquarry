@@ -3,6 +3,7 @@ use crate::vm::range_allows;
 use libloading::Library;
 use pqcpu::cpu::Cpu;
 use pqcpu::mem::{PROT_R, PROT_W};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void};
 #[cfg(target_os = "ios")]
@@ -20,7 +21,8 @@ const INVALID_NAME: i32 = 0xa001;
 const INVALID_VALUE: i32 = 0xa003;
 const INVALID_OPERATION: i32 = 0xa004;
 const OUT_OF_MEMORY: i32 = 0xa005;
-const LISTENER_GAIN: i32 = 0x100a;
+const SOURCE_GAIN: i32 = 0x100a;
+const SOURCE_MIN_GAIN: i32 = 0x100d;
 const MAX_OBJECTS: usize = 1024;
 const MAX_CONTEXT_ATTRIBUTES: u32 = 64;
 const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -271,9 +273,7 @@ impl OpenAl {
             }
             Call::MakeCurrent => {
                 if first == 0 {
-                    if let Some(host) = &self.host {
-                        host.deactivate();
-                    }
+                    // Guest selection is virtual; clearing the shared host context stops other output.
                     self.selected = false;
                     1
                 } else if first == CONTEXT
@@ -433,6 +433,17 @@ fn invoke_al(
     sources: &mut HashSet<u32>,
 ) -> Result<u32, i32> {
     let [first, second, third, fourth, ..] = cpu.st.r;
+    if matches!(call, Call::GetSource | Call::Play | Call::Pause | Call::Rewind | Call::Stop
+        | Call::SetSourceInt | Call::SetSourceFloat | Call::QueueBuffers | Call::UnqueueBuffers)
+        && !sources.contains(&first)
+    {
+        return Err(INVALID_NAME);
+    }
+    if matches!(call, Call::SetSourceInt) && second == SOURCE_BUFFER
+        && third != 0 && !buffers.contains_key(&third)
+    {
+        return Err(INVALID_VALUE);
+    }
     let value = unsafe {
         match call {
             Call::BufferData => {
@@ -481,14 +492,14 @@ fn invoke_al(
                 cpu.mem.write_raw(third, &result.to_le_bytes());
                 return Ok(0);
             }
-            Call::IsBuffer => return Ok(u32::from((host.alIsBuffer)(first) != 0)),
-            Call::IsSource => return Ok(u32::from((host.alIsSource)(first) != 0)),
+            Call::IsBuffer => return Ok(u32::from(buffers.contains_key(&first) && (host.alIsBuffer)(first) != 0)),
+            Call::IsSource => return Ok(u32::from(sources.contains(&first) && (host.alIsSource)(first) != 0)),
             Call::Play => (host.alSourcePlay)(first),
             Call::Pause => (host.alSourcePause)(first),
             Call::Rewind => (host.alSourceRewind)(first),
             Call::Stop => (host.alSourceStop)(first),
             Call::SetSourceInt => (host.alSourcei)(first, second as i32, third as i32),
-            Call::SetSourceFloat => (host.alSourcef)(first, second as i32, f32::from_bits(third)),
+            Call::SetSourceFloat => host.source_float(first, second as i32, f32::from_bits(third))?,
             Call::GenBuffers
             | Call::GenSources
             | Call::DeleteBuffers
@@ -659,6 +670,12 @@ fn objects(
     }
     let output = ids.as_mut_ptr();
     let input = ids.as_ptr();
+    if matches!(call, Call::DeleteSources) && ids.iter().any(|id| !sources.contains(id))
+        || matches!(call, Call::DeleteBuffers | Call::QueueBuffers)
+            && ids.iter().any(|id| *id != 0 && !buffers.contains_key(id))
+    {
+        return Err(INVALID_NAME);
+    }
     let count = count as i32;
     unsafe {
         match call {
@@ -672,6 +689,13 @@ fn objects(
         }
     }
     host.error()?;
+    match call {
+        Call::GenSources => host.remember_sources(&ids),
+        Call::GenBuffers => host.owned_buffers.borrow_mut().extend(ids.iter().copied()),
+        Call::DeleteSources => { for id in &ids { host.gains.borrow_mut().remove(id); } },
+        Call::DeleteBuffers => { for id in &ids { host.owned_buffers.borrow_mut().remove(id); } },
+        _ => (),
+    }
     if writes {
         let bytes: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
         cpu.mem.write_raw(address, &bytes);
@@ -697,7 +721,21 @@ fn objects(
 type Handle = *mut c_void;
 type SetContext = unsafe extern "C" fn(Handle) -> c_char;
 static CURRENT_CONTEXT: Mutex<()> = Mutex::new(());
-/// How many `Host`s use the host's device, and the device.
+struct SharedContext {
+    users: usize,
+    handle: usize,
+    pending_sources: Vec<u32>,
+    pending_buffers: Vec<u32>,
+}
+
+// Concurrent outputs share one playback clock. Failed cleanup is retried on activation.
+static SHARED_CONTEXT: Mutex<SharedContext> = Mutex::new(SharedContext {
+    users: 0,
+    handle: 0,
+    pending_sources: Vec::new(),
+    pending_buffers: Vec::new(),
+});
+/// Device reference count and handle.
 static SHARED_DEVICE: Mutex<(usize, usize)> = Mutex::new((0, 0));
 /// Set, the host's OpenAL device never opens, as on an iPhone whose audio session is taken: checks
 /// use it to see that guests keep working without it.
@@ -710,6 +748,12 @@ pub(crate) fn host_audio_unavailable() -> bool {
     std::env::var_os(HOST_AUDIO_UNAVAILABLE).is_some()
 }
 
+#[derive(Clone, Copy)]
+struct SourceGains {
+    gain: f32,
+    minimum: f32,
+}
+
 macro_rules! host_api {
     ($($symbol:ident: $ty:ty),+ $(,)?) => {
         #[allow(non_snake_case)]
@@ -717,6 +761,9 @@ macro_rules! host_api {
             _library: Library,
             device: Handle,
             context: Handle,
+            gains: RefCell<HashMap<u32, SourceGains>>,
+            owned_buffers: RefCell<HashSet<u32>>,
+            enabled: Cell<bool>,
             $($symbol: $ty,)+
         }
 
@@ -737,9 +784,11 @@ macro_rules! host_api {
                     _library: library,
                     device: ptr::null_mut(),
                     context: ptr::null_mut(),
+                    gains: RefCell::new(HashMap::new()),
+                    owned_buffers: RefCell::new(HashSet::new()),
+                    enabled: Cell::new(true),
                 };
-                // One host device serves every guest process and the runtime's own output, each
-                // with its own context: Apple's iOS OpenAL opens only one device at a time.
+                // One host device serves every guest process and the runtime's own output.
                 let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
                 if shared.0 == 0 {
                     let device = unsafe { (host.alcOpenDevice)(ptr::null()) };
@@ -764,7 +813,6 @@ host_api! {
     alcGetCurrentContext: unsafe extern "C" fn() -> Handle,
     alcMakeContextCurrent: SetContext,
     alGetError: unsafe extern "C" fn() -> i32,
-    alListenerf: unsafe extern "C" fn(i32, f32),
     alBufferData: unsafe extern "C" fn(u32, i32, *const c_void, i32, i32),
     alGetSourcei: unsafe extern "C" fn(u32, i32, *mut i32),
     alIsBuffer: unsafe extern "C" fn(u32) -> c_char,
@@ -809,15 +857,27 @@ impl Host {
         if self.has_context() {
             return false;
         }
-        self.context = unsafe { (self.alcCreateContext)(self.device, ptr::null()) };
-        self.has_context()
+        let _lock = CURRENT_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shared = SHARED_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        if shared.users == 0 {
+            let context = unsafe { (self.alcCreateContext)(self.device, ptr::null()) };
+            if context.is_null() {
+                return false;
+            }
+            shared.handle = context as usize;
+        }
+        shared.users += 1;
+        self.context = shared.handle as Handle;
+        true
     }
 
     fn close(&mut self) -> bool {
         if self.has_context() || self.device.is_null() {
             return false;
         }
-        let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+        let mut shared = SHARED_DEVICE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if shared.0 == 1 && unsafe { (self.alcCloseDevice)(self.device) } == 0 {
             return false;
         }
@@ -827,17 +887,61 @@ impl Host {
     }
 
     fn destroy(&mut self) {
-        if self.has_context() {
-            let _lock = CURRENT_CONTEXT
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+        if !self.has_context() {
+            return;
+        }
+        let _lock = CURRENT_CONTEXT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let active = unsafe {
+            (self.alcGetCurrentContext)() == self.context
+                || (self.alcMakeContextCurrent)(self.context) != 0
+        };
+        let mut shared = SHARED_CONTEXT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        shared
+            .pending_sources
+            .extend(self.gains.borrow_mut().drain().map(|(id, _)| id));
+        shared
+            .pending_buffers
+            .extend(self.owned_buffers.borrow_mut().drain());
+        if active {
+            self.clean_pending_objects(&mut shared);
+        }
+        // Release ownership even if activation failed; the next activation retries object cleanup.
+        shared.users -= 1;
+        if shared.users == 0 {
             unsafe {
                 if (self.alcGetCurrentContext)() == self.context {
                     (self.alcMakeContextCurrent)(ptr::null_mut());
                 }
                 (self.alcDestroyContext)(self.context);
             }
-            self.context = ptr::null_mut();
+            shared.handle = 0;
+            shared.pending_sources.clear();
+            shared.pending_buffers.clear();
+        }
+        self.context = ptr::null_mut();
+    }
+
+    // Called only with CURRENT_CONTEXT locked and this context selected.
+    fn clean_pending_objects(&self, shared: &mut SharedContext) {
+        unsafe {
+            if !shared.pending_sources.is_empty() {
+                (self.alDeleteSources)(
+                    shared.pending_sources.len() as i32,
+                    shared.pending_sources.as_ptr(),
+                );
+                shared.pending_sources.clear();
+            }
+            if !shared.pending_buffers.is_empty() {
+                (self.alDeleteBuffers)(
+                    shared.pending_buffers.len() as i32,
+                    shared.pending_buffers.as_ptr(),
+                );
+                shared.pending_buffers.clear();
+            }
         }
     }
 
@@ -854,23 +958,72 @@ impl Host {
         {
             return None;
         }
+        let mut shared = SHARED_CONTEXT.lock().unwrap_or_else(|error| error.into_inner());
+        self.clean_pending_objects(&mut shared);
         Some(lock)
     }
 
-    fn deactivate(&self) {
-        if self.has_context() {
-            let _lock = CURRENT_CONTEXT
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if unsafe { (self.alcGetCurrentContext)() } == self.context {
-                unsafe { (self.alcMakeContextCurrent)(ptr::null_mut()) };
+    fn set_enabled(&self, enabled: bool) {
+        self.enabled.set(enabled);
+        for (&source, gains) in self.gains.borrow().iter() {
+            unsafe {
+                // OpenAL clamps source gain to MIN_GAIN before applying listener gain.
+                (self.alSourcef)(
+                    source,
+                    SOURCE_MIN_GAIN,
+                    if enabled { gains.minimum } else { 0.0 },
+                );
+                (self.alSourcef)(source, SOURCE_GAIN, if enabled { gains.gain } else { 0.0 });
+            }
+        }
+        let _ = self.error();
+    }
+
+    fn remember_sources(&self, ids: &[u32]) {
+        self.gains.borrow_mut().extend(ids.iter().map(|&id| {
+            (
+                id,
+                SourceGains {
+                    gain: 1.0,
+                    minimum: 0.0,
+                },
+            )
+        }));
+        if !self.enabled.get() {
+            for &id in ids {
+                unsafe { (self.alSourcef)(id, SOURCE_GAIN, 0.0) };
             }
         }
     }
 
-    fn set_enabled(&self, enabled: bool) {
-        unsafe { (self.alListenerf)(LISTENER_GAIN, if enabled { 1.0 } else { 0.0 }) };
-        let _ = self.error();
+    fn source_float(&self, source: u32, parameter: i32, value: f32) -> Result<(), i32> {
+        if !self.gains.borrow().contains_key(&source) {
+            return Err(INVALID_NAME);
+        }
+        if matches!(parameter, SOURCE_GAIN | SOURCE_MIN_GAIN) {
+            if !value.is_finite() || value < 0.0 || parameter == SOURCE_MIN_GAIN && value > 1.0 {
+                return Err(INVALID_VALUE);
+            }
+            unsafe {
+                (self.alSourcef)(
+                    source,
+                    parameter,
+                    if self.enabled.get() { value } else { 0.0 },
+                )
+            };
+            self.error()?;
+            let mut gains = self.gains.borrow_mut();
+            let gains = gains.get_mut(&source).unwrap();
+            if parameter == SOURCE_GAIN {
+                gains.gain = value;
+            } else {
+                gains.minimum = value;
+            }
+        } else {
+            unsafe { (self.alSourcef)(source, parameter, value) };
+            self.error()?;
+        }
+        Ok(())
     }
 
     fn error(&self) -> Result<(), i32> {
@@ -977,9 +1130,12 @@ impl PcmOutput {
             let _active = host.activate()?;
             unsafe {
                 (host.alGenSources)(1, &mut source);
-                (host.alGenBuffers)(available.len() as i32, available.as_mut_ptr());
             }
             host.error().ok()?;
+            host.remember_sources(&[source]);
+            unsafe { (host.alGenBuffers)(available.len() as i32, available.as_mut_ptr()); }
+            host.error().ok()?;
+            host.owned_buffers.borrow_mut().extend(available.iter().copied());
             host.set_enabled(enabled);
         }
         Some(Self {
@@ -1051,5 +1207,104 @@ impl PcmOutput {
             }
         }
         host.error().is_ok()
+    }
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+mod shared_context_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires a working host OpenAL output device"]
+    fn independent_output_gain_and_lifetime() {
+        fn source(host: &Host) -> u32 {
+            let _active = host.activate().unwrap();
+            let (mut buffer, mut source) = (0, 0);
+            let pcm = vec![0i16; 44100];
+            unsafe {
+                (host.alGenBuffers)(1, &mut buffer);
+                (host.alGenSources)(1, &mut source);
+                (host.alBufferData)(buffer, 0x1101, pcm.as_ptr().cast(), 88200, 44100);
+                (host.alSourcei)(source, SOURCE_BUFFER as i32, buffer as i32);
+                (host.alSourcei)(source, 0x1007, 1);
+                (host.alSourcePlay)(source);
+            }
+            assert_eq!(host.error(), Ok(()));
+            host.remember_sources(&[source]);
+            host.owned_buffers.borrow_mut().insert(buffer);
+            source
+        }
+        fn gain(host: &Host, source: u32, parameter: i32) -> f32 {
+            let _active = host.activate().unwrap();
+            let mut value = -1.0;
+            unsafe {
+                let get = host
+                    ._library
+                    .get::<unsafe extern "C" fn(u32, i32, *mut f32)>(b"alGetSourcef\0")
+                    .unwrap();
+                get(source, parameter, &mut value);
+            }
+            assert_eq!(host.error(), Ok(()));
+            value
+        }
+        let mut a = Host::open().unwrap();
+        assert!(a.create());
+        let sa = source(&a);
+        let mut b = Host::open().unwrap();
+        assert!(b.create());
+        let sb = source(&b);
+        assert_eq!(a.context, b.context);
+        {
+            let _active = b.activate().unwrap();
+            a.source_float(sa, SOURCE_GAIN, 0.25).unwrap();
+            b.source_float(sb, SOURCE_GAIN, 0.75).unwrap();
+            a.source_float(sa, SOURCE_MIN_GAIN, 0.2).unwrap();
+            a.set_enabled(false);
+        }
+        assert_eq!(gain(&a, sa, SOURCE_GAIN), 0.0);
+        assert_eq!(gain(&a, sa, SOURCE_MIN_GAIN), 0.0);
+        assert_eq!(gain(&b, sb, SOURCE_GAIN), 0.75);
+        {
+            let _active = b.activate().unwrap();
+            a.source_float(sa, SOURCE_GAIN, 0.5).unwrap();
+            a.source_float(sa, SOURCE_MIN_GAIN, 0.3).unwrap();
+            assert_eq!(a.source_float(sa, SOURCE_MIN_GAIN, 1.1), Err(INVALID_VALUE));
+            a.set_enabled(true);
+        }
+        assert_eq!(gain(&a, sa, SOURCE_GAIN), 0.5);
+        assert_eq!(gain(&a, sa, SOURCE_MIN_GAIN), 0.3);
+        assert_eq!(gain(&b, sb, SOURCE_GAIN), 0.75);
+        drop(a);
+        // A failed context switch during teardown must still release the owner's reference.
+        let mut c = Host::open().unwrap();
+        assert!(c.create());
+        let sc = source(&c);
+        let bc = *c.owned_buffers.borrow().iter().next().unwrap();
+        unsafe extern "C" fn no_current_context() -> Handle {
+            ptr::null_mut()
+        }
+        unsafe extern "C" fn reject_context(_: Handle) -> c_char {
+            0
+        }
+        c.alcGetCurrentContext = no_current_context;
+        c.alcMakeContextCurrent = reject_context;
+        let references = SHARED_CONTEXT.lock().unwrap().users;
+        c.destroy();
+        assert!(!c.has_context());
+        assert_eq!(SHARED_CONTEXT.lock().unwrap().users, references - 1);
+        drop(c);
+        std::thread::sleep(Duration::from_millis(100));
+        let _active = b.activate().unwrap();
+        assert_eq!(b.error(), Ok(()));
+        assert_eq!(unsafe { (b.alIsSource)(sc) }, 0);
+        assert_eq!(unsafe { (b.alIsBuffer)(bc) }, 0);
+        assert_ne!(unsafe { (b.alIsSource)(sb) }, 0);
+        // Apple's implementation can set INVALID_NAME when querying a deleted object.
+        let _ = b.error();
+        let mut offset = 0;
+        unsafe {
+            (b.alGetSourcei)(sb, 0x1025, &mut offset);
+        }
+        assert_eq!(b.error(), Ok(()));
+        assert!(offset > 0, "surviving output clock must advance");
     }
 }
