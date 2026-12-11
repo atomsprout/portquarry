@@ -189,7 +189,20 @@ final class IOSJIT: ObservableObject {
                 Self.log("Timed out waiting for a JIT-ready debugger in the foreground")
                 return false
             }.value
-            request = prepared ? .ready : .failed("JIT is still off. Check the connection and script in StikDebug, then try again from this PortQuarry session.")
+            if prepared {
+                request = .ready
+            } else if Self.debugged() && !Self.traced() {
+                // StikDebug attached and left without universal.js, which it does by default
+                // on hardware it takes for debugger-only JIT.
+                if Self.available {
+                    request = .ready
+                } else {
+                    Self.log("StikDebug attached without running universal.js")
+                    request = .failed("StikDebug attached without running its script, so JIT is still off. In StikDebug, turn on Settings → Behavior → Always Run Scripts, then choose Enable JIT with StikDebug here again.")
+                }
+            } else {
+                request = .failed("JIT is still off. Check the connection and script in StikDebug, then try again from this PortQuarry session.")
+            }
         }
     }
 
