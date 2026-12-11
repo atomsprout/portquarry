@@ -160,6 +160,25 @@ final class GuestSession: ObservableObject {
         rustGuest?.setSound(enabled)
     }
 
+    func setNetwork(_ enabled: Bool) {
+        rustGuest?.setNetwork(enabled)
+    }
+
+    /// Whether to show `NetworkHint`, once per launch.
+    @Published var showsNetworkHint = false
+    private var toldAboutNetwork = false
+
+    @MainActor private func guestTriedNetwork() {
+        guard !toldAboutNetwork else { return }
+        toldAboutNetwork = true
+        DiagnosticLog.write("iOS 6 tried to use the network while Guest network access was off")
+        showsNetworkHint = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            self.showsNetworkHint = false
+        }
+    }
+
     @MainActor func start() {
         guard !started else { return }
         started = true
@@ -641,6 +660,7 @@ final class GuestSession: ObservableObject {
             guard let self else { pq_guest_release_frame(owner); return }
             self.receiveRustFrame(pixels, width: width, height: height, owner: owner, jitActive: jitActive)
         }
+        guest.networkBlocked = { [weak self] in self?.guestTriedNetwork() }
         rustGuest = guest
         phase = .running(title)
         Task { @MainActor in MotionFeed.shared.start() }

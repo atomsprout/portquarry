@@ -104,6 +104,8 @@ struct ContentView: View {
         }
         .onAppear { UpdateChecker.shared.check() }
         .onChange(of: sound) { enabled in session.setSound(enabled) }
+        .onChange(of: network) { enabled in session.setNetwork(enabled) }
+        .overlay(alignment: .top) { NetworkHint() }
         .task { startIdleSession() }
         .onChange(of: session.phase) { _ in startIdleSession() }
         .onChange(of: session.firmware) { firmware in
