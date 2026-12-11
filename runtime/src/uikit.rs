@@ -70,6 +70,30 @@ pub(crate) fn window_contains_layer(cpu: &Cpu, window: u32, layer: u32) -> bool 
     walk().unwrap_or(true)
 }
 
+/// The `CGBitmapInfo` of `context`, a bitmap CGContext, read as `CGBitmapContextGetBitmapInfo`
+/// in 10A403 does: the context's type tag, its kind and its bitmap context data.
+///
+/// UIKit's image contexts are not all in one layout. For an app linked before iOS 6,
+/// `UIGraphicsBeginImageContextWithOptions` makes a translucent context
+/// `kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Little`, whose words hold red in the top
+/// byte and alpha in the bottom one, rather than the `kCGImageAlphaPremultipliedFirst` of apps
+/// linked on or after iOS 6.
+pub(crate) fn bitmap_context_info(cpu: &Cpu, context: u32) -> Option<u32> {
+    const CONTEXT_TYPE: u32 = u32::from_be_bytes(*b"CTXT");
+    const BITMAP_CONTEXT: u32 = 4;
+    let word = |address: u32| {
+        let mut bytes = [0; 4];
+        cpu.mem.read_raw(address, &mut bytes).then(|| u32::from_le_bytes(bytes))
+    };
+    if context == 0
+        || word(context.checked_add(8)?)? != CONTEXT_TYPE
+        || word(context.checked_add(16)?)? != BITMAP_CONTEXT
+    {
+        return None;
+    }
+    word(word(context.checked_add(20)?)?.checked_add(24)?)
+}
+
 /// UIKit's `_UIApp` pointer and its interaction-suppression count in 10A403.
 pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {
     let word = |address| {

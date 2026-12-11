@@ -20,6 +20,11 @@ use std::time::{Duration, Instant};
 /// The third slot of the second page's first row, after Stocks and Utilities.
 const ICON: (f32, f32) = (198.0, 62.0);
 const MIDDLE: (f32, f32) = (160.0, 240.0);
+/// ScreenOnProbe's colours: red 0.1, green 0.8 and blue 0.2 while the idle timer is off, and
+/// white 0.3 while it is on. The probe links before iOS 6, so UIKit draws its windows into an
+/// alpha-last image context; read as alpha-first, the green showed as purple (204, 51, 255).
+const GREEN: [u8; 3] = [26, 204, 51];
+const GREY: [u8; 3] = [77, 77, 77];
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -39,12 +44,12 @@ fn main() -> io::Result<()> {
     device.run(Duration::from_secs(1))?;
     settle(&mut device, true)?;
     device.save("opened")?;
-    let colour = device.frame.as_ref().unwrap().rgb_pixel(320, 480);
-    let timer_off = |frame: &ScreenFrame| solid(frame) && near(frame, 320, 480, colour, 8);
+    let timer_off = |frame: &ScreenFrame| solid(frame) && near(frame, 320, 480, GREEN, 8);
+    check(timer_off(device.frame.as_ref().unwrap()), "the app shows the green it set")?;
     check(wants_screen_on(&device), "the app that turned off its idle timer keeps the host's screen on")?;
 
     device.tap(MIDDLE)?;
-    device.wait("the idle timer back on", 20, |frame| solid(frame) && !timer_off(frame))?;
+    device.wait("the idle timer back on", 20, |frame| solid(frame) && near(frame, 320, 480, GREY, 8))?;
     settle(&mut device, false)?;
     check(!wants_screen_on(&device), "turning the idle timer on again lets the host's screen lock")?;
     device.run(Duration::from_secs(1))?;

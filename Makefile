@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.37
+PACKAGE_VERSION ?= 0.5.38
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20058
+ANDROID_VERSION_CODE ?= 20059
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -318,8 +318,9 @@ app-container-smoke: container-probe
 		"$(FIRMWARE_ROOT)" build/app-container build/ContainerProbe.ipa
 
 # Imported games open afresh, again and again, without falling back to the Home screen (#57).
-# GAME_IPAS lists Angry Birds Rio 1.2.1 and Flappy Bird 1.2, in that order, quoted for the shell
-# if a path has spaces. GAME_ROUNDS sets the launches of each (3). PQ_SLOW_HOST=20 runs
+# GAME_IPAS lists Angry Birds Rio 1.2.1 and Flappy Bird 1.2, in that order, or Fruit Ninja: Puss in
+# Boots 1.0.4 alone, quoted for the shell if a path has spaces; the first must resume after Home
+# from its menu. GAME_ROUNDS sets the launches of each (3). PQ_SLOW_HOST=20 runs
 # the guest about 20 times slower, as on a slow phone; the games must still open.
 # PQ_HOST_OPENAL_UNAVAILABLE=1 keeps the host's OpenAL device from opening, as on an iPhone whose
 # audio session another app holds; the games must still open, silently.

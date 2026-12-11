@@ -1,6 +1,6 @@
 # TODO
 
-Updated for 0.5.37 (2026-12-11).
+Updated for 0.5.38 (2026-12-11).
 
 ## Next release
 
@@ -17,9 +17,7 @@ Updated for 0.5.37 (2026-12-11).
 - [ ] The emulated XPC services (workspace, tcc, distnote, …) answer messages they don't know with `SEND_INVALID_DATA`, and libxpc traps on that, which ends SpringBoard (#64 was one such message). Consider accepting and ignoring well-formed unknown messages.
 - [ ] Per-app containers: check a non-English device (the `.GlobalPreferences.plist` link), and that SpringBoard's launch snapshots behave with the new `Container` key. Checked on the iPhone 14 and Pixel 6 with Flappy Bird and ContainerProbe.
 - [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
-- [ ] FruitNinjaPussInBoots reaches its menu on the iPhone 14 since PR #71, but `game-launch-smoke` still times out waiting for that menu on the Mac; fix the menu check.
 - [ ] Pick an .ipa on iOS 15/16 (#72): the new picker was only tried on the iOS 27 Simulator.
-- [ ] A UIView's solid background colour comes out with its channels shifted (ScreenOnProbe's green shows as purple); look at how plain colour layers are drawn.
 - [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
 - [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading; neither has been compared with a real compass.
 - [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
@@ -36,6 +34,11 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.5.38
+
+- Windows of apps built with an SDK older than iOS 6 are read in their real bitmap layout, so their solid colours are right and the UIKit overlay over GL games no longer takes red for alpha.
+- `game-launch-smoke` recognises Fruit Ninja: Puss in Boots' menu and its resume.
+
 ## Done in 0.5.37
 
 - Where's My Water's music plays: FMOD's MP3 music is decoded through `AudioQueueOfflineRender` (AudioConverter on Apple hosts, MediaCodec on Android) and mixed into its RemoteIO output. `make game-sound-smoke` checks it.
@@ -44,6 +47,7 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - Guest network access is visible: Wi-Fi bars, the `PortQuarry Host` network in Settings, live switching, and a note when an app is blocked (`make network-status-smoke`). Checked on the Pixel 6.
 - Adding an .ipa works from every picker and from Open In (#72).
 - FruitNinjaPussInBoots no longer falls back to the Home screen at launch (PR #71 by dreampiggy).
+- `game-launch-smoke` knows FruitNinjaPussInBoots' menu (it waited for Angry Birds Rio's sky): run alone, it reaches the menu in about 15 s on the Mac and resumes there after Home.
 
 ## Done in 0.5.36
 
