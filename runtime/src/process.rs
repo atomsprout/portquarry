@@ -140,16 +140,45 @@ impl DisplayFrame {
         height: u32,
         stride: u32,
     ) -> Option<Self> {
-        Self::read_bgra_pixels(memory, address, width, height, stride, true)
+        Self::read_pixels(memory, address, width, height, stride, true, false)
     }
 
-    fn read_bgra_pixels(
+    /// Reads the 32-bit little-endian pixels of a CGBitmapContext with `bitmap_info`: alpha
+    /// (or the skipped byte) in the top byte of each word as a BGRA surface has it, or, for
+    /// `kCGImageAlphaPremultipliedLast` and `kCGImageAlphaNoneSkipLast`, in the bottom one.
+    /// `None` for any other layout.
+    fn read_bitmap_context(
         memory: &Memory,
         address: u32,
         width: u32,
         height: u32,
         stride: u32,
         opaque: bool,
+        bitmap_info: u32,
+    ) -> Option<Self> {
+        const BYTE_ORDER_MASK: u32 = 0x7000;
+        const BYTE_ORDER_32_LITTLE: u32 = 0x2000;
+        const ALPHA_INFO_MASK: u32 = 0x1f;
+        // Last, premultiplied last, first, premultiplied first, skip last and skip first.
+        let alpha_last = match bitmap_info & ALPHA_INFO_MASK {
+            1 | 3 | 5 => true,
+            2 | 4 | 6 => false,
+            _ => return None,
+        };
+        if bitmap_info & BYTE_ORDER_MASK != BYTE_ORDER_32_LITTLE || bitmap_info & !(BYTE_ORDER_MASK | ALPHA_INFO_MASK) != 0 {
+            return None;
+        }
+        Self::read_pixels(memory, address, width, height, stride, opaque, alpha_last)
+    }
+
+    fn read_pixels(
+        memory: &Memory,
+        address: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        opaque: bool,
+        alpha_last: bool,
     ) -> Option<Self> {
         let row_length = width.checked_mul(4)?;
         if width == 0 || height == 0 || stride < row_length {
@@ -173,8 +202,10 @@ impl DisplayFrame {
                 }
             }
         }
+        let alpha = if opaque { 0xff000000 } else { 0 };
         for pixel in &mut argb {
-            *pixel = u32::from_le(*pixel) | if opaque { 0xff000000 } else { 0 };
+            let word = u32::from_le(*pixel);
+            *pixel = (if alpha_last { word.rotate_right(8) } else { word }) | alpha;
         }
         Some(Self::new(width, height, argb))
     }
@@ -221,6 +252,31 @@ mod display_tests {
 
         assert_eq!(composed.argb.as_slice(), &[0xff004080, 0xfff0f0f0, 0xff801f3f]);
         assert_eq!(game.argb.as_slice(), &[0xff004080; 3]);
+    }
+
+    /// UIKit's image context for a window capture: alpha first for an app linked on or after
+    /// iOS 6, alpha last for one linked before (ScreenOnProbe's green showed as purple).
+    #[test]
+    fn window_bitmaps_are_read_in_their_context_layout() {
+        const ADDRESS: u32 = 0x10000;
+        let read = |bytes: &[u8], opaque, bitmap_info| {
+            let mut memory = pqcpu::mem::Memory::new();
+            assert!(memory.map(ADDRESS, u64::from(pqcpu::mem::PAGE_SIZE), 3));
+            assert!(memory.write_raw(ADDRESS, bytes));
+            let width = bytes.len() as u32 / 4;
+            DisplayFrame::read_bitmap_context(&memory, ADDRESS, width, 1, width * 4, opaque, bitmap_info)
+                .map(|frame| frame.argb.to_vec())
+        };
+        // Opaque green (0.1, 0.8, 0.2) and translucent red (premultiplied to 0.5 at alpha 0.5).
+        let first = [0x33, 0xcc, 0x1a, 0xff, 0x00, 0x00, 0x80, 0x80];
+        let last = [0xff, 0x33, 0xcc, 0x1a, 0x80, 0x00, 0x00, 0x80];
+        let expected = vec![0xff1a_cc33, 0x8080_0000];
+        assert_eq!(read(&first, false, 0x2002), Some(expected.clone()));
+        assert_eq!(read(&last, false, 0x2001), Some(expected));
+        assert_eq!(read(&last, true, 0x2001), Some(vec![0xff1a_cc33, 0xff80_0000]));
+        assert_eq!(read(&first, true, 0x2006), Some(vec![0xff1a_cc33, 0xff80_0000]));
+        assert_eq!(read(&last, false, 0x4001), None);
+        assert_eq!(read(&last, false, 0x2000), None);
     }
 }
 
@@ -1415,14 +1471,18 @@ impl Process {
             if stride != 640 * 4 || self.cpu.st.r[5] == 0 {
                 return Err(io::Error::other("UIKit returned an invalid window bitmap"));
             }
+            // The observer keeps the image context in r6.
+            let bitmap_info = crate::uikit::bitmap_context_info(&self.cpu, self.cpu.st.r[6])
+                .ok_or_else(|| io::Error::other("UIKit returned an invalid window context"))?;
             let background = self.gles.latest_frame().filter(|_| allow_surfaces);
-            let frame = DisplayFrame::read_bgra_pixels(
+            let frame = DisplayFrame::read_bitmap_context(
                 &self.cpu.mem,
                 self.cpu.st.r[5],
                 640,
                 960,
                 stride,
                 background.is_none(),
+                bitmap_info,
             )
             .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
             if let Some(background) = background {
