@@ -47,6 +47,8 @@ pub(crate) struct Wanted {
     pub(crate) magnetometer: Option<Duration>,
     /// Headings from Core Location, which want the calibrated field.
     pub(crate) heading: Option<Duration>,
+    /// Whether the guest in front turned off its idle timer.
+    pub(crate) screen_on: bool,
 }
 
 impl TouchInbox {
@@ -132,6 +134,11 @@ impl TouchInbox {
     /// field, if at all.
     pub fn heading_interval(&self) -> Option<Duration> {
         self.motion_lock().1.heading
+    }
+
+    /// Whether the guest in front turned off its idle timer, so the host keeps its screen on.
+    pub fn wants_screen_on(&self) -> bool {
+        self.motion_lock().1.screen_on
     }
 
     /// Takes the latest motion and records how often the guest wants readings.

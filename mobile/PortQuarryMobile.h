@@ -58,6 +58,9 @@ void pq_guest_orientation(uint32_t orientation);
 void pq_guest_battery(uint32_t level, uint32_t state);
 /// Seconds between the accelerometer readings the guest in front wants, or 0 when it wants none.
 double pq_guest_accelerometer_interval(void);
+/// Whether the guest in front set UIApplication's idleTimerDisabled, so the host keeps its screen
+/// on. False without a running session.
+bool pq_guest_wants_screen_on(void);
 void pq_guest_set_sound(bool enabled);
 void pq_guest_set_bitmap_acceleration(bool enabled);
 void pq_guest_set_uikit_window_server(bool enabled);

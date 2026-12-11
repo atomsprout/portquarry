@@ -133,6 +133,11 @@ public final class MainActivity extends Activity {
     private boolean waitingForDownload;
     private boolean destroyed;
     private boolean running;
+    /** Whether the iOS 6 app in front turned off its idle timer; read and written on the guest thread. */
+    private boolean guestWantsScreenOn;
+    /** Why the screen stays on, read and written on the UI thread. */
+    private boolean screenOnForDownload;
+    private boolean screenOnForGuest;
 
     @Override
     public void onCreate(Bundle state) {
@@ -552,9 +557,11 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         main.removeCallbacks(checkDownload);
         keepScreenOnForDownload(false);
+        keepScreenOnForGuest(false);
         screen.cancelTouch();
         worker.post(() -> {
             foreground = false;
+            guestWantsScreenOn = false;
             frameDeadline = 0;
             worker.removeCallbacks(tick);
             camera.stop();
@@ -628,8 +635,19 @@ public final class MainActivity extends Activity {
     }
 
     private void keepScreenOnForDownload(boolean downloading) {
+        screenOnForDownload = downloading;
+        updateKeepScreenOn();
+    }
+
+    /** Keeps the screen on while the iOS 6 app in front has its idle timer off, as games do. */
+    private void keepScreenOnForGuest(boolean wanted) {
+        screenOnForGuest = wanted;
+        updateKeepScreenOn();
+    }
+
+    private void updateKeepScreenOn() {
         int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
-        int desired = downloading ? flag : 0;
+        int desired = screenOnForDownload || screenOnForGuest ? flag : 0;
         if ((getWindow().getAttributes().flags & flag) != desired) {
             getWindow().setFlags(desired, flag);
         }
@@ -1102,6 +1120,11 @@ public final class MainActivity extends Activity {
             camera.update(NativeRuntime.nativeWantsCamera());
             motion.update(NativeRuntime.nativeAccelerometerInterval(), NativeRuntime.nativeGyroInterval(),
                 NativeRuntime.nativeMagnetometerInterval());
+            boolean wantsScreenOn = NativeRuntime.nativeGuestWantsScreenOn();
+            if (wantsScreenOn != guestWantsScreenOn) {
+                guestWantsScreenOn = wantsScreenOn;
+                onUi(() -> keepScreenOnForGuest(wantsScreenOn));
+            }
             String removal = NativeRuntime.nativeTakeApplicationRemoval();
             if (removal != null) onUi(() -> confirmRemoval(new File(removal)));
             if (rendered) {
@@ -1158,6 +1181,8 @@ public final class MainActivity extends Activity {
         motion.stop();
         NativeRuntime.nativeClose();
         guestOpen = false;
+        guestWantsScreenOn = false;
+        onUi(() -> keepScreenOnForGuest(false));
     }
 
     private void fail(String operation, boolean guest, Exception error) {

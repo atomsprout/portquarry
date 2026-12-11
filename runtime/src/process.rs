@@ -641,6 +641,7 @@ impl Process {
                 gyro: self.gyro_interval(),
                 magnetometer: self.magnetometer_interval(),
                 heading: self.heading_interval(),
+                screen_on: self.wants_screen_on(),
             };
             let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
@@ -718,6 +719,12 @@ impl Process {
     /// How often the guest wants headings from Core Location, if at all.
     pub fn heading_interval(&self) -> Option<Duration> {
         self.mach.heading_interval()
+    }
+
+    /// Whether the app turned off its idle timer, as games do, so the screen stays on while it is
+    /// in front.
+    pub fn wants_screen_on(&self) -> bool {
+        self.mach.idle_timer_disabled()
     }
 
     pub fn cancel_touch(&mut self) {

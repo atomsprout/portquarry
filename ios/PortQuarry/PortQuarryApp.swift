@@ -7,10 +7,14 @@ struct PortQuarryApp: App {
     @StateObject private var session = GuestSession.shared
     @ObservedObject private var installer = FirmwareInstaller.shared
     @Environment(\.scenePhase) private var scenePhase
+    /// Whether the iOS 6 app in front turned off its idle timer, as games do; polled each second.
+    @State private var guestWantsScreenOn = false
+    private let guestScreenPoll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var keepsScreenOn: Bool {
         guard scenePhase == .active else { return false }
         if case .downloading = installer.stage { return true }
+        if guestWantsScreenOn { return true }
         return ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil
     }
 
@@ -22,6 +26,10 @@ struct PortQuarryApp: App {
                     session.start()
                     UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
                     updateScenePhase(scenePhase)
+                }
+                .onReceive(guestScreenPoll) { _ in
+                    // False once iOS 6 stops or the Home screen is in front.
+                    guestWantsScreenOn = pq_guest_wants_screen_on()
                 }
         }
         .onChange(of: keepsScreenOn) { keepsScreenOn in
