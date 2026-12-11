@@ -99,11 +99,25 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
         start(key: key)
     }
 
+    /// Installs iOS 6.0 again over the current firmware: from an IPSW in Documents if there is one,
+    /// otherwise downloaded from Apple. The current firmware stays in use until the new copy is unpacked.
+    func reinstall() {
+        if let package = GuestSession.shared.firmwarePackages.first {
+            install(package: package, removeWhenDone: false)
+        } else {
+            download()
+        }
+    }
+
     private func start(key: String) {
         guard let package = pendingPackage else { return }
         stage = .idle
-        GuestSession.shared.installFirmware(package: package, key: key.trimmingCharacters(in: .whitespacesAndNewlines),
-                                            removeWhenDone: removeWhenDone)
+        let removeWhenDone = removeWhenDone
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A guest running from the firmware being replaced stops first.
+        GuestSession.shared.switchTo {
+            GuestSession.shared.installFirmware(package: package, key: key, removeWhenDone: removeWhenDone)
+        }
     }
 
     static func isKey(_ text: String) -> Bool {

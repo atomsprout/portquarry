@@ -140,7 +140,7 @@ struct SettingsView: View {
                     Text(firmware.path.hasPrefix(session.support.path) ? "Installed in this app" : firmware.lastPathComponent)
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     if !GuestSession.hasAllKeyboards(firmware) {
-                        Label("Installed by an older PortQuarry without the keyboards for other languages. They type English instead, and installs from before 0.5.33 can't type at all with iOS 6 set to Chinese. Install the firmware again below to add them.",
+                        Label("Installed by an older PortQuarry without the keyboards for other languages. They type English instead, and installs from before 0.5.33 can't type at all with iOS 6 set to Chinese. Tap Reinstall iOS 6.0 below to add them; your data and apps stay.",
                               systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.orange)
                     }
