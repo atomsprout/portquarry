@@ -6,6 +6,7 @@ use portquarry_runtime::TouchPhase;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 pub const SETTINGS: (f32, f32) = (274.0, 326.0);
@@ -144,4 +145,18 @@ pub fn shows_home(frame: &ScreenFrame) -> bool {
 
 pub fn shows_settings(frame: &ScreenFrame) -> bool {
     near(frame, 278, 86, [0xff; 3], 12) && near(frame, 118, 193, [0; 3], 28) && near(frame, 425, 370, [0xf7; 3], 12)
+}
+
+/// Stops this process for most of every 200 ms, so the guest gets about 1/`factor` of the host.
+pub fn slow_down(factor: u32) -> io::Result<Child> {
+    let running = 0.2 / f64::from(factor);
+    let stopped = 0.2 - running;
+    let pid = std::process::id();
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!(
+            "trap 'kill -CONT {pid}; exit' TERM; \
+             while kill -CONT {pid} 2>/dev/null; do sleep {running:.3}; kill -STOP {pid}; sleep {stopped:.3}; done"
+        ))
+        .spawn()
 }

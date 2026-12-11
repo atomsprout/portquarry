@@ -306,6 +306,16 @@ game-launch-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-launch-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-launch $(or $(GAME_ROUNDS),3) $(GAME_IPAS)
 
+# Flappy Bird 1.2 moves at its real speed: 60 game steps a second, each frame a new one (#66).
+# The guest clocks and the display link's vsyncs are also checked by the runtime's unit tests.
+# PQ_SLOW_HOST=N runs the guest about N times slower; every frame shown must still be new.
+.PHONY: game-speed-smoke
+game-speed-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(FLAPPY_BIRD_IPA)" || { echo "Set FLAPPY_BIRD_IPA to FlappyBird-1.2.ipa" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-speed-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-speed "$(FLAPPY_BIRD_IPA)"
+
 # Each given SPY mouse IPA gets from a fresh Home screen to its main menu without aborting.
 # Not part of firmware-ios6-smoke: the IPAs are not in the repository.
 .PHONY: spymouse-smoke

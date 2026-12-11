@@ -1374,7 +1374,18 @@ impl Process {
             )
             .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
             if let Some(background) = background {
-                self.gles_overlay = frame.argb.iter().any(|pixel| pixel >> 24 != 0).then_some(frame);
+                let overlay = frame.argb.iter().any(|pixel| pixel >> 24 != 0).then_some(frame);
+                let unchanged = overlay.as_ref().map(|frame| &frame.argb)
+                    == self.gles_overlay.as_ref().map(|frame| &frame.argb);
+                self.gles_overlay = overlay;
+                // The host has shown the latest OpenGL frame with this overlay. Returning it
+                // again would cost one of the 60 frames a second the host paces itself to, with
+                // the guest stopped meanwhile: a game drawing from CADisplayLink then got every
+                // other callback and ran at half speed (#66). Keep running until the game
+                // presents again or the UIKit layers change.
+                if unchanged {
+                    continue;
+                }
                 return Ok(background.clone().with_ui_overlay(self.gles_overlay.as_ref()));
             }
             if frame.has_color() {
