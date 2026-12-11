@@ -42,6 +42,8 @@ final class NativeRuntime {
     static native void nativeBattery(int level, int state);
     /** Seconds between the readings the guest in front wants, or 0 when it wants none. */
     static native double nativeAccelerometerInterval();
+    /** Whether the guest in front set UIApplication's idleTimerDisabled, so the screen stays on. */
+    static native boolean nativeGuestWantsScreenOn();
     /** A gyroscope reading in radians a second about the guest screen's axes. */
     static native void nativeRotation(float x, float y, float z);
     /** Seconds between the gyroscope readings the guest in front wants, or 0 for none. */

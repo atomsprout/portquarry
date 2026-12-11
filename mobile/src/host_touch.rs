@@ -85,6 +85,11 @@ pub(crate) fn accelerometer_interval() -> f64 {
     with_inbox(|inbox| inbox.accelerometer_interval()).flatten().map_or(0.0, |interval| interval.as_secs_f64())
 }
 
+/// Whether the guest in front turned off its idle timer, as games do; false without a session.
+pub(crate) fn guest_wants_screen_on() -> bool {
+    with_inbox(|inbox| inbox.wants_screen_on()).unwrap_or(false)
+}
+
 /// Seconds between the gyroscope readings the guest in front wants, or 0 when it wants none.
 pub(crate) fn gyro_interval() -> f64 {
     with_inbox(|inbox| inbox.gyro_interval()).flatten().map_or(0.0, |interval| interval.as_secs_f64())

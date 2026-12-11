@@ -339,6 +339,19 @@ game-speed-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-speed-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-speed "$(FLAPPY_BIRD_IPA)"
 
+# ScreenOnProbe turns off UIApplication's idle timer, as games do: the host keeps its screen on
+# while it is in front, also when it resumes; tapping it to turn the timer on again, or Home,
+# lets the host's screen lock again.
+.PHONY: screen-on-probe
+screen-on-probe: | build
+	tests/screen-on-probe/build.sh build/ScreenOnProbe.ipa
+
+.PHONY: screen-on-smoke
+screen-on-smoke: screen-on-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example screen-on-smoke -- \
+		"$(FIRMWARE_ROOT)" build/screen-on build/ScreenOnProbe.ipa
+
 # Each given SPY mouse IPA gets from a fresh Home screen to its main menu without aborting.
 # Not part of firmware-ios6-smoke: the IPAs are not in the repository.
 .PHONY: spymouse-smoke

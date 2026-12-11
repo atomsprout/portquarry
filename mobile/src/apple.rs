@@ -433,6 +433,11 @@ extern "C" fn pq_guest_accelerometer_interval() -> f64 {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_wants_screen_on() -> bool {
+    crate::host_touch::guest_wants_screen_on()
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_set_bitmap_acceleration(enabled: bool) {
     portquarry_runtime::set_bitmap_acceleration(enabled);
 }

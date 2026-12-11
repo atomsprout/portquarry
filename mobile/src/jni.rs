@@ -343,6 +343,11 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeBattery(_: JN
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeGuestWantsScreenOn(_: JNIEnv, _: JClass) -> jboolean {
+    crate::host_touch::guest_wants_screen_on().into()
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAccelerometerInterval(_: JNIEnv, _: JClass) -> jdouble {
     crate::host_touch::accelerometer_interval()
 }
