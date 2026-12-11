@@ -34,6 +34,11 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.5.39
+
+- The diagnostic and JIT logs say whether PortQuarry runs on its own or inside LiveContainer, and each diagnostic sample says whether compiled code is running, for the PinOut report of JIT being slower.
+- `make spotlight-icons-smoke` (in `firmware-ios6-smoke`) goes in and out of Spotlight five ways, three rounds, and checks that both Home pages stay pixel for pixel the same (#53); it also passes with `PQ_SLOW_HOST=4`.
+
 ## Done in 0.5.38
 
 - Windows of apps built with an SDK older than iOS 6 are read in their real bitmap layout, so their solid colours are right and the UIKit overlay over GL games no longer takes red for alpha.
