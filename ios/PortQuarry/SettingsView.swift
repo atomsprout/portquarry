@@ -242,6 +242,11 @@ enum Report {
         }
     }
 
+    /// How this copy runs: on its own, or loaded by LiveContainer, which sets LC_HOME_PATH in its process.
+    static var installation: String {
+        ProcessInfo.processInfo.environment["LC_HOME_PATH"] != nil ? "inside LiveContainer" : "standalone"
+    }
+
     private static var thermal: String {
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: return "nominal"
@@ -255,7 +260,7 @@ enum Report {
     static func details(session: GuestSession) -> String {
         let memory = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
         var lines = [
-            "PortQuarry \(version)",
+            "PortQuarry \(version), \(installation)",
             "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion), \(model)",
             String(format: "Memory %.1f GB, thermal state %@", memory, thermal),
             "Firmware: \(session.firmware == nil ? "not installed" : "iOS 6.0 (10A403) installed")",

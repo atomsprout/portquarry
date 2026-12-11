@@ -100,7 +100,7 @@ final class IOSJIT: ObservableObject {
         } catch {
             Self.log("Could not open the JIT diagnostics file (code \((error as NSError).code))")
         }
-        Self.log("PortQuarry \(Report.version), \(Report.model), iOS \(UIDevice.current.systemVersion)")
+        Self.log("PortQuarry \(Report.version) \(Report.installation), \(Report.model), iOS \(UIDevice.current.systemVersion)")
         Self.log("JIT startup: script required=\(requiresScript), explicitly disabled=\(disabled)")
         #endif
     }

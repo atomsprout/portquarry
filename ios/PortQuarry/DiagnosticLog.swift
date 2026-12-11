@@ -45,6 +45,7 @@ enum DiagnosticLog {
         sampler = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak session] _ in
             guard let session else { return }
             write("sample: \(session.phaseDescription), \(session.framesPerSecond) fps, "
+                  + "compiled code \(session.jitActive ? "running" : "not running"), "
                   + "memory \(footprintMegabytes()) MB, thermal \(thermalState)")
         }
     }
