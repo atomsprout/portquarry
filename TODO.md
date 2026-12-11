@@ -8,7 +8,7 @@ Updated for 0.5.35 (2026-12-10).
 
 - [ ] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. A general RemoteIO render-callback output would fix it.
 - [ ] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device.
-- [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped.
+- [ ] Intro videos (SPY mouse, others) play without picture or sound: an emulated `com.apple.fig.movie` (mediaserverd's movie player) runs them for their length and ends them, so the game goes on by itself (`make intro-video-smoke`). Showing them needs host decoding (SPY mouse's is MPEG-4 Part 2) and a way to draw into the app's AVPlayerLayer.
 
 ### Checks
 
