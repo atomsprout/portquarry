@@ -103,6 +103,12 @@ struct ContentView: View {
             .environmentObject(session)
         }
         .onAppear { UpdateChecker.shared.check() }
+        .onOpenURL { url in
+            // An .ipa opened in PortQuarry from Files or Safari; Settings shows it being added.
+            guard url.isFileURL, ["ipa", "app"].contains(url.pathExtension.lowercased()) else { return }
+            session.openApplicationFile(url)
+            showsSettings = true
+        }
         .onChange(of: sound) { enabled in session.setSound(enabled) }
         .task { startIdleSession() }
         .onChange(of: session.phase) { _ in startIdleSession() }
@@ -302,8 +308,23 @@ struct FirmwareControls: View {
     @Environment(\.openURL) private var openURL
     @State private var copiedLink = false
     @ObservedObject private var installer = FirmwareInstaller.shared
-    @State private var showsPicker = false
     @State private var confirmsReinstall = false
+
+    /// Archives have no reliable uniform type, so any file can be picked. They are large, so they
+    /// are opened in place rather than copied.
+    private func pickFirmware() {
+        FilePicker.present(asCopy: false) { [session, installer] url in
+            switch url.pathExtension.lowercased() {
+            case "ipa":
+                // An app chosen here by mistake goes where Add App would put it.
+                session.addApplicationInBackground(url, moving: false)
+            case "ipsw":
+                session.switchTo { installer.install(package: url, removeWhenDone: false) }
+            default:
+                session.switchTo { session.importPickedFirmware(url) }
+            }
+        }
+    }
 
     private var busy: Bool {
         if installer.isWorking { return true }
@@ -327,17 +348,6 @@ struct FirmwareControls: View {
             }
             if case .installing(let label, let progress) = session.phase {
                 ProgressView(value: progress) { Text(label) }
-            }
-        }
-        // Archives have no reliable uniform type, so any file can be picked.
-        .fileImporter(isPresented: $showsPicker, allowedContentTypes: [.item]) { result in
-            guard case .success(let url) = result else { return }
-            session.switchTo {
-                if url.pathExtension.lowercased() == "ipsw" {
-                    installer.install(package: url, removeWhenDone: false)
-                } else {
-                    session.importPickedFirmware(url)
-                }
             }
         }
         .alert("Reinstall iOS 6.0?", isPresented: $confirmsReinstall) {
@@ -403,7 +413,7 @@ struct FirmwareControls: View {
                     copy
                     safari
                     Button {
-                        showsPicker = true
+                        pickFirmware()
                     } label: {
                         Label("Choose File", systemImage: "folder")
                     }
@@ -455,7 +465,7 @@ struct FirmwareControls: View {
             }
             // On the welcome page the file choice sits with the other do-it-yourself buttons.
             if !(prominent && session.firmware == nil) {
-                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware from a File…") { showsPicker = true }
+                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware from a File…") { pickFirmware() }
                     .disabled(busy)
             }
         }
