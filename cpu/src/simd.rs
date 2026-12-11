@@ -1957,7 +1957,12 @@ fn neon_memory(cpu: &mut Cpu, w: u32) -> R {
                 return Err(Trap::Undefined);
             }
             let size = w >> 6 & 3;
-            let bits = 8 << size;
+            // VLD4's size=11, a=1 encoding is four 32-bit elements with
+            // 128-bit alignment, not 64-bit elements.
+            if size == 3 && (planes != 4 || w & 0x10 == 0) {
+                return Err(Trap::Undefined);
+            }
+            let bits = if size == 3 { 32 } else { 8 << size };
             let t = w >> 5 & 1;
             let (step, copies) = if planes == 1 { (1, t + 1) } else { (t + 1, 1) };
             for plane in 0..planes {
