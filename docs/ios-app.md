@@ -118,6 +118,8 @@ The Rust session forwards touches to the foreground guest. Settings, Safari, and
 
 After you press Home, the most recent app stays suspended in memory. Tapping its icon again returns to the screen you left. Opening a different app or a shortcut from the gear menu closes the suspended one, as does a low-memory warning from the host. Apps that declare `UIApplicationExitsOnSuspend` always start again. Double-press Home to show the multitasking bar; holding an icon there and tapping its red minus ends that app, so it starts afresh next time. `make app-resume-smoke FIRMWARE_ROOT=…` and `make app-switcher-kill-smoke FIRMWARE_ROOT=…` verify this on macOS.
 
+As on iOS, each imported app keeps its data in a container of its own, `/var/mobile/Applications/<bundle identifier>` in the guest, with `Documents`, `Library/Preferences`, `Library/Caches` and `tmp`; the app starts with `HOME`, `CFFIXED_USER_HOME` and `TMPDIR` pointing there. Removing the app deletes the container, so adding it again starts afresh; an app deleted while the Home Screen isn't running loses its container the next time the Home Screen starts. Earlier versions gave all apps `/var/mobile` as their home. Apps already imported then keep it, with their saves: the first Home Screen on such data records them in `.portquarry-applications` at the root of the guest data. Removing one of them deletes its preferences and caches there; its documents can't be told apart from other apps' and stay. `make app-container-smoke FIRMWARE_ROOT=…` verifies this on macOS.
+
 Rendering pauses while the host is in the background and resumes in the foreground. SpringBoard restarts when you quit and relaunch the host. [Device performance results](compatibility.md#portquarry-023-performance-retest)
 
 ## Camera

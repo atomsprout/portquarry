@@ -354,14 +354,16 @@ public final class MainActivity extends Activity {
         versionPosition.topMargin = dp(3);
         panel.addView(version, versionPosition);
         File installed = firmwareRoot();
-        if (installed != null && !new File(installed, "System/Library/TextInput/TextInput_ja.bundle").isDirectory()) {
+        boolean outdated = installed != null
+            && !new File(installed, "System/Library/TextInput/TextInput_ja.bundle").isDirectory();
+        if (outdated) {
             // Firmware installed before 0.5.34 left out the keyboards for languages other than
             // English and Chinese (and before 0.5.33 Chinese too, which iOS 6 needs to type at all
             // once its language is Chinese). The Japanese keyboard is one of those newly kept.
             TextView keyboards = text(13, 0xFFFFA726, false);
             keyboards.setText("Installed by an older PortQuarry without the keyboards for other languages. "
                 + "They type English instead, and installs from before 0.5.33 can't type at all with iOS 6 "
-                + "set to Chinese. Use Replace Firmware… with the iOS 6.0 file to add them.");
+                + "set to Chinese. Tap Reinstall iOS 6.0 below to add them; your data and apps stay.");
             LinearLayout.LayoutParams keyboardsPosition = new LinearLayout.LayoutParams(-1, -2);
             keyboardsPosition.topMargin = dp(6);
             panel.addView(keyboards, keyboardsPosition);
@@ -382,7 +384,18 @@ public final class MainActivity extends Activity {
             addAction(panel, "Copy Link", null, view -> copyLink("iOS 6 firmware", FirmwareDownload.SOURCE));
             addAction(panel, "Open in Browser", null, view -> openLink(FirmwareDownload.SOURCE));
         }
-        addAction(panel, ready ? "Replace Firmware…" : "Choose File",
+        if (ready) {
+            Button reinstall = addAction(panel, "Reinstall iOS 6.0…", null, view -> {
+                dialog.dismiss();
+                confirmReinstall();
+            });
+            if (outdated) {
+                // Firmware from an older PortQuarry lacks parts; then this is the way to fix it.
+                reinstall.setTextColor(0xFFFFFFFF);
+                reinstall.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3fffffff), surface(ACCENT, 10, 0), null));
+            }
+        }
+        addAction(panel, ready ? "Replace Firmware from a File…" : "Choose File",
             QuarryIcon.Shape.FOLDER, view -> {
                 dialog.dismiss();
                 pickArchive();
@@ -587,6 +600,18 @@ public final class MainActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         startActivityForResult(intent, request);
+    }
+
+    /** Downloads iOS 6.0 from Apple again and installs it over the current copy, as Replace Firmware does. */
+    private void confirmReinstall() {
+        new AlertDialog.Builder(this)
+            .setTitle("Reinstall iOS 6.0?")
+            .setMessage("PortQuarry downloads iOS 6.0 from Apple again (930 MB; use Wi-Fi) and installs it in place "
+                + "of the current copy. Your iOS 6 data, settings and added apps stay. iOS 6 stops while it installs "
+                + "and starts again when it is done; if the download or install fails, the current copy keeps working.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reinstall", (ignored, which) -> downloadFirmware())
+            .show();
     }
 
     private void downloadFirmware() {

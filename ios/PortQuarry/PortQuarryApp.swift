@@ -106,6 +106,12 @@ struct ContentView: View {
         .onChange(of: sound) { enabled in session.setSound(enabled) }
         .task { startIdleSession() }
         .onChange(of: session.phase) { _ in startIdleSession() }
+        .onChange(of: session.firmware) { firmware in
+            // Firmware installed again over an older copy: back to the Home screen, as after the first install.
+            guard firmware != nil else { return }
+            homeStarted = false
+            startIdleSession()
+        }
     }
 
     @MainActor private func startIdleSession() {
@@ -297,6 +303,7 @@ struct FirmwareControls: View {
     @State private var copiedLink = false
     @ObservedObject private var installer = FirmwareInstaller.shared
     @State private var showsPicker = false
+    @State private var confirmsReinstall = false
 
     private var busy: Bool {
         if installer.isWorking { return true }
@@ -333,6 +340,18 @@ struct FirmwareControls: View {
                 }
             }
         }
+        .alert("Reinstall iOS 6.0?", isPresented: $confirmsReinstall) {
+            Button("Reinstall") { installer.reinstall() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(reinstallMessage)
+        }
+    }
+
+    private var reinstallMessage: String {
+        let source = session.firmwarePackages.first.map { "PortQuarry installs iOS 6.0 again from \($0.lastPathComponent)." }
+            ?? "PortQuarry downloads iOS 6.0 from Apple again (930 MB; use Wi-Fi) and installs it in place of the current copy."
+        return source + " Your iOS 6 data, settings and added apps stay. iOS 6 stops while it installs and starts again when it is done; if the download or install fails, the current copy keeps working."
     }
 
     @ViewBuilder private var controls: some View {
@@ -404,6 +423,19 @@ struct FirmwareControls: View {
         Group {
             if case .failed(let message) = installer.stage {
                 Text(message).font(.footnote).foregroundStyle(.red)
+            } else if let message = session.firmwareError {
+                Text(message).font(.footnote).foregroundStyle(.red)
+            }
+            if let firmware = session.firmware {
+                // Firmware from an older PortQuarry lacks parts; then this is the way to fix it.
+                if GuestSession.hasAllKeyboards(firmware) {
+                    Button("Reinstall iOS 6.0…") { confirmsReinstall = true }.disabled(busy)
+                } else {
+                    Button { confirmsReinstall = true } label: {
+                        Label("Reinstall iOS 6.0…", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).disabled(busy)
+                }
             }
             if session.firmware == nil {
                 if prominent {
@@ -423,7 +455,7 @@ struct FirmwareControls: View {
             }
             // On the welcome page the file choice sits with the other do-it-yourself buttons.
             if !(prominent && session.firmware == nil) {
-                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware…") { showsPicker = true }
+                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware from a File…") { showsPicker = true }
                     .disabled(busy)
             }
         }

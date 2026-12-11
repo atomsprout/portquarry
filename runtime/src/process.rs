@@ -360,7 +360,19 @@ impl Process {
             (image.entry, None)
         };
         let entry = entry.ok_or_else(|| io::Error::other("no ARM startup entry"))?;
-        set_stack(&mut cpu, stack_header, args, environment)?;
+        // An imported app runs in its own container, however it is started.
+        let home = match (&firmware, args.first()) {
+            (Some(firmware), Some(program)) => {
+                firmware.application_environment(Path::new(OsStr::from_bytes(program)))?
+            }
+            _ => Vec::new(),
+        };
+        let environment: Vec<&[u8]> = environment
+            .iter()
+            .copied()
+            .chain(home.iter().map(Vec::as_slice))
+            .collect();
+        set_stack(&mut cpu, stack_header, args, &environment)?;
         state_reg_write(&mut cpu.st, REG_PC_INTERWORK, u64::from(entry));
         let scheduler = Scheduler::new(cpu.st);
         let mut mach = Mach::new(
@@ -894,6 +906,10 @@ impl Process {
             .ok_or_else(|| io::Error::other("removing an application requires firmware"))?;
         if !firmware.unmount_application(identifier) {
             return Ok(false);
+        }
+        // Its data goes with it, so adding it again starts afresh.
+        if let Err(error) = firmware.remove_application_data(identifier) {
+            eprintln!("{identifier}: its data could not be removed: {error}");
         }
         self.announce_applications(crate::mach::distnote::APPLICATION_UNREGISTERED, identifier)?;
         Ok(true)

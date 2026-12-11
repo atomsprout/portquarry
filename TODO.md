@@ -1,6 +1,6 @@
 # TODO
 
-Updated for 0.5.34 (2026-12-10).
+Updated for 0.5.35 (2026-12-10).
 
 ## Next release
 
@@ -14,12 +14,32 @@ Updated for 0.5.34 (2026-12-10).
 
 - [ ] Angry Birds' garbled Rovio splash (#57) wasn't reproduced on the Mac or the iPhone 14. Ask the reporter for a diagnostic log.
 - [ ] SPY mouse once took PortQuarry itself down on the reporter's phone (#55). Not reproduced; check with 0.5.34 on the phones.
+- [ ] The emulated XPC services (workspace, tcc, distnote, …) answer messages they don't know with `SEND_INVALID_DATA`, and libxpc traps on that, which ends SpringBoard (#64 was one such message). Consider accepting and ignoring well-formed unknown messages.
+- [ ] Per-app containers: check a non-English device (the `.GlobalPreferences.plist` link), and that SpringBoard's launch snapshots behave with the new `Container` key. Checked on the iPhone 14 and Pixel 6 with Flappy Bird and ContainerProbe.
 - [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
 - [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
 - [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading; neither has been compared with a real compass.
 - [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
 - [ ] Turn the phones to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Test two-finger input on the Pixel 6 in Minecraft PE: hold the D-pad with one finger and drag to look with another. adb can't inject two fingers at once, so Android multi-touch has only been tested with one finger.
+
+## Planned: virtual jailbreak
+
+PortQuarry can't get root on the phone itself: apps on iOS and Android are sandboxed, and root there needs a kernel exploit or an unlocked bootloader. Inside the emulated iOS 6 it can, because every guest system call is answered by the runtime and no real kernel enforces anything. It only reaches the guest, never the host.
+
+- [ ] Root mode: a setting that makes `getuid`/`geteuid`/`getgid`/`getegid` answer 0 instead of `MOBILE_ID` (501) (runtime/src/process.rs, syscalls 24/25/43/47), and lets guest processes write anywhere in the guest file system. Check SpringBoard and system apps still behave as root.
+- [ ] File browser: show the whole guest file system (firmware plus data volume), and import and export files through the host's Files app / Android documents.
+- [ ] Tweak injection: load extra dylibs into apps at launch, like MobileSubstrate (`DYLD_INSERT_LIBRARIES` or loading them from our dyld path), with function hooking (`MSHookFunction`, `MSHookMessageEx`) so iOS 6-era tweaks run.
+- [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
+- Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
+
+## Done in 0.5.35
+
+- [x] Removing an app also removes its data. Apps added from 0.5.35 on get their own container (`/var/mobile/Applications/<bundle id>`); apps added before keep the shared home and their saves, and lose only their preferences and caches when removed.
+- [x] Settings → Firmware has a one-tap **Reinstall iOS 6.0…** (iOS and Android); installing firmware on iOS now stops the running guest first and keeps the old copy if the install fails.
+- [x] [#64](https://github.com/atomsprout/portquarry/issues/64): dismissing the Low Battery alert stopped SpringBoard (`unexpected CPU stop Undefined at 0x3564ea38`, a libxpc trap); `make low-battery-smoke`.
+- [x] [#68](https://github.com/atomsprout/portquarry/pull/68) (dreampiggy): VLD4.32 with 128-bit alignment loaded the wrong elements, which striped PNG textures (BeatMaster2012).
+- [x] The iOS app builds for the simulator again.
 
 ## Done in 0.5.34
 
@@ -33,6 +53,9 @@ Updated for 0.5.34 (2026-12-10).
 - [x] Diagnostic log and Export Log on Android.
 
 ## Waiting on reporters
+
+- [ ] [#67](https://github.com/atomsprout/portquarry/issues/67): no sound in Sonic 1 and Minecraft PE (Minecraft had sound before). Reported against 0.5.33; 0.5.34's OpenAL changes may fix it. We have neither IPA; ask for a retest with a diagnostic log.
+- [ ] [#66](https://github.com/atomsprout/portquarry/issues/66): Sonic 1 and Flappy Bird run slow at a normal frame rate. Flappy Bird looked normal on the Pixel 6 with 0.5.34; ask for a retest and the device model.
 
 - [ ] Moves (user report): "还是闪退" in 0.5.32. Ask for a diagnostic log from Export Log (iOS since 0.5.33, Android since 0.5.34).
 - [ ] [#53](https://github.com/atomsprout/portquarry/issues/53): after Spotlight, icons on a Home screen page turn nearly transparent or swap places. 0.5.33 fixes dropped screen updates after Spotlight and the vanishing page-2 icons; ask for a retest.

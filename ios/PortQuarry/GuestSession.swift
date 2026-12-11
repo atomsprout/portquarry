@@ -81,6 +81,8 @@ final class GuestSession: ObservableObject {
     @Published var shortcutError: String?
     @Published var requestedRemoval: URL?
     @Published var removalError: String?
+    /// Why the last firmware install or import failed; the firmware from before it stays in use.
+    @Published private(set) var firmwareError: String?
 
     private var started = false
     private var rustGuest: RustGuest?
@@ -768,6 +770,7 @@ final class GuestSession: ObservableObject {
         let identifier = UUID()
         let destination = firmwareGeneration(identifier)
         let base = firmwareImportBase
+        firmwareError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let error: String?
             do {
@@ -780,6 +783,9 @@ final class GuestSession: ObservableObject {
                 guard let self else { return }
                 self.releaseArchive()
                 if let error {
+                    // The previous generation is still selected; drop what was half unpacked.
+                    DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: destination) }
+                    self.firmwareError = error
                     self.phase = .failed(error)
                     return
                 }
