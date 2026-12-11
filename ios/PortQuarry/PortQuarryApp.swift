@@ -109,7 +109,7 @@ struct ContentView: View {
             }
             Button("Not Now", role: .cancel) { CrashRecord.answered() }
         } message: {
-            Text("A crash report was saved on this device. Sending it to us with a few words about what you were doing helps us find the cause. Nothing is sent unless you share it. You can also share it later with Export Log in the gear menu.")
+            Text("A crash report was saved on this device. To help us find the cause, share the file and send it to us on Discord or Telegram, or attach it to a GitHub issue, with a few words about what you were doing. The gear menu has the links. Nothing is sent unless you share it. You can also share it later with Export Log in the gear menu.")
         }
         .sheet(isPresented: $showsSettings) {
             CompatibleNavigationStack {

@@ -902,9 +902,10 @@ public final class MainActivity extends Activity {
     private void offerCrashReport() {
         new android.app.AlertDialog.Builder(this)
             .setTitle("PortQuarry closed unexpectedly last time")
-            .setMessage("A crash report was saved on this device. Sending it to us with a few words about what "
-                + "you were doing helps us find the cause. Nothing is sent unless you share it. You can also "
-                + "save it later with Export Log in the gear menu.")
+            .setMessage("A crash report was saved on this device. To help us find the cause, save the file and "
+                + "send it to us on Discord or Telegram, or attach it to a GitHub issue, with a few words about "
+                + "what you were doing. The gear menu has the links. Nothing is sent unless you send it. You can "
+                + "also save it later with Export Log in the gear menu.")
             .setPositiveButton("Save Report…", (dialog, which) -> chooseLogDestination())
             .setNegativeButton("Not Now", null)
             .show();
