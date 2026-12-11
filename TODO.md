@@ -17,7 +17,6 @@ Updated for 0.5.37 (2026-12-11).
 - [ ] The emulated XPC services (workspace, tcc, distnote, …) answer messages they don't know with `SEND_INVALID_DATA`, and libxpc traps on that, which ends SpringBoard (#64 was one such message). Consider accepting and ignoring well-formed unknown messages.
 - [ ] Per-app containers: check a non-English device (the `.GlobalPreferences.plist` link), and that SpringBoard's launch snapshots behave with the new `Container` key. Checked on the iPhone 14 and Pixel 6 with Flappy Bird and ContainerProbe.
 - [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
-- [ ] FruitNinjaPussInBoots reaches its menu on the iPhone 14 since PR #71, but `game-launch-smoke` still times out waiting for that menu on the Mac; fix the menu check.
 - [ ] Pick an .ipa on iOS 15/16 (#72): the new picker was only tried on the iOS 27 Simulator.
 - [ ] A UIView's solid background colour comes out with its channels shifted (ScreenOnProbe's green shows as purple); look at how plain colour layers are drawn.
 - [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
@@ -44,6 +43,7 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - Guest network access is visible: Wi-Fi bars, the `PortQuarry Host` network in Settings, live switching, and a note when an app is blocked (`make network-status-smoke`). Checked on the Pixel 6.
 - Adding an .ipa works from every picker and from Open In (#72).
 - FruitNinjaPussInBoots no longer falls back to the Home screen at launch (PR #71 by dreampiggy).
+- `game-launch-smoke` knows FruitNinjaPussInBoots' menu (it waited for Angry Birds Rio's sky): run alone, it reaches the menu in about 15 s on the Mac and resumes there after Home.
 
 ## Done in 0.5.36
 
