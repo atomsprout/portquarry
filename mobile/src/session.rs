@@ -545,6 +545,12 @@ impl GuestSession {
         visible_app.map_or(&self.process, |app| &app.process).jit_active()
     }
 
+    /// Turns Guest network access on or off for the running guest. The apps it opens share the
+    /// setting, except those opened with a network setting of their own.
+    pub fn set_network(&mut self, enabled: bool) {
+        self.process.set_network(enabled);
+    }
+
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
         self.render_with_output(timeout, &mut io::sink(), &mut io::sink())
     }

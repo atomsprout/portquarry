@@ -42,6 +42,8 @@ final class NativeRuntime {
     static native void nativeBattery(int level, int state);
     /** Seconds between the readings the guest in front wants, or 0 when it wants none. */
     static native double nativeAccelerometerInterval();
+    /** Whether the guest in front set UIApplication's idleTimerDisabled, so the screen stays on. */
+    static native boolean nativeGuestWantsScreenOn();
     /** A gyroscope reading in radians a second about the guest screen's axes. */
     static native void nativeRotation(float x, float y, float z);
     /** Seconds between the gyroscope readings the guest in front wants, or 0 for none. */
@@ -57,6 +59,10 @@ final class NativeRuntime {
     static native void nativeClearCamera();
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeSetSound(boolean enabled);
+    /** Turns Guest network access on or off while the guest runs. */
+    static native void nativeSetNetwork(boolean enabled);
+    /** Any thread. How many times iOS 6 tried to use the network while Guest network access was off. */
+    static native long nativeBlockedNetworkAttempts();
     /** Any thread. Selects the original window server or bitmaps for system apps. */
     static native void nativeSetWindowServer(boolean enabled);
     static native void nativeSetForeground(boolean foreground);

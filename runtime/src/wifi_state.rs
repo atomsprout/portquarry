@@ -59,3 +59,77 @@ impl WifiState {
         Ok(())
     }
 }
+
+/// Seeds the network preferences of a new guest data volume with the one Wi-Fi service on `en0`,
+/// which the iOS 6 Wi-Fi settings look up before they show the joined network. The firmware's
+/// /Library/Preferences leads to /private/var/preferences, so the file lives on the data volume.
+/// A guest's own preferences are left as they are.
+pub(crate) fn seed_network_service(volume: &Path) -> io::Result<()> {
+    let mut directory = volume.to_path_buf();
+    for name in ["preferences", "SystemConfiguration"] {
+        directory.push(name);
+        match std::fs::create_dir(&directory) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !directory.symlink_metadata()?.is_dir() {
+                    return Ok(()); // The guest put something else there.
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(directory.join("preferences.plist"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.write_all(&network_service())
+}
+
+fn network_service() -> Vec<u8> {
+    use plist::{Dictionary, Value};
+    fn dictionary<const N: usize>(entries: [(&str, Value); N]) -> Value {
+        Value::Dictionary(entries.into_iter().map(|(key, value)| (key.to_owned(), value)).collect::<Dictionary>())
+    }
+    fn string(text: &str) -> Value {
+        Value::String(text.to_owned())
+    }
+    let service = "PortQuarry"; // The service the dynamic store names for en0.
+    let link = dictionary([("__LINK__", Value::String(format!("/NetworkServices/{service}")))]);
+    let interface = dictionary([
+        ("DeviceName", string("en0")),
+        ("Hardware", string("AirPort")),
+        ("Type", string("Ethernet")),
+    ]);
+    let settings = dictionary([("Interface", interface), ("IPv4", dictionary([("ConfigMethod", string("DHCP"))]))]);
+    let set = dictionary([("Network", dictionary([("Service", dictionary([(service, link)]))]))]);
+    let preferences = dictionary([
+        ("CurrentSet", Value::String(format!("/Sets/{service}"))),
+        ("NetworkServices", dictionary([(service, settings)])),
+        ("Sets", dictionary([(service, set)])),
+    ]);
+    let mut bytes = Vec::new();
+    preferences.to_writer_binary(&mut bytes).expect("a plist in memory");
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn network_service_is_seeded_once() {
+        let volume = tempfile::tempdir().unwrap();
+        super::seed_network_service(volume.path()).unwrap();
+        let path = volume.path().join("preferences/SystemConfiguration/preferences.plist");
+        let seeded = plist::Value::from_file(&path).unwrap();
+        let current = seeded.as_dictionary().unwrap().get("CurrentSet").unwrap().as_string().unwrap();
+        assert_eq!(current, "/Sets/PortQuarry");
+        std::fs::write(&path, b"guest").unwrap();
+        super::seed_network_service(volume.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"guest");
+    }
+}

@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ dyld_stub_binder ]
+...

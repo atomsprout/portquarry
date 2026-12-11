@@ -22,6 +22,32 @@ pub(crate) const READABLE: u8 = 1;
 pub(crate) const WRITABLE: u8 = 2;
 pub(crate) const EXCEPTION: u8 = 4;
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
+/// How many times the guest tried to reach the network while the host's setting kept it off.
+static BLOCKED_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
+/// How many times, since this process started, an iOS 6 guest tried to reach an address
+/// beyond the host loopback, or to look up a name, while Guest network access was off. A host
+/// can watch it to suggest turning the setting on.
+pub fn blocked_network_attempts() -> u64 {
+    BLOCKED_ATTEMPTS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn note_blocked_attempt() {
+    BLOCKED_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Where a guest socket's traffic can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// The host's network.
+    Online,
+    /// Only the host loopback, as the guest's Wi-Fi switch or the host's Guest network access
+    /// setting is off.
+    Offline,
+    /// Only the host loopback, as the host's Guest network access setting is off, for an app
+    /// whose attempts to go further are counted.
+    Blocked,
+}
 
 #[repr(C, align(8))]
 struct Control([u8; 64]);
@@ -41,10 +67,12 @@ struct SocketState {
     /// Created while the guest network was off: like a phone without a connection, the socket
     /// works on the host loopback, and anything else is unreachable.
     offline: bool,
+    /// The host's setting, rather than the guest's Wi-Fi switch, kept it offline.
+    blocked: bool,
 }
 
 impl NetworkSocket {
-    pub(crate) fn new(family: u32, kind: u32, protocol: u32, offline: bool) -> Result<Self, u32> {
+    pub(crate) fn new(family: u32, kind: u32, protocol: u32, reach: Reach) -> Result<Self, u32> {
         let domain = match family {
             AF_INET => Domain::IPV4,
             AF_INET6 => Domain::IPV6,
@@ -58,7 +86,9 @@ impl NetworkSocket {
         };
         let host = Socket::new(domain, kind, Some(protocol)).map_err(socket_error)?;
         let mut socket = Self::from_host(host, family, kind, false, false)?;
-        Rc::get_mut(&mut socket.socket).expect("new socket").offline = offline;
+        let state = Rc::get_mut(&mut socket.socket).expect("new socket");
+        state.offline = reach != Reach::Online;
+        state.blocked = reach == Reach::Blocked;
         Ok(socket)
     }
 
@@ -106,6 +136,7 @@ impl NetworkSocket {
                 status: Cell::new(2),
                 dns,
                 offline: false,
+                blocked: false,
             }),
         })
     }
@@ -364,6 +395,9 @@ impl NetworkSocket {
     fn reachable(&self, raw: &[u8]) -> Result<SockAddr, u32> {
         let address = self.address(raw)?;
         if self.socket.offline && !address.as_socket().is_some_and(|address| address.ip().is_loopback()) {
+            if self.socket.blocked {
+                note_blocked_attempt();
+            }
             return Err(51); // ENETUNREACH.
         }
         Ok(address)
@@ -585,11 +619,14 @@ mod tests {
 
     #[test]
     fn offline_sockets_reach_only_the_loopback() {
-        let socket = NetworkSocket::new(AF_INET, 2, 0, true).unwrap();
+        let socket = NetworkSocket::new(AF_INET, 2, 0, Reach::Blocked).unwrap();
         assert_eq!(socket.bind(&inet([0, 0, 0, 0], 0)), Ok(0));
         assert!(!socket.uses_guest_network());
+        let blocked = blocked_network_attempts();
         assert_eq!(socket.send(b"ping", 0, Some(&inet([255, 255, 255, 255], 19132))), Err(51));
         assert_eq!(socket.connect(&inet([8, 8, 8, 8], 53)), Err(51));
+        // Other tests may count attempts at the same time.
+        assert!(blocked_network_attempts() >= blocked + 2);
         let local = socket.local_address().unwrap();
         assert_eq!(socket.send(b"ping", 0, Some(&local)), Ok(4));
     }

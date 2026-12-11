@@ -401,23 +401,28 @@ impl Process {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
             if firmware.commpage == 0xffff1000 {
                 mach.share_brightness(firmware.brightness.clone());
-                mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled)
+                mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled())
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
-                if firmware.network_enabled {
-                    mach.install_trust()
-                        .ok_or_else(|| io::Error::other("cannot register the guest certificate service"))?;
-                }
+                // The host can turn the network on while the guest runs.
+                mach.install_trust()
+                    .ok_or_else(|| io::Error::other("cannot register the guest certificate service"))?;
                 mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 mach.install_locationd()
                     .ok_or_else(|| io::Error::other("cannot register the location daemon"))?;
                 mach.install_accounts()
                     .ok_or_else(|| io::Error::other("cannot register the account store"))?;
-                if args[0] == b"/Applications/MobileMail.app/MobileMail" {
-                    mach.install_offline_configd().ok_or_else(|| {
-                        io::Error::other("cannot register the guest configuration store")
-                    })?;
-                }
+                let movies = firmware.clone();
+                mach.install_media_server(
+                    Box::new(move |path| movies.resolve(path).ok()),
+                    std::env::var_os("PQ_MEDIA_TRACE").is_some(),
+                )
+                .ok_or_else(|| io::Error::other("cannot register the media server"))?;
+                mach.install_configd(firmware.network_online()).ok_or_else(|| {
+                    io::Error::other("cannot register the guest configuration store")
+                })?;
+                mach.install_sc_helper()
+                    .ok_or_else(|| io::Error::other("cannot register the configuration helper"))?;
                 if matches!(
                     args[0],
                     b"/usr/libexec/lsd"
@@ -635,6 +640,7 @@ impl Process {
                 gyro: self.gyro_interval(),
                 magnetometer: self.magnetometer_interval(),
                 heading: self.heading_interval(),
+                screen_on: self.wants_screen_on(),
             };
             let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
@@ -653,6 +659,16 @@ impl Process {
             if let Some(battery) = motion.battery {
                 self.mach.set_battery(battery, &mut self.cpu.mem, &mut self.vm);
             }
+        }
+    }
+
+    /// Turns Guest network access on or off while the guest runs, for this process and every
+    /// other one that shares its firmware. Each follows when it next runs: its status bar,
+    /// MobileWiFi and the configuration store change, and its sockets disconnect when it
+    /// goes offline.
+    pub fn set_network(&self, enabled: bool) {
+        if let Some(firmware) = &self.firmware {
+            firmware.set_network(enabled);
         }
     }
 
@@ -714,6 +730,12 @@ impl Process {
         self.mach.heading_interval()
     }
 
+    /// Whether the app turned off its idle timer, as games do, so the screen stays on while it is
+    /// in front.
+    pub fn wants_screen_on(&self) -> bool {
+        self.mach.idle_timer_disabled()
+    }
+
     pub fn cancel_touch(&mut self) {
         self.input.cancel();
     }
@@ -737,7 +759,7 @@ impl Process {
         if !self
             .firmware
             .as_ref()
-            .is_some_and(|firmware| firmware.commpage == 0xffff1000 && firmware.network_enabled)
+            .is_some_and(|firmware| firmware.commpage == 0xffff1000 && firmware.network_enabled())
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1031,6 +1053,21 @@ impl Process {
         self.cpu.jit_active()
     }
 
+    /// Where this process's sockets can go. Only an app's attempts past the host's Guest network
+    /// access setting are noted for the host to explain; SpringBoard and the daemons look up
+    /// Apple's servers on their own.
+    fn network_reach(&self) -> crate::network::Reach {
+        if self.network_online {
+            crate::network::Reach::Online
+        } else if self.firmware.as_ref().is_some_and(Firmware::network_enabled)
+            || !(self.info.executable().starts_with(b"/Applications/") || self.is_imported_application())
+        {
+            crate::network::Reach::Offline
+        } else {
+            crate::network::Reach::Blocked
+        }
+    }
+
     pub fn is_imported_application(&self) -> bool {
         self.firmware.as_ref().is_some_and(|firmware| {
             firmware.is_imported_application(Path::new(OsStr::from_bytes(self.info.executable())))
@@ -1085,7 +1122,7 @@ impl Process {
         ];
         let mut firmware = firmware.clone();
         if let Some(network) = network {
-            firmware.network_enabled = network;
+            firmware.override_network(network);
         }
         let mut app = Self::prepare(&image, Some(firmware), args, &[], pid)?;
         app.set_sound(self.sound_enabled);
@@ -2201,15 +2238,19 @@ impl Process {
                             continue;
                         }
                     }
-                    if let Some(result) = queues.invoke(&mut self.cpu, &mut self.vm) {
-                        if trace {
-                            writeln!(
-                                stderr,
-                                "[guest] AudioQueue at {address:#010x} returned {result:#x}"
-                            )?;
+                    match queues.invoke(&mut self.cpu, &mut self.vm, self.scheduler.current.id)? {
+                        Some(crate::audio_queue::Outcome::Return(result)) => {
+                            if trace {
+                                writeln!(
+                                    stderr,
+                                    "[guest] AudioQueue at {address:#010x} returned {result:#x}"
+                                )?;
+                            }
+                            self.return_from_break(result);
+                            continue;
                         }
-                        self.return_from_break(result);
-                        continue;
+                        Some(crate::audio_queue::Outcome::Running) => continue,
+                        None => (),
                     }
                 }
                 #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -2559,9 +2600,11 @@ impl Process {
                 }),
                 46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
-                54 => self
-                    .files
-                    .ioctl(&mut self.cpu.mem, args[..3].try_into().unwrap()),
+                54 => self.files.ioctl(
+                    &mut self.cpu.mem,
+                    args[..3].try_into().unwrap(),
+                    self.network_online,
+                ),
                 58 => bsd::readlink(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
@@ -2604,13 +2647,12 @@ impl Process {
                     (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
                     _ => Err(ENOTSUP),
                 },
-                97 => self
-                    .files
-                    .socket(args[0], args[1], args[2], self.network_online),
+                97 => self.files.socket(args[0], args[1], args[2], self.network_reach()),
                 98 | 409 => self.files.connect(
                     self.firmware.as_ref(),
                     &self.cpu.mem,
                     args[..3].try_into().unwrap(),
+                    self.network_reach(),
                 ),
                 100 => match (args[0], args[1]) {
                     (PRIO_DARWIN_THREAD, 0) => Ok(u32::from(self.scheduler.current.background)),
@@ -3140,6 +3182,7 @@ impl Process {
             .chain(self.mach.display_deadline())
             .chain(self.mach.status_bar_deadline())
             .chain(self.mach.wifi_deadline())
+            .chain(self.mach.media_deadline())
             .chain(self.input.deadline())
             .chain(self.mach.hid_deadline())
             .chain(self.mach.heading_deadline())
@@ -3164,8 +3207,13 @@ impl Process {
             self.files.disconnect_guest_network();
         }
         self.network_online = network_online;
+        if let Some(firmware) = &self.firmware {
+            self.mach
+                .follow_network(firmware.network_enabled(), &mut self.cpu.mem, &mut self.vm);
+        }
         self.mach.expire_timers();
         self.mach.refresh_display();
+        self.mach.refresh_media();
         self.mach.refresh_wifi(&mut self.cpu.mem, &mut self.vm);
         self.mach
             .refresh_status_bar(&mut self.cpu.mem, &mut self.vm);

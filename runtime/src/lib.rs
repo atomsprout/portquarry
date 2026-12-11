@@ -32,6 +32,7 @@ mod lifecycle;
 mod local_socket;
 mod mach;
 pub mod macho;
+mod movie;
 mod network;
 mod notify;
 mod openal;
@@ -76,5 +77,6 @@ pub fn check_native_routines() { pqcpu::mem::LOG_WRITES.store(true, std::sync::a
 pub use pqcpu::native::{bitmap_acceleration_enabled, set_bitmap_acceleration};
 pub use audio_tap::{record_audio, take_audio_events, AudioEvent, AudioPath};
 pub use battery::{BatteryState, HostBattery};
+pub use network::blocked_network_attempts;
 pub use touch_inbox::TouchInbox;
 pub use uikit_output::{set_uikit_window_server, uikit_window_server_enabled};

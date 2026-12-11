@@ -3,7 +3,10 @@
 //!
 //! - Games whose sound goes through a RemoteIO audio unit, as Where's My Water's FMOD does: the
 //!   render callback must fill slices steadily, at the rate the unit's stream format asks for,
-//!   and some of them must carry sound.
+//!   and some of them must carry sound. A game that decodes its music with AudioQueue offline
+//!   rendering, as FMOD does its MP3s, must get sound back from those renders, and the slices must
+//!   carry sound nearly all the time while the music plays. The guest must never log that it
+//!   couldn't reach the AudioQueue server.
 //! - Minecraft PE 0.3.3 (#67), recognised by "mcpe" or "minecraft" in the file name: it opens a
 //!   new world and walks, and its OpenAL footsteps must reach the host's OpenAL with sound in them.
 //!
@@ -17,8 +20,8 @@ mod common;
 use common::{shows_home, Device};
 use portquarry_mobile::ScreenFrame;
 use portquarry_runtime::{record_audio, take_audio_events, AudioEvent, AudioPath, TouchPhase};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,6 +31,10 @@ const ICON: (f32, f32) = (198.0, 62.0);
 const LEAST_SLICES_PER_SECOND: f64 = 8.0;
 /// The longest gap between two slices: a few slices' time, as when the guest is briefly busy.
 const LONGEST_GAP: Duration = Duration::from_millis(400);
+/// The share of slices with sound while music plays throughout; effects alone leave gaps.
+const LEAST_AUDIBLE_SHARE: f64 = 0.8;
+/// What the guest logs when AudioQueue calls go to the absent AudioQueue server.
+const NO_SERVER: &str = "AudioQueueServer";
 /// Footsteps Minecraft must play in its half minute of walking; it plays about one a second.
 const LEAST_FOOTSTEPS: usize = 5;
 
@@ -67,6 +74,8 @@ fn main() -> io::Result<()> {
 fn play(root: &Path, output: &Path, game: &Path, minecraft: bool, host_audio: bool) -> io::Result<String> {
     let scratch = tempfile::Builder::new().prefix("device-").tempdir_in(output)?;
     let mut device = Device::unlocked_with(root, output, scratch.path(), &[game.to_owned()])?;
+    let log = output.join("guest.log");
+    device.log = Some(BufWriter::new(File::create(&log)?));
     device.drag((280.0, 250.0), (40.0, 250.0), 20)?;
     device.run(Duration::from_millis(200))?;
     device.touch(TouchPhase::Up, (40.0, 250.0));
@@ -82,6 +91,17 @@ fn play(root: &Path, output: &Path, game: &Path, minecraft: bool, host_audio: bo
     };
     device.save("game")?;
     record_audio(false);
+    if let Some(mut log) = device.log.take() {
+        log.flush()?;
+    }
+    let logged = String::from_utf8_lossy(&fs::read(&log)?).into_owned();
+    if let Some(line) = logged.lines().find(|line| line.contains(NO_SERVER)) {
+        let sound = match result {
+            Ok(summary) => summary,
+            Err(error) => error.to_string(),
+        };
+        return Err(io::Error::other(format!("the guest logged {line:?}; {sound}")));
+    }
     result
 }
 
@@ -96,10 +116,9 @@ fn render_through_remote_io(device: &mut Device, page: &ScreenFrame) -> io::Resu
         stayed_open(device, page)?;
     }
     let seconds = start.elapsed().as_secs_f64();
-    let slices: Vec<_> = take_audio_events()
-        .into_iter()
-        .filter(|event| event.path == AudioPath::RemoteIoRender)
-        .collect();
+    let events = take_audio_events();
+    let renders: Vec<_> = events.iter().filter(|event| event.path == AudioPath::QueueOfflineRender).collect();
+    let slices: Vec<_> = events.iter().filter(|event| event.path == AudioPath::RemoteIoRender).collect();
     let audible = slices.iter().filter(|event| event.audible).count();
     let longest = slices
         .windows(2)
@@ -117,11 +136,26 @@ fn render_through_remote_io(device: &mut Device, page: &ScreenFrame) -> io::Resu
     if audible == 0 {
         return Err(io::Error::other(format!("all {} rendered slices were silent", slices.len())));
     }
-    Ok(format!(
+    let mut summary = format!(
         "in {seconds:.0} s the render callback filled {} slices ({rate:.1} a second, never more than {} ms apart), {audible} with sound",
         slices.len(),
         longest.as_millis()
-    ))
+    );
+    if !renders.is_empty() {
+        // Music decoded offline: it must have sound in it and keep the output sounding.
+        let decoded = renders.iter().filter(|event| event.audible).count();
+        let share = audible as f64 / slices.len() as f64;
+        summary += &format!(
+            "; {} offline renders decoded {} KB, {decoded} with sound; {:.0}% of slices had sound",
+            renders.len(),
+            renders.iter().map(|event| u64::from(event.bytes)).sum::<u64>() / 1024,
+            share * 100.0
+        );
+        if decoded == 0 || share < LEAST_AUDIBLE_SHARE {
+            return Err(io::Error::other(summary));
+        }
+    }
+    Ok(summary)
 }
 
 /// Minecraft PE 0.3.3 in landscape: Start Game, Create new, then Start! on the new world's page.

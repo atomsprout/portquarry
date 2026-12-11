@@ -3,7 +3,7 @@ use crate::record_lock::RecordLocks;
 use crate::shared_memory::FileMappings;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use sha2::{Digest, Sha256};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -27,7 +27,9 @@ pub struct Firmware {
     data: Option<Rc<MountedData>>,
     bundles: Vec<MountedBundle>,
     verified_window_server_cache: Rc<OnceCell<File>>,
-    pub(crate) network_enabled: bool,
+    /// Whether the host lets the guest use its network. The host can change it while the guest
+    /// runs; every process of a session shares it.
+    network: Rc<Cell<bool>>,
     pub(crate) wifi: Rc<crate::wifi_state::WifiState>,
     pub(crate) brightness: Rc<crate::brightness::Brightness>,
     pub(crate) commpage: u32,
@@ -144,7 +146,7 @@ impl Firmware {
             data: None,
             bundles: Vec::new(),
             verified_window_server_cache: Rc::default(),
-            network_enabled: false,
+            network: Rc::default(),
             wifi: Rc::default(),
             brightness: Rc::default(),
             commpage,
@@ -198,11 +200,27 @@ impl Firmware {
 
     /// Allows the guest to use the host's TCP and UDP stack for this session.
     pub fn enable_network(&mut self) {
-        self.network_enabled = true;
+        self.network.set(true);
+    }
+
+    /// Turns the guest's network on or off for every process of this session, while they run.
+    pub fn set_network(&self, enabled: bool) {
+        self.network.set(enabled);
+    }
+
+    pub(crate) fn network_enabled(&self) -> bool {
+        self.network.get()
+    }
+
+    /// Gives this copy its own network setting, for an app opened with a setting of its own.
+    pub(crate) fn override_network(&mut self, enabled: bool) {
+        if self.network.get() != enabled {
+            self.network = Rc::new(Cell::new(enabled));
+        }
     }
 
     pub(crate) fn network_online(&self) -> bool {
-        self.network_enabled && self.wifi.powered(true)
+        self.network_enabled() && self.wifi.powered(true)
     }
 
     /// Seeds a new device data directory from the firmware, or reopens a previously created one.
@@ -273,6 +291,7 @@ impl Firmware {
             eprintln!("time zone: {error}"); // The guest still runs, with the zone it had.
         }
         let wifi = crate::wifi_state::WifiState::mount(&volume)?;
+        crate::wifi_state::seed_network_service(&volume)?;
         let brightness = crate::brightness::Brightness::mount(&volume)?;
         let applications = crate::app_homes::ApplicationHomes::open(&volume)?;
         self.wifi = Rc::new(wifi);
@@ -773,6 +792,16 @@ impl Firmware {
         } else {
             absolute = self.working_directory.join(path);
             &absolute
+        };
+        // The firmware's /Library/Preferences is a link to /private/var/preferences, on the data
+        // volume, where SystemConfiguration keeps the network preferences.
+        let preferences;
+        let path = match path.strip_prefix("/Library/Preferences") {
+            Ok(relative) if self.data.is_some() && (follow || !relative.as_os_str().is_empty()) => {
+                preferences = Path::new("/private/var/preferences").join(relative);
+                preferences.as_path()
+            }
+            _ => path,
         };
         if let Some(data) = &self.data {
             for prefix in ["/private/var", "/var", "/tmp"] {

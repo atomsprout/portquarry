@@ -1,19 +1,14 @@
 # TODO
 
-Updated for 0.5.36 (2026-12-11).
+Updated for 0.5.37 (2026-12-11).
 
 ## Next release
 
 ### Audio
 
-- [ ] Where's My Water's music is still silent. Its effects now play (RemoteIO), but FMOD decodes its compressed music with `AudioQueueOfflineRender` / `AudioQueueSetOfflineRenderFormat`, which the AudioQueue hooks don't cover, so the hooks stay off for the whole app and the firmware's AudioQueue logs "Couldn't connect to com.apple.audio.AudioQueueServer". Support offline render (decode on the host), then check other FMOD games.
+- [ ] Check FMOD music (offline AudioQueue render) by ear on the phones and with Tekken Bowl, Beach Buggy Blitz and Subway Surfers. On Android it decodes with MediaCodec, which may lag behind and cause glitches.
 - [ ] RemoteIO on slow phones and SharkDash's silent menus (RemoteIO without FMOD) are unchecked; render notifications and IsRunning listeners are never fired.
-- [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped. Branch `worktree-agent-a6c540985570d0293` emulates `com.apple.fig.movie` so the movie runs silently for its length and the game continues (`make intro-video-smoke`); merge it in the next release, then work on real pictures and sound (SPY mouse's movie is MPEG-4 Part 2 with AAC).
-
-### Next version
-
-- [ ] Keep the screen on while an iOS 6 app is in front, following the guest: forward `-[UIApplication setIdleTimerDisabled:]` (games set it) to the host (`isIdleTimerDisabled` on iOS, `FLAG_KEEP_SCREEN_ON` on Android). Today both hosts keep the screen on only while firmware downloads, so the Pixel 6 (30 s timeout) slept during intro screens and tilt play.
-- [ ] Make guest network state visible: with Guest network access on, show Wi-Fi bars in the iOS 6 status bar and a joined network on the Wi-Fi settings page; with it off, tell the user when an app tries to reach the network. A user reported "Wi-Fi doesn't work" with no log; the setting is off by default and the status bar always shows "Searching…".
+- [ ] Intro videos (SPY mouse, others) play without picture or sound: an emulated `com.apple.fig.movie` (mediaserverd's movie player) runs them for their length and ends them, so the game goes on by itself (`make intro-video-smoke`). Showing them needs host decoding (SPY mouse's is MPEG-4 Part 2) and a way to draw into the app's AVPlayerLayer.
 
 ### Checks
 
@@ -22,6 +17,9 @@ Updated for 0.5.36 (2026-12-11).
 - [ ] The emulated XPC services (workspace, tcc, distnote, …) answer messages they don't know with `SEND_INVALID_DATA`, and libxpc traps on that, which ends SpringBoard (#64 was one such message). Consider accepting and ignoring well-formed unknown messages.
 - [ ] Per-app containers: check a non-English device (the `.GlobalPreferences.plist` link), and that SpringBoard's launch snapshots behave with the new `Container` key. Checked on the iPhone 14 and Pixel 6 with Flappy Bird and ContainerProbe.
 - [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
+- [ ] FruitNinjaPussInBoots reaches its menu on the iPhone 14 since PR #71, but `game-launch-smoke` still times out waiting for that menu on the Mac; fix the menu check.
+- [ ] Pick an .ipa on iOS 15/16 (#72): the new picker was only tried on the iOS 27 Simulator.
+- [ ] A UIView's solid background colour comes out with its channels shifted (ScreenOnProbe's green shows as purple); look at how plain colour layers are drawn.
 - [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
 - [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading; neither has been compared with a real compass.
 - [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
@@ -37,6 +35,15 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Tweak injection: load extra dylibs into apps at launch, like MobileSubstrate (`DYLD_INSERT_LIBRARIES` or loading them from our dyld path), with function hooking (`MSHookFunction`, `MSHookMessageEx`) so iOS 6-era tweaks run.
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
+
+## Done in 0.5.37
+
+- Where's My Water's music plays: FMOD's MP3 music is decoded through `AudioQueueOfflineRender` (AudioConverter on Apple hosts, MediaCodec on Android) and mixed into its RemoteIO output. `make game-sound-smoke` checks it.
+- Intro videos run for their length without picture or sound, so games go on by themselves (`make intro-video-smoke`).
+- The host screen stays on while the app in front has turned off its idle timer (`SBSetApplicationIdleTimerDisabled`), on iOS and Android (`make screen-on-smoke`).
+- Guest network access is visible: Wi-Fi bars, the `PortQuarry Host` network in Settings, live switching, and a note when an app is blocked (`make network-status-smoke`). Checked on the Pixel 6.
+- Adding an .ipa works from every picker and from Open In (#72).
+- FruitNinjaPussInBoots no longer falls back to the Home screen at launch (PR #71 by dreampiggy).
 
 ## Done in 0.5.36
 

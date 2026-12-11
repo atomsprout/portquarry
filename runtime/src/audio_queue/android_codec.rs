@@ -6,6 +6,9 @@ use std::slice;
 
 type Handle = *mut c_void;
 
+/// AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM.
+const END_OF_STREAM: u32 = 4;
+
 #[repr(C)]
 #[derive(Default)]
 struct BufferInfo {
@@ -62,7 +65,13 @@ impl Decoder {
     }
 
     pub(super) fn submit(&mut self, data: &[u8], time_us: u64) -> bool {
-        let input = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, 0) };
+        self.submit_waiting(data, time_us, false, 0)
+    }
+
+    /// Queues one packet, waiting up to `wait_us` for an input buffer; with `end`, the end of
+    /// the stream.
+    pub(super) fn submit_waiting(&mut self, data: &[u8], time_us: u64, end: bool, wait_us: i64) -> bool {
+        let input = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, wait_us) };
         if input < 0 {
             return false;
         }
@@ -75,14 +84,21 @@ impl Decoder {
                 ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
                 data.len()
             };
-            AMediaCodec_queueInputBuffer(self.codec, input as usize, 0, length, time_us, 0) == 0
+            let flags = if end { END_OF_STREAM } else { 0 };
+            AMediaCodec_queueInputBuffer(self.codec, input as usize, 0, length, time_us, flags) == 0
         }
     }
 
-    pub(super) fn drain(&mut self, mut write: impl FnMut(&[u8], u32, u32)) {
+    pub(super) fn drain(&mut self, write: impl FnMut(&[u8], u32, u32)) {
+        self.drain_waiting(0, write);
+    }
+
+    /// Passes on up to 16 decoded buffers, waiting up to `wait_us` for the first.
+    pub(super) fn drain_waiting(&mut self, wait_us: i64, mut write: impl FnMut(&[u8], u32, u32)) {
+        let mut wait = wait_us;
         for _ in 0..16 {
             let mut info = BufferInfo::default();
-            let output = unsafe { AMediaCodec_dequeueOutputBuffer(self.codec, &mut info, 0) };
+            let output = unsafe { AMediaCodec_dequeueOutputBuffer(self.codec, &mut info, wait) };
             if output == -2 {
                 self.update_output_format();
                 continue;
@@ -90,6 +106,7 @@ impl Decoder {
             if output < 0 {
                 break;
             }
+            wait = 0;
             unsafe {
                 let mut capacity = 0;
                 let data = AMediaCodec_getOutputBuffer(self.codec, output as usize, &mut capacity);

@@ -4,6 +4,8 @@ use crate::local_socket::Socket;
 use crate::mach::Mach;
 use crate::macho::word;
 use crate::network::{NetworkSocket, AF_INET, AF_INET6, EXCEPTION, READABLE, WRITABLE};
+/// The routing socket family.
+const PF_ROUTE: u32 = 17;
 use crate::record_lock::{self, RecordOwner};
 use crate::shared_memory::{self, FileMappings, SharedMemory};
 use crate::vm::Vm;
@@ -81,6 +83,10 @@ pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
     local_sockets: HashMap<u32, Socket>,
     network_sockets: HashMap<u32, NetworkSocket>,
+    /// Routing sockets: the guest holds one end of a host socket pair, in `network_sockets`,
+    /// and this runtime writes the routing replies into the other end. With whether the guest
+    /// was online when the socket was made.
+    route_sockets: HashMap<u32, (NetworkSocket, bool)>,
     queues: HashMap<u32, events::Queue>,
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
     // POSIX named semaphores: a `sem_t` is a descriptor that names a Mach semaphore.
@@ -107,6 +113,7 @@ impl Files {
             descriptors: HashMap::new(),
             local_sockets: HashMap::new(),
             network_sockets: HashMap::new(),
+            route_sockets: HashMap::new(),
             queues: HashMap::new(),
             shared_descriptors: HashMap::new(),
             semaphore_descriptors: HashMap::new(),
@@ -229,9 +236,42 @@ impl Files {
         &mut self,
         memory: &mut Memory,
         [descriptor, command, argument]: [u32; 3],
+        online: bool,
     ) -> BsdResult {
         if let Some(socket) = self.network_sockets.get_mut(&descriptor) {
             match command {
+                0xc0206911 => {
+                    // SIOCGIFFLAGS, which reachability checks ask of the interface a route uses.
+                    let mut request = [0; 18];
+                    if !memory.read_raw(argument, &mut request) {
+                        return Err(EFAULT);
+                    }
+                    let name = request[..16].split(|&byte| byte == 0).next().unwrap_or_default();
+                    let flags = crate::route_interfaces::interface_flags(name, online).ok_or(6u32)?; // ENXIO.
+                    if !memory.write_raw(argument + 16, &flags.to_le_bytes()) {
+                        return Err(EFAULT);
+                    }
+                    return Ok(0);
+                }
+                0xc020698e | 0xc0286938 => {
+                    // SIOCGIFEFLAGS, with no extended flags, and SIOCGIFMEDIA, by which Settings
+                    // tells the Wi-Fi interface from the others.
+                    let mut name = [0; 16];
+                    if !memory.read_raw(argument, &mut name) {
+                        return Err(EFAULT);
+                    }
+                    let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+                    crate::route_interfaces::interface_flags(name, online).ok_or(6u32)?; // ENXIO.
+                    let reply = if command == 0xc020698e {
+                        vec![0; 4]
+                    } else {
+                        crate::route_interfaces::interface_media(name, online).ok_or(102u32)? // EOPNOTSUPP.
+                    };
+                    if !memory.write_raw(argument + 16, &reply) {
+                        return Err(EFAULT);
+                    }
+                    return Ok(0);
+                }
                 0x8004667e => {
                     // FIONBIO.
                     let mut mode = [0; 4];
@@ -599,12 +639,18 @@ impl Files {
         family: u32,
         kind: u32,
         protocol: u32,
-        online: bool,
+        reach: crate::network::Reach,
     ) -> BsdResult {
         let descriptor = self.free_descriptor()?;
         if matches!(family, AF_INET | AF_INET6) {
             self.network_sockets
-                .insert(descriptor, NetworkSocket::new(family, kind, protocol, !online)?);
+                .insert(descriptor, NetworkSocket::new(family, kind, protocol, reach)?);
+        } else if (family, kind) == (PF_ROUTE, 3) {
+            // SOCK_RAW. SystemConfiguration looks up routes this way for reachability.
+            let (guest, replies) = NetworkSocket::pair(2)?;
+            self.network_sockets.insert(descriptor, guest);
+            self.route_sockets
+                .insert(descriptor, (replies, reach == crate::network::Reach::Online));
         } else {
             self.local_sockets
                 .insert(descriptor, Socket::new(family, kind, protocol)?);
@@ -679,6 +725,7 @@ impl Files {
         firmware: Option<&Firmware>,
         memory: &Memory,
         args: [u32; 3],
+        reach: crate::network::Reach,
     ) -> BsdResult {
         let [descriptor, address, size] = args;
         if let Some(socket) = self.network_sockets.get(&descriptor) {
@@ -686,11 +733,16 @@ impl Files {
         }
         let local = self.local_socket(descriptor)?;
         let address = socket_address(memory, address, size)?;
-        if firmware.is_some_and(Firmware::network_online) && local.accepts_dns(&address) {
-            let resolver = crate::dns::open(local.no_sigpipe)?;
-            self.local_sockets.remove(&descriptor);
-            self.network_sockets.insert(descriptor, resolver);
-            return Ok(0);
+        if local.accepts_dns(&address) {
+            // While the host keeps the guest offline, a resolver finds nothing and notes what an
+            // app looks up.
+            let online = firmware.is_some_and(Firmware::network_online);
+            if online || firmware.is_some_and(|firmware| !firmware.network_enabled()) {
+                let resolver = crate::dns::open(local.no_sigpipe, reach)?;
+                self.local_sockets.remove(&descriptor);
+                self.network_sockets.insert(descriptor, resolver);
+                return Ok(0);
+            }
         }
         local.connect(&address, firmware).map(|()| 0)
     }
@@ -1143,6 +1195,11 @@ impl Files {
         if let Some(socket) = self.local_sockets.get_mut(&descriptor) {
             return socket.write(bytes);
         }
+        if let Some((replies, online)) = self.route_sockets.get(&descriptor) {
+            let reply = crate::route_interfaces::route_reply(bytes, *online)?;
+            replies.send(&reply, 0, None)?;
+            return Ok(bytes.len() as u32);
+        }
         if let Some(socket) = self.network_sockets.get(&descriptor) {
             if socket.status().get() & 3 == 0 { return Err(EBADF); }
             return socket.send(bytes, 0, None);
@@ -1227,6 +1284,7 @@ impl Files {
             return Err(EPERM);
         }
         self.controls.remove(&descriptor);
+        self.route_sockets.remove(&descriptor);
         self.locks.close(descriptor);
         for queue in self.queues.values_mut() {
             queue.remove_descriptor(descriptor);
@@ -2631,7 +2689,7 @@ mod tests {
     #[test]
     fn socket_listener_errors_distinguish_invalid_handles() {
         let mut files = Files::default();
-        let socket = files.socket(1, 1, 0, false).unwrap();
+        let socket = files.socket(1, 1, 0, crate::network::Reach::Offline).unwrap();
         assert_eq!(files.reject_socket_listener(u32::MAX), Err(EBADF));
         assert_eq!(files.reject_socket_listener(1), Err(ENOTSOCK));
         assert_eq!(files.reject_socket_listener(socket), Err(EOPNOTSUPP));

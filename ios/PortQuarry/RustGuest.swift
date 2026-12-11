@@ -40,8 +40,12 @@ final class RustGuest {
     private var pauseCompletion: (@MainActor () -> Void)?
     private var active = true
     private var sound: Bool
+    /// A Guest network access setting not yet given to the guest.
+    private var pendingNetwork: Bool?
     private var liveCameraFrames = 0
     private let frame: (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer, Bool) -> Void
+    /// Called on the main thread when iOS 6 tried to use the network while Guest network access was off.
+    var networkBlocked: (@MainActor () -> Void)?
 
     init(sound: Bool, frame: @escaping (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer, Bool) -> Void) {
         self.sound = sound
@@ -129,6 +133,13 @@ final class RustGuest {
         lock.unlock()
     }
 
+    /// Turns Guest network access on or off while the guest runs.
+    func setNetwork(_ enabled: Bool) {
+        lock.lock()
+        pendingNetwork = enabled
+        lock.unlock()
+    }
+
     var cameraFrames: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -196,6 +207,7 @@ final class RustGuest {
         var cameraPixels: [UInt8] = []
         var nextCameraFrame = TimeInterval.zero
         var wasActive = true
+        var blockedNetworkAttempts = pq_guest_blocked_network_attempts()
         var removalPath = [CChar](repeating: 0, count: Int(PATH_MAX))
         defer {
             if !cameraPixels.isEmpty { CameraFeed.shared.stop() }
@@ -213,6 +225,8 @@ final class RustGuest {
             let resume = active && (!wasActive || save) && !stop
             wasActive = active
             let playSound = sound && active
+            let network = pendingNetwork
+            pendingNetwork = nil
             let shortcut = active ? pendingShortcut : nil
             let changes = active ? pendingChanges : []
             if active {
@@ -225,6 +239,12 @@ final class RustGuest {
             if let pauseCompletion { DispatchQueue.main.async { pauseCompletion() } }
             if stop { return nil }
             if releaseMemory { pq_guest_release_suspended() }
+            if let network { pq_guest_set_network(network) }
+            let blocked = pq_guest_blocked_network_attempts()
+            if blocked != blockedNetworkAttempts {
+                blockedNetworkAttempts = blocked
+                if let networkBlocked { DispatchQueue.main.async { networkBlocked() } }
+            }
             if resume { pq_guest_set_foreground(true) }
             if playingSound != playSound {
                 if playSound {

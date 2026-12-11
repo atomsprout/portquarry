@@ -7,10 +7,14 @@ struct PortQuarryApp: App {
     @StateObject private var session = GuestSession.shared
     @ObservedObject private var installer = FirmwareInstaller.shared
     @Environment(\.scenePhase) private var scenePhase
+    /// Whether the iOS 6 app in front turned off its idle timer, as games do; polled each second.
+    @State private var guestWantsScreenOn = false
+    private let guestScreenPoll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var keepsScreenOn: Bool {
         guard scenePhase == .active else { return false }
         if case .downloading = installer.stage { return true }
+        if guestWantsScreenOn { return true }
         return ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil
     }
 
@@ -22,6 +26,10 @@ struct PortQuarryApp: App {
                     session.start()
                     UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
                     updateScenePhase(scenePhase)
+                }
+                .onReceive(guestScreenPoll) { _ in
+                    // False once iOS 6 stops or the Home screen is in front.
+                    guestWantsScreenOn = pq_guest_wants_screen_on()
                 }
         }
         .onChange(of: keepsScreenOn) { keepsScreenOn in
@@ -103,7 +111,15 @@ struct ContentView: View {
             .environmentObject(session)
         }
         .onAppear { UpdateChecker.shared.check() }
+        .onOpenURL { url in
+            // An .ipa opened in PortQuarry from Files or Safari; Settings shows it being added.
+            guard url.isFileURL, ["ipa", "app"].contains(url.pathExtension.lowercased()) else { return }
+            session.openApplicationFile(url)
+            showsSettings = true
+        }
         .onChange(of: sound) { enabled in session.setSound(enabled) }
+        .onChange(of: network) { enabled in session.setNetwork(enabled) }
+        .overlay(alignment: .top) { NetworkHint() }
         .task { startIdleSession() }
         .onChange(of: session.phase) { _ in startIdleSession() }
         .onChange(of: session.firmware) { firmware in
@@ -302,8 +318,23 @@ struct FirmwareControls: View {
     @Environment(\.openURL) private var openURL
     @State private var copiedLink = false
     @ObservedObject private var installer = FirmwareInstaller.shared
-    @State private var showsPicker = false
     @State private var confirmsReinstall = false
+
+    /// Archives have no reliable uniform type, so any file can be picked. They are large, so they
+    /// are opened in place rather than copied.
+    private func pickFirmware() {
+        FilePicker.present(asCopy: false) { [session, installer] url in
+            switch url.pathExtension.lowercased() {
+            case "ipa":
+                // An app chosen here by mistake goes where Add App would put it.
+                session.addApplicationInBackground(url, moving: false)
+            case "ipsw":
+                session.switchTo { installer.install(package: url, removeWhenDone: false) }
+            default:
+                session.switchTo { session.importPickedFirmware(url) }
+            }
+        }
+    }
 
     private var busy: Bool {
         if installer.isWorking { return true }
@@ -327,17 +358,6 @@ struct FirmwareControls: View {
             }
             if case .installing(let label, let progress) = session.phase {
                 ProgressView(value: progress) { Text(label) }
-            }
-        }
-        // Archives have no reliable uniform type, so any file can be picked.
-        .fileImporter(isPresented: $showsPicker, allowedContentTypes: [.item]) { result in
-            guard case .success(let url) = result else { return }
-            session.switchTo {
-                if url.pathExtension.lowercased() == "ipsw" {
-                    installer.install(package: url, removeWhenDone: false)
-                } else {
-                    session.importPickedFirmware(url)
-                }
             }
         }
         .alert("Reinstall iOS 6.0?", isPresented: $confirmsReinstall) {
@@ -403,7 +423,7 @@ struct FirmwareControls: View {
                     copy
                     safari
                     Button {
-                        showsPicker = true
+                        pickFirmware()
                     } label: {
                         Label("Choose File", systemImage: "folder")
                     }
@@ -455,7 +475,7 @@ struct FirmwareControls: View {
             }
             // On the welcome page the file choice sits with the other do-it-yourself buttons.
             if !(prominent && session.firmware == nil) {
-                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware from a File…") { showsPicker = true }
+                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware from a File…") { pickFirmware() }
                     .disabled(busy)
             }
         }

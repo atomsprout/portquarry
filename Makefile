@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.36
+PACKAGE_VERSION ?= 0.5.37
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20057
+ANDROID_VERSION_CODE ?= 20058
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -113,7 +113,7 @@ firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-s
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
 	input-probe-smoke sound-probe-smoke battery-smoke low-battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
 	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke \
-	app-container-smoke
+	app-container-smoke network-status-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -226,8 +226,9 @@ game-audio-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
-# Games that play through a RemoteIO audio unit render sound on time, and Minecraft PE's OpenAL
-# footsteps reach the host (#67); then the same with no host output (PQ_HOST_AUDIO_UNAVAILABLE=1).
+# Games that play through a RemoteIO audio unit render sound on time, with the MP3 music FMOD
+# decodes by AudioQueue offline rendering, and Minecraft PE's OpenAL footsteps reach the host (#67);
+# then the same with no host output (PQ_HOST_AUDIO_UNAVAILABLE=1).
 # The games aren't in the repository; list Where's My Water and Minecraft PE 0.3.3 (named mcpe-*):
 # make game-sound-smoke FIRMWARE_ROOT=... GAME_SOUND_IPAS="'.../WheresMyWaterFree-1.0.2.ipa' .../mcpe-0.3.3.ipa"
 .PHONY: game-sound-smoke
@@ -339,6 +340,19 @@ game-speed-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-speed-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-speed "$(FLAPPY_BIRD_IPA)"
 
+# ScreenOnProbe turns off UIApplication's idle timer, as games do: the host keeps its screen on
+# while it is in front, also when it resumes; tapping it to turn the timer on again, or Home,
+# lets the host's screen lock again.
+.PHONY: screen-on-probe
+screen-on-probe: | build
+	tests/screen-on-probe/build.sh build/ScreenOnProbe.ipa
+
+.PHONY: screen-on-smoke
+screen-on-smoke: screen-on-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example screen-on-smoke -- \
+		"$(FIRMWARE_ROOT)" build/screen-on build/ScreenOnProbe.ipa
+
 # Each given SPY mouse IPA gets from a fresh Home screen to its main menu without aborting.
 # Not part of firmware-ios6-smoke: the IPAs are not in the repository.
 .PHONY: spymouse-smoke
@@ -347,6 +361,14 @@ spymouse-smoke: | build
 	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spymouse-smoke -- \
 		"$(FIRMWARE_ROOT)" build/spymouse-smoke $(SPYMOUSE_IPAS)
+
+# SPY mouse's intro movie finishes by itself and the game goes on, with no tap.
+.PHONY: intro-video-smoke
+intro-video-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example intro-video-smoke -- \
+		"$(FIRMWARE_ROOT)" build/intro-video $(SPYMOUSE_IPAS)
 
 # Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
 .PHONY: spotlight-swipe-smoke
@@ -362,6 +384,27 @@ region-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example region-smoke -- \
 		"$(FIRMWARE_ROOT)" build/region
+
+# Guest network access shows in iOS 6 as Wi-Fi: SCNetworkReachability finds the internet through
+# Wi-Fi only with it on, and with it off an app's lookup and connection fail and are counted for
+# the host to explain. The status bar and Settings follow the setting while iOS 6 runs.
+.PHONY: network-status-smoke
+network-status-smoke: build/reachability-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo build --locked --manifest-path runtime/Cargo.toml --release
+	runtime/target/release/portquarry-runtime run-firmware --network --image $< "$(FIRMWARE_ROOT)" \
+		/Applications/ReachabilityProbe.app/ReachabilityProbe online
+	runtime/target/release/portquarry-runtime run-firmware --image $< "$(FIRMWARE_ROOT)" \
+		/Applications/ReachabilityProbe.app/ReachabilityProbe offline 2> build/reachability-offline.log \
+		|| { cat build/reachability-offline.log >&2; exit 1; }
+	grep "the app tried to use the network" build/reachability-offline.log
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example network-status-smoke -- \
+		"$(FIRMWARE_ROOT)" build/network-status
+
+build/reachability-probe: guest/reachability-probe.c guest/link/libSystem-reachability.tbd \
+		guest/link/SystemConfiguration.tbd | build
+	xcrun clang -target armv7-apple-ios6.0 -isysroot /var/empty -marm -O2 -ffreestanding \
+		-fno-stack-protector -nostdlib -Wno-incompatible-sysroot $^ -o $@
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke
