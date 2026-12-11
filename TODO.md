@@ -10,6 +10,11 @@ Updated for 0.5.36 (2026-12-11).
 - [ ] RemoteIO on slow phones and SharkDash's silent menus (RemoteIO without FMOD) are unchecked; render notifications and IsRunning listeners are never fired.
 - [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped. Branch `worktree-agent-a6c540985570d0293` emulates `com.apple.fig.movie` so the movie runs silently for its length and the game continues (`make intro-video-smoke`); merge it in the next release, then work on real pictures and sound (SPY mouse's movie is MPEG-4 Part 2 with AAC).
 
+### Next version
+
+- [ ] Keep the screen on while an iOS 6 app is in front, following the guest: forward `-[UIApplication setIdleTimerDisabled:]` (games set it) to the host (`isIdleTimerDisabled` on iOS, `FLAG_KEEP_SCREEN_ON` on Android). Today both hosts keep the screen on only while firmware downloads, so the Pixel 6 (30 s timeout) slept during intro screens and tilt play.
+- [ ] Make guest network state visible: with Guest network access on, show Wi-Fi bars in the iOS 6 status bar and a joined network on the Wi-Fi settings page; with it off, tell the user when an app tries to reach the network. A user reported "Wi-Fi doesn't work" with no log; the setting is off by default and the status bar always shows "Searching…".
+
 ### Checks
 
 - [ ] Angry Birds' garbled Rovio splash (#57) wasn't reproduced on the Mac or the iPhone 14. Ask the reporter for a diagnostic log.
