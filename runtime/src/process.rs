@@ -239,6 +239,10 @@ pub struct Process {
     can_forward_audio_queues: bool,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     fmod_output: Option<crate::fmod_output::FmodOutput>,
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
+    remote_io: Option<crate::remote_io::RemoteIo>,
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
+    can_open_remote_io: bool,
     ui_sounds: crate::ui_sound::UiSounds,
     /// Where AudioServicesCreateSystemSoundID continues to get its URL's path.
     system_sound_stub: Option<u32>,
@@ -456,7 +460,14 @@ impl Process {
                 }
                 mach.install_web_bookmarks()
                     .ok_or_else(|| io::Error::other("cannot register the WebBookmarks service"))?;
-                if !mach.service_is_active(b"com.apple.audio.AudioSession")
+                // FMOD's own CoreAudio output plays through the emulated RemoteIO unit. Only where
+                // that is missing does FMOD fall back to its silent mixer, read by `fmod_output`.
+                #[cfg(any(target_vendor = "apple", target_os = "android"))]
+                let remote_io = crate::remote_io::RemoteIo::supports(image);
+                #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
+                let remote_io = false;
+                if !remote_io
+                    && !mach.service_is_active(b"com.apple.audio.AudioSession")
                     && crate::system_sound::install_fmod_fallback(&mut cpu.mem, image)
                 {
                     #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -547,6 +558,10 @@ impl Process {
             can_forward_audio_queues: crate::audio_queue::AudioQueues::supports(image),
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             fmod_output,
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
+            remote_io: None,
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
+            can_open_remote_io: crate::remote_io::RemoteIo::supports(image),
             ui_sounds: crate::ui_sound::UiSounds::new(true),
             system_sound_stub: None,
             audio_session: None,
@@ -1374,7 +1389,18 @@ impl Process {
             )
             .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
             if let Some(background) = background {
-                self.gles_overlay = frame.argb.iter().any(|pixel| pixel >> 24 != 0).then_some(frame);
+                let overlay = frame.argb.iter().any(|pixel| pixel >> 24 != 0).then_some(frame);
+                let unchanged = overlay.as_ref().map(|frame| &frame.argb)
+                    == self.gles_overlay.as_ref().map(|frame| &frame.argb);
+                self.gles_overlay = overlay;
+                // The host has shown the latest OpenGL frame with this overlay. Returning it
+                // again would cost one of the 60 frames a second the host paces itself to, with
+                // the guest stopped meanwhile: a game drawing from CADisplayLink then got every
+                // other callback and ran at half speed (#66). Keep running until the game
+                // presents again or the UIKit layers change.
+                if unchanged {
+                    continue;
+                }
                 return Ok(background.clone().with_ui_overlay(self.gles_overlay.as_ref()));
             }
             if frame.has_color() {
@@ -1516,6 +1542,10 @@ impl Process {
         if let Some(output) = &mut self.fmod_output {
             output.set_enabled(enabled);
         }
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        if let Some(remote_io) = &mut self.remote_io {
+            remote_io.set_enabled(enabled);
+        }
     }
 
     pub fn start_ios6_openal(
@@ -1621,6 +1651,10 @@ impl Process {
                 &mut self.cpu,
                 self.sound_enabled,
             ));
+        }
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        if self.can_open_remote_io && self.remote_io.is_none() {
+            self.remote_io = crate::remote_io::RemoteIo::install(&mut self.cpu, &mut self.vm, self.sound_enabled);
         }
         Gles::install(&mut self.cpu);
         if self
@@ -2171,6 +2205,41 @@ impl Process {
                             )?;
                         }
                         self.return_from_break(result);
+                        continue;
+                    }
+                }
+                #[cfg(any(target_vendor = "apple", target_os = "android"))]
+                if let Some(remote_io) = &mut self.remote_io {
+                    if remote_io.needs_worker(&self.cpu, address) {
+                        let entry = remote_io.worker_entry();
+                        remote_io.worker_thread = self
+                            .scheduler
+                            .create_thread(&mut self.cpu, &mut self.vm, &mut self.mach, [entry, 0, 512 * 1024, 0, 0])
+                            .ok()
+                            .map(|(_, port)| port);
+                        if remote_io.worker_thread.is_none() {
+                            self.return_from_break((-108i32) as u32);
+                            continue;
+                        }
+                    }
+                    let host_time = self.mach.monotonic_ticks();
+                    if let Some(stop) = remote_io.on_break(&mut self.cpu, &mut self.vm, address, host_time) {
+                        use crate::remote_io::Stop;
+                        match stop {
+                            Stop::Return(result) => {
+                                if trace {
+                                    writeln!(stderr, "[guest] RemoteIO at {address:#010x} returned {result:#x}")?;
+                                }
+                                self.return_from_break(result);
+                            }
+                            Stop::PassThrough => self.cpu.skip_break = true,
+                            Stop::Continue => (),
+                            Stop::Sleep(until) => {
+                                if !self.switch_thread(Action::SleepUntil(until), boundary, stderr, trace)? {
+                                    return Err(io::Error::other("no runnable guest thread after RemoteIO wait"));
+                                }
+                            }
+                        }
                         continue;
                     }
                 }
@@ -3047,6 +3116,8 @@ impl Process {
             .or_else(|| self.fmod_output.as_mut().and_then(crate::fmod_output::FmodOutput::audio_thread_to_schedule));
         #[cfg(not(target_os = "android"))]
         let thread: Option<u32> = None;
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        let thread = thread.or_else(|| self.remote_io.as_ref().and_then(crate::remote_io::RemoteIo::thread_to_schedule));
         let thread = thread.or_else(|| self.openal.as_mut().and_then(crate::openal::OpenAl::poll_output));
         if let Some(port) = thread {
             if self.parked {

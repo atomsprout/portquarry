@@ -1839,6 +1839,29 @@ mod tests {
     use super::*;
     use crate::events::{Outcome, Queue};
 
+    /// mach_absolute_time (trap -3 reads `monotonic_ticks`) counts nanoseconds of wall time,
+    /// as the timebase of 1/1 tells the guest: games that step by it keep real speed (#66).
+    #[test]
+    fn guest_absolute_time_runs_at_wall_clock_speed() {
+        let mut mach = Mach::new(true);
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, 0x1000, 3));
+        let mut registers = [0; 16];
+        registers[0] = 0x1000;
+        assert_eq!(mach.trap(-89, &registers, &mut memory, THREAD_PORT, &mut Vm::default()), Some(0));
+        let mut timebase = [0; 8];
+        assert!(memory.read_raw(0x1000, &mut timebase));
+        assert_eq!(timebase, [1, 0, 0, 0, 1, 0, 0, 0]);
+
+        let wall = Instant::now();
+        let first = mach.monotonic_ticks();
+        std::thread::sleep(Duration::from_millis(300));
+        let guest = mach.monotonic_ticks() - first;
+        let host = wall.elapsed().as_nanos() as f64;
+        let ratio = guest as f64 / host;
+        assert!((0.98..=1.02).contains(&ratio), "guest clock ran at {ratio:.3} of wall time");
+    }
+
     #[test]
     fn touch_release_delay_is_measured_from_the_consumed_press() {
         use crate::input::{Input, TouchPhase};

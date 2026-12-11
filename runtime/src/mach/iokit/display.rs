@@ -194,3 +194,55 @@ impl Display {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frame number, timestamp and duration of each vsync delivered by `refresh` at `times`.
+    fn deliveries(times: &[u64]) -> Vec<(u64, u64, u64)> {
+        let mut display = Display::default();
+        display.register(1, 0x500);
+        let vsync = display.sync.get_mut(&1).unwrap();
+        vsync.callback = 0x1234;
+        vsync.deadline = Some(VSYNC_NS);
+        let mut delivered = Vec::new();
+        for &now in times {
+            display.refresh(now, |port, completion| {
+                assert_eq!(port, 0x500);
+                let value = |offset: usize| u64::from_le_bytes(completion[offset..offset + 8].try_into().unwrap());
+                delivered.push((value(44), value(52), value(60)));
+                true
+            });
+        }
+        delivered
+    }
+
+    /// CADisplayLink takes its timestamp and duration from these vsyncs. They must come at
+    /// 60 Hz of the guest clock, which is wall time, so a game that steps a fixed amount per
+    /// callback or by the timestamp delta moves at its real speed (#66).
+    #[test]
+    fn vsyncs_tick_at_sixty_hertz_of_the_guest_clock() {
+        // A second of refreshes every millisecond: one vsync per 1/60 s, on the 60 Hz grid.
+        let delivered = deliveries(&(1..=1000).map(|ms| ms * 1_000_000).collect::<Vec<_>>());
+        assert_eq!(delivered.len(), 60);
+        for (index, &(frame, timestamp, duration)) in delivered.iter().enumerate() {
+            assert_eq!(duration, 1_000_000_000 / 60);
+            assert_eq!(timestamp, (index as u64 + 1) * VSYNC_NS);
+            assert_eq!(frame, index as u64 + 1);
+        }
+    }
+
+    /// A guest that was not running when vsyncs passed, as on a slow phone between host
+    /// frames, gets one callback for the latest vsync: its timestamp and frame number account
+    /// for the time that passed, so timestamp deltas still match the wall clock.
+    #[test]
+    fn a_late_refresh_reports_the_latest_vsync() {
+        let delivered = deliveries(&[VSYNC_NS, VSYNC_NS * 4 + 3_000_000, VSYNC_NS * 5 + 1]);
+        assert_eq!(delivered.iter().map(|&(frame, timestamp, _)| (frame, timestamp)).collect::<Vec<_>>(), [
+            (1, VSYNC_NS),
+            (4, VSYNC_NS * 4),
+            (5, VSYNC_NS * 5),
+        ]);
+    }
+}

@@ -11,12 +11,12 @@
 
 mod common;
 
-use common::{shows_home, Device};
+use common::{shows_home, slow_down, Device};
 use portquarry_mobile::ScreenFrame;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::Duration;
 
 /// The third and fourth slots of the second page's first row, after Stocks and Utilities.
@@ -133,20 +133,6 @@ fn sky(frame: &ScreenFrame) -> bool {
         }
     }
     blue > 24 * 16 / 4
-}
-
-/// Stops this process for most of every 200 ms, so the guest gets about 1/`factor` of the host.
-fn slow_down(factor: u32) -> io::Result<Child> {
-    let running = 0.2 / f64::from(factor);
-    let stopped = 0.2 - running;
-    let pid = std::process::id();
-    Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!(
-            "trap 'kill -CONT {pid}; exit' TERM; \
-             while kill -CONT {pid} 2>/dev/null; do sleep {running:.3}; kill -STOP {pid}; sleep {stopped:.3}; done"
-        ))
-        .spawn()
 }
 
 /// Whether the frame shows the second page as it was: its first row matches, apart from a few pixels.

@@ -740,6 +740,13 @@ static SHARED_DEVICE: Mutex<(usize, usize)> = Mutex::new((0, 0));
 /// Set, the host's OpenAL device never opens, as on an iPhone whose audio session is taken: checks
 /// use it to see that guests keep working without it.
 pub const HOST_UNAVAILABLE: &str = "PQ_HOST_OPENAL_UNAVAILABLE";
+/// Set, no host audio output opens at all: neither the OpenAL device, nor AudioQueues, nor the
+/// PCM streams RemoteIO and FMOD play through. Guests must keep running, silently.
+pub const HOST_AUDIO_UNAVAILABLE: &str = "PQ_HOST_AUDIO_UNAVAILABLE";
+
+pub(crate) fn host_audio_unavailable() -> bool {
+    std::env::var_os(HOST_AUDIO_UNAVAILABLE).is_some()
+}
 
 #[derive(Clone, Copy)]
 struct SourceGains {
@@ -766,7 +773,7 @@ macro_rules! host_api {
                 let name = "libopenal.so";
                 #[cfg(not(target_os = "android"))]
                 let name = "/System/Library/Frameworks/OpenAL.framework/OpenAL";
-                if std::env::var_os(HOST_UNAVAILABLE).is_some() {
+                if std::env::var_os(HOST_UNAVAILABLE).is_some() || host_audio_unavailable() {
                     return Err(io::Error::other("the host OpenAL device is unavailable"));
                 }
                 let library = unsafe { Library::new(name) }

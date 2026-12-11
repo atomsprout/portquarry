@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.35
+PACKAGE_VERSION ?= 0.5.36
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20056
+ANDROID_VERSION_CODE ?= 20057
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -226,6 +226,29 @@ game-audio-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
+# Games that play through a RemoteIO audio unit render sound on time, and Minecraft PE's OpenAL
+# footsteps reach the host (#67); then the same with no host output (PQ_HOST_AUDIO_UNAVAILABLE=1).
+# The games aren't in the repository; list Where's My Water and Minecraft PE 0.3.3 (named mcpe-*):
+# make game-sound-smoke FIRMWARE_ROOT=... GAME_SOUND_IPAS="'.../WheresMyWaterFree-1.0.2.ipa' .../mcpe-0.3.3.ipa"
+.PHONY: game-sound-smoke
+game-sound-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(GAME_SOUND_IPAS)" || { echo "Set GAME_SOUND_IPAS to the .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-sound-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-sound $(GAME_SOUND_IPAS)
+	PQ_HOST_AUDIO_UNAVAILABLE=1 cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-sound-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-sound-silent $(GAME_SOUND_IPAS)
+
+# With no host audio output at all, SoundProbe's AudioQueue still gets its buffers back on time
+# and its OpenAL and system sounds still finish.
+.PHONY: silent-audio-smoke
+silent-audio-smoke: sound-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	mkdir -p build/sound-probe
+	unzip -qo build/SoundProbe.ipa -d build/sound-probe
+	PQ_HOST_AUDIO_UNAVAILABLE=1 cargo run --locked --manifest-path runtime/Cargo.toml --release --example sound-probe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/sound-probe/Payload/SoundProbe.app
+
 # The status bar of Notes and SpringBoard's lock screen follow the host's battery.
 .PHONY: battery-smoke
 battery-smoke: | build
@@ -305,6 +328,16 @@ game-launch-smoke: | build
 	@test -n "$(GAME_IPAS)" || { echo "Set GAME_IPAS to AngryBirdsRio-1.2.1.ipa and FlappyBird-1.2.ipa" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-launch-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-launch $(or $(GAME_ROUNDS),3) $(GAME_IPAS)
+
+# Flappy Bird 1.2 moves at its real speed: 60 game steps a second, each frame a new one (#66).
+# The guest clocks and the display link's vsyncs are also checked by the runtime's unit tests.
+# PQ_SLOW_HOST=N runs the guest about N times slower; every frame shown must still be new.
+.PHONY: game-speed-smoke
+game-speed-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(FLAPPY_BIRD_IPA)" || { echo "Set FLAPPY_BIRD_IPA to FlappyBird-1.2.ipa" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-speed-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-speed "$(FLAPPY_BIRD_IPA)"
 
 # Each given SPY mouse IPA gets from a fresh Home screen to its main menu without aborting.
 # Not part of firmware-ios6-smoke: the IPAs are not in the repository.

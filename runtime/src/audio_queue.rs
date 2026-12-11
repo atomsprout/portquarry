@@ -10,11 +10,12 @@ use std::ptr;
 use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
-mod android;
-#[cfg(target_os = "android")]
 mod android_codec;
+mod virtual_queue;
+#[cfg(target_vendor = "apple")]
+use host::*;
 #[cfg(target_os = "android")]
-use android::*;
+use virtual_queue::*;
 
 const BAD_PARAMETER: i32 = -50;
 const NO_MEMORY: i32 = -108;
@@ -154,6 +155,13 @@ impl AudioQueues {
     }
 
     pub(crate) fn take_callback(&mut self) -> Option<(u32, [u32; 3])> {
+        // Queues standing in for ones the host couldn't open finish their buffers on this clock.
+        #[cfg(target_vendor = "apple")]
+        for queue in self.queues.values() {
+            if host::is_virtual(queue.host) {
+                unsafe { virtual_queue::poll(queue.host) };
+            }
+        }
         for (&id, queue) in &mut self.queues {
             if let Some((callback, context)) = queue.pending_listeners.pop_front() {
                 return Some((callback, [context, id, IS_RUNNING]));
@@ -197,7 +205,7 @@ impl AudioQueues {
         self.next_poll = now + std::time::Duration::from_millis(8);
         let mut pending = false;
         for queue in self.queues.values() {
-            unsafe { android::poll(queue.host) };
+            unsafe { virtual_queue::poll(queue.host) };
             pending |= !queue.pending_listeners.is_empty() || !queue.completed.lock().unwrap().is_empty();
         }
         if pending { self.worker_thread } else { None }
@@ -852,10 +860,23 @@ struct Packet {
     bytes: u32,
 }
 
+/// The host's AudioToolbox, or a silent stand-in for a queue it couldn't open: with
+/// `PQ_HOST_AUDIO_UNAVAILABLE` set, as on a phone whose audio another app holds, it never opens one.
 #[cfg(target_vendor = "apple")]
-#[link(name = "AudioToolbox", kind = "framework")]
-extern "C" {
-    fn AudioQueueNewOutput(
+#[allow(non_snake_case)]
+mod host {
+    use super::{virtual_queue, Completion, HostBuffer, HostQueue, Packet, PropertyListener};
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    /// The queues the stand-in keeps.
+    static VIRTUAL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    pub(super) fn is_virtual(queue: HostQueue) -> bool {
+        VIRTUAL.lock().unwrap_or_else(|error| error.into_inner()).contains(&(queue as usize))
+    }
+
+    pub(super) unsafe fn AudioQueueNewOutput(
         format: *const [u64; 5],
         callback: Completion,
         user_data: *mut c_void,
@@ -863,53 +884,142 @@ extern "C" {
         mode: *const c_void,
         flags: u32,
         output: *mut HostQueue,
-    ) -> i32;
-    fn AudioQueueDispose(queue: HostQueue, immediate: u8) -> i32;
-    fn AudioQueueAllocateBuffer(queue: HostQueue, size: u32, output: *mut HostBuffer) -> i32;
-    fn AudioQueueFreeBuffer(queue: HostQueue, buffer: HostBuffer) -> i32;
-    fn AudioQueueEnqueueBufferWithParameters(
-        queue: HostQueue,
-        buffer: HostBuffer,
-        count: u32,
-        packets: *const Packet,
-        trim_start: u32,
-        trim_end: u32,
-        parameters: u32,
-        events: *const c_void,
-        start: *const [u64; 8],
-        actual_start: *mut [u64; 8],
-    ) -> i32;
-    fn AudioQueueStart(queue: HostQueue, timestamp: *const [u64; 8]) -> i32;
-    fn AudioQueuePrime(queue: HostQueue, frames: u32, prepared: *mut u32) -> i32;
-    fn AudioQueueStop(queue: HostQueue, immediate: u8) -> i32;
-    fn AudioQueuePause(queue: HostQueue) -> i32;
-    fn AudioQueueReset(queue: HostQueue) -> i32;
-    fn AudioQueueFlush(queue: HostQueue) -> i32;
-    fn AudioQueueSetParameter(queue: HostQueue, parameter: u32, value: f32) -> i32;
-    fn AudioQueueSetProperty(
-        queue: HostQueue,
-        property: u32,
-        value: *const c_void,
-        size: u32,
-    ) -> i32;
-    fn AudioQueueCreateTimeline(queue: HostQueue, output: *mut *mut c_void) -> i32;
-    fn AudioQueueGetProperty(
-        queue: HostQueue,
-        property: u32,
-        value: *mut u32,
-        size: *mut u32,
-    ) -> i32;
-    fn AudioQueueAddPropertyListener(
-        queue: HostQueue,
-        property: u32,
-        listener: PropertyListener,
-        context: *mut c_void,
-    ) -> i32;
-    fn AudioQueueDisposeTimeline(queue: HostQueue, timeline: *mut c_void) -> i32;
-    fn AudioQueueGetCurrentTime(
-        queue: HostQueue,
-        timeline: *mut c_void,
-        timestamp: *mut [u64; 8],
-        discontinuity: *mut u8,
-    ) -> i32;
+    ) -> i32 {
+        if !crate::openal::host_audio_unavailable()
+            && ffi::AudioQueueNewOutput(format, callback, user_data, run_loop, mode, flags, output) == 0
+        {
+            return 0;
+        }
+        let result = virtual_queue::AudioQueueNewOutput(format, callback, user_data, run_loop, mode, flags, output);
+        if result == 0 {
+            VIRTUAL.lock().unwrap_or_else(|error| error.into_inner()).push(*output as usize);
+        }
+        result
+    }
+
+    pub(super) unsafe fn AudioQueueDispose(queue: HostQueue, immediate: u8) -> i32 {
+        if !is_virtual(queue) {
+            return ffi::AudioQueueDispose(queue, immediate);
+        }
+        VIRTUAL.lock().unwrap_or_else(|error| error.into_inner()).retain(|&known| known != queue as usize);
+        virtual_queue::AudioQueueDispose(queue, immediate)
+    }
+
+    macro_rules! dispatch {
+        ($(fn $name:ident($queue:ident: HostQueue $(, $argument:ident: $type:ty)*);)+) => {
+            $(pub(super) unsafe fn $name($queue: HostQueue $(, $argument: $type)*) -> i32 {
+                if is_virtual($queue) {
+                    virtual_queue::$name($queue $(, $argument)*)
+                } else {
+                    ffi::$name($queue $(, $argument)*)
+                }
+            })+
+        };
+    }
+
+    dispatch! {
+        fn AudioQueueAllocateBuffer(queue: HostQueue, size: u32, output: *mut HostBuffer);
+        fn AudioQueueFreeBuffer(queue: HostQueue, buffer: HostBuffer);
+        fn AudioQueueEnqueueBufferWithParameters(
+            queue: HostQueue,
+            buffer: HostBuffer,
+            count: u32,
+            packets: *const Packet,
+            trim_start: u32,
+            trim_end: u32,
+            parameters: u32,
+            events: *const c_void,
+            start: *const [u64; 8],
+            actual_start: *mut [u64; 8]
+        );
+        fn AudioQueueStart(queue: HostQueue, timestamp: *const [u64; 8]);
+        fn AudioQueuePrime(queue: HostQueue, frames: u32, prepared: *mut u32);
+        fn AudioQueueStop(queue: HostQueue, immediate: u8);
+        fn AudioQueuePause(queue: HostQueue);
+        fn AudioQueueReset(queue: HostQueue);
+        fn AudioQueueFlush(queue: HostQueue);
+        fn AudioQueueSetParameter(queue: HostQueue, parameter: u32, value: f32);
+        fn AudioQueueSetProperty(queue: HostQueue, property: u32, value: *const c_void, size: u32);
+        fn AudioQueueCreateTimeline(queue: HostQueue, output: *mut *mut c_void);
+        fn AudioQueueGetProperty(queue: HostQueue, property: u32, value: *mut u32, size: *mut u32);
+        fn AudioQueueAddPropertyListener(
+            queue: HostQueue,
+            property: u32,
+            listener: PropertyListener,
+            context: *mut c_void
+        );
+        fn AudioQueueDisposeTimeline(queue: HostQueue, timeline: *mut c_void);
+        fn AudioQueueGetCurrentTime(
+            queue: HostQueue,
+            timeline: *mut c_void,
+            timestamp: *mut [u64; 8],
+            discontinuity: *mut u8
+        );
+    }
+
+    mod ffi {
+        use super::super::{Completion, HostBuffer, HostQueue, Packet, PropertyListener};
+        use std::ffi::c_void;
+
+        #[link(name = "AudioToolbox", kind = "framework")]
+        extern "C" {
+            pub(super) fn AudioQueueNewOutput(
+                format: *const [u64; 5],
+                callback: Completion,
+                user_data: *mut c_void,
+                run_loop: *const c_void,
+                mode: *const c_void,
+                flags: u32,
+                output: *mut HostQueue,
+            ) -> i32;
+            pub(super) fn AudioQueueDispose(queue: HostQueue, immediate: u8) -> i32;
+            pub(super) fn AudioQueueAllocateBuffer(queue: HostQueue, size: u32, output: *mut HostBuffer) -> i32;
+            pub(super) fn AudioQueueFreeBuffer(queue: HostQueue, buffer: HostBuffer) -> i32;
+            pub(super) fn AudioQueueEnqueueBufferWithParameters(
+                queue: HostQueue,
+                buffer: HostBuffer,
+                count: u32,
+                packets: *const Packet,
+                trim_start: u32,
+                trim_end: u32,
+                parameters: u32,
+                events: *const c_void,
+                start: *const [u64; 8],
+                actual_start: *mut [u64; 8],
+            ) -> i32;
+            pub(super) fn AudioQueueStart(queue: HostQueue, timestamp: *const [u64; 8]) -> i32;
+            pub(super) fn AudioQueuePrime(queue: HostQueue, frames: u32, prepared: *mut u32) -> i32;
+            pub(super) fn AudioQueueStop(queue: HostQueue, immediate: u8) -> i32;
+            pub(super) fn AudioQueuePause(queue: HostQueue) -> i32;
+            pub(super) fn AudioQueueReset(queue: HostQueue) -> i32;
+            pub(super) fn AudioQueueFlush(queue: HostQueue) -> i32;
+            pub(super) fn AudioQueueSetParameter(queue: HostQueue, parameter: u32, value: f32) -> i32;
+            pub(super) fn AudioQueueSetProperty(
+                queue: HostQueue,
+                property: u32,
+                value: *const c_void,
+                size: u32,
+            ) -> i32;
+            pub(super) fn AudioQueueCreateTimeline(queue: HostQueue, output: *mut *mut c_void) -> i32;
+            pub(super) fn AudioQueueGetProperty(
+                queue: HostQueue,
+                property: u32,
+                value: *mut u32,
+                size: *mut u32,
+            ) -> i32;
+            pub(super) fn AudioQueueAddPropertyListener(
+                queue: HostQueue,
+                property: u32,
+                listener: PropertyListener,
+                context: *mut c_void,
+            ) -> i32;
+            pub(super) fn AudioQueueDisposeTimeline(queue: HostQueue, timeline: *mut c_void) -> i32;
+            pub(super) fn AudioQueueGetCurrentTime(
+                queue: HostQueue,
+                timeline: *mut c_void,
+                timestamp: *mut [u64; 8],
+                discontinuity: *mut u8,
+            ) -> i32;
+        }
+    }
 }
