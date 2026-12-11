@@ -114,6 +114,51 @@ fn vfp_and_neon_arithmetic() {
 }
 
 #[test]
+fn neon_vld4_replicates_aligned_words_in_arm_and_thumb() {
+    // VLD4.32 to all lanes uses size=11 for :128 alignment, still four
+    // 32-bit elements. Exercise consecutive/spaced registers and writeback.
+    for thumb in [false, true] {
+        for spaced in [false, true] {
+            for (rm, advance) in [(15, 0), (13, 16), (2, 48)] {
+                let low = 0x4fd0 | u16::from(spaced) << 5 | rm;
+                let code = if thumb {
+                    halves(&[0xf9a1, low, 0xdf00])
+                } else {
+                    words(&[0xf4a1_0000 | u32::from(low), 0xef00_0080])
+                };
+                let mut cpu = machine(&code, thumb);
+                cpu.st.r[1] = DATA;
+                cpu.st.r[2] = 48;
+                cpu.st.d.fill(0xfeed_face_dead_beef);
+                let values = [0x1234_5678u32, 0x89ab_cdef, 0x0102_0304, 0xfedc_ba98];
+                assert!(cpu.mem.write_raw(DATA, &words(&values)));
+                assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+                let mut expected = [0xfeed_face_dead_beef; 32];
+                for (plane, value) in values.into_iter().enumerate() {
+                    expected[4 + plane * if spaced { 2 } else { 1 }] =
+                        u64::from(value) * 0x1_0000_0001;
+                }
+                assert_eq!(cpu.st.d, expected, "thumb={thumb} spaced={spaced} rm={rm}");
+                assert_eq!(cpu.st.r[1], DATA + advance);
+            }
+        }
+    }
+}
+
+#[test]
+fn neon_replicate_load_rejects_reserved_size_encodings() {
+    // size=11 is only defined for VLD4 with a=1 (:128 alignment).
+    for word in [0xf4a1_4ccf, 0xf4a1_4dcf, 0xf4a1_4ecf, 0xf4a1_4fcf] {
+        let mut cpu = machine(&words(&[word]), false);
+        cpu.st.r[1] = DATA;
+        cpu.st.d.fill(u64::MAX);
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Undefined);
+        assert_eq!(cpu.st.d, [u64::MAX; 32]);
+        assert_eq!(cpu.st.r[1], DATA);
+    }
+}
+
+#[test]
 fn neon_reciprocal_estimates_cover_floating_point_and_integer_lanes() {
     // vrecpe.f32 d2,d0; vrecpe.f32 q5,q7; vrecpe.u32 d3,d7; svc 0x80
     let code = words(&[0xf3bb_2500, 0xf3bb_a54e, 0xf3bb_3407, 0xef00_0080]);
