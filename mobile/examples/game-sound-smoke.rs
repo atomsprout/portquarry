@@ -166,13 +166,15 @@ fn walk_in_minecraft(device: &mut Device, page: &ScreenFrame, host_audio: bool) 
         device.run(Duration::from_secs(5))?;
         stayed_open(device, page)?;
     }
-    // Generating the world takes a while; then the sky fills the top of the landscape view.
+    // Generating the world takes a while; then the item bar appears: grey slots in a black
+    // frame. The view itself depends on where the random world puts the player.
     device.wait("the new world", 300, |frame| {
-        let samples: Vec<u32> = (0..10)
-            .flat_map(|step| frame.rgb_pixel(560 + step * 6, 300 + step * 30))
-            .map(u32::from)
-            .collect();
-        samples.iter().sum::<u32>() / samples.len() as u32 > 140
+        (0..5).map(|slot| 360 + slot * 80).all(|y| {
+            let black = |x| frame.rgb_pixel(x, y).iter().all(|&channel| channel < 16);
+            let [red, green, blue] = frame.rgb_pixel(6, y);
+            let grey = (60..=140).contains(&red) && red.abs_diff(green) < 10 && red.abs_diff(blue) < 10;
+            black(2) && black(85) && grey
+        })
     })?;
     device.run(Duration::from_secs(3))?;
     take_audio_events();
