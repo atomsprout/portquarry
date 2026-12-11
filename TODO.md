@@ -21,6 +21,16 @@ Updated for 0.5.34 (2026-12-10).
 - [ ] Turn the phones to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Test two-finger input on the Pixel 6 in Minecraft PE: hold the D-pad with one finger and drag to look with another. adb can't inject two fingers at once, so Android multi-touch has only been tested with one finger.
 
+## Planned: virtual jailbreak
+
+PortQuarry can't get root on the phone itself: apps on iOS and Android are sandboxed, and root there needs a kernel exploit or an unlocked bootloader. Inside the emulated iOS 6 it can, because every guest system call is answered by the runtime and no real kernel enforces anything. It only reaches the guest, never the host.
+
+- [ ] Root mode: a setting that makes `getuid`/`geteuid`/`getgid`/`getegid` answer 0 instead of `MOBILE_ID` (501) (runtime/src/process.rs, syscalls 24/25/43/47), and lets guest processes write anywhere in the guest file system. Check SpringBoard and system apps still behave as root.
+- [ ] File browser: show the whole guest file system (firmware plus data volume), and import and export files through the host's Files app / Android documents.
+- [ ] Tweak injection: load extra dylibs into apps at launch, like MobileSubstrate (`DYLD_INSERT_LIBRARIES` or loading them from our dyld path), with function hooking (`MSHookFunction`, `MSHookMessageEx`) so iOS 6-era tweaks run.
+- [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
+- Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
+
 ## Done in 0.5.34
 
 - [x] [#57](https://github.com/atomsprout/portquarry/issues/57): Flappy Bird fell back to Home. Its OpenAL device failed to open on iOS hosts, and slow phones also hit the launch limit, which counted host time. Guests now always get an OpenAL device (silent if the host has none), and launch and Home limits count guest time.
