@@ -34,6 +34,12 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.5.40
+
+- Crash record, always on, in `Diagnostics/Crashes` on both apps (`mobile/src/crash.rs`): notes of what PortQuarry was doing with a sample every 30 seconds; a fatal signal adds the fault address, registers and return addresses, a runtime panic its message and backtrace, an uncaught exception its stack. The next launch offers to share the report and Export Log includes it. Checked on the iPhone 14 and Pixel 6 with `PQ_CRASH_TEST=panic|signal` (iOS environment) and `--es pq_crash_test panic|signal` (Android intent). To find a function from a return address, subtract "Code loaded at" and look the offset up in that release's binary.
+- The device check's `status.json` reports what iOS 6 apps played (`audio_played`, per audio path with how many events carried sound) and the output route and volume (`audio_output`).
+- Not checked: JIT through StikDebug. StikDebug needs iOS 17.4 or later, and the iPhone 14 has 17.3.1; the iPhone 11 (iOS 26.0.1) was locked.
+
 ## Done in 0.5.39
 
 - The diagnostic and JIT logs say whether PortQuarry runs on its own or inside LiveContainer, and each diagnostic sample says whether compiled code is running, for the PinOut report of JIT being slower.
