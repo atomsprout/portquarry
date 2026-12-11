@@ -438,6 +438,20 @@ extern "C" fn pq_guest_set_bitmap_acceleration(enabled: bool) {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_set_network(enabled: bool) {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.set_network(enabled);
+        }
+    });
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_blocked_network_attempts() -> u64 {
+    portquarry_runtime::blocked_network_attempts()
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_set_sound(enabled: bool) {
     SESSION.with(|session| {
         if let Some(guest) = session.borrow_mut().as_mut() {

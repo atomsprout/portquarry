@@ -14,26 +14,46 @@ use std::time::{Duration, Instant};
 
 const SERVICE: &[u8] = b"com.apple.wifi.manager";
 const INTERFACE: &str = "en0";
+/// The one network the virtual Wi-Fi joins: the host's connection, whatever it is.
+pub(super) const NETWORK_NAME: &str = "PortQuarry Host";
 const OPEN: u32 = 69690;
 const CLOSE: u32 = 69691;
 const COPY_DEVICES: u32 = 69692;
 const COPY_NETWORKS: u32 = 69693;
 const SET_POWER: u32 = 69703;
 const GET_POWER: u32 = 69704;
+const DEVICE_COPY_PROPERTY: u32 = 69724;
 const DEVICE_GET_POWER: u32 = 69726;
 const DEVICE_SET_POWER: u32 = 69727;
 const DEVICE_COPY_CURRENT_NETWORK: u32 = 69728;
 const DEVICE_SCAN_ASYNC: u32 = 69730;
 const DEVICE_SET_EVENT_MASK: u32 = 69736;
 const SCAN_RESULTS: u32 = 96961;
+const DEVICE_EVENT: u32 = 96965;
+/// The device event mask bits for power and link changes, and the events' types.
+const POWER_EVENTS: u32 = 1;
+const LINK_EVENTS: u32 = 2;
+const POWER_EVENT: u32 = 0;
+const LINK_EVENT: u32 = 1;
+/// The virtual network's signal: a strong one, as the host's connection is as good as it gets.
+const RSSI: i64 = -40;
 
 #[derive(Default)]
 pub(super) struct Wifi {
     manager: Option<u32>,
-    clients: HashMap<u32, u32>,
+    clients: HashMap<u32, Client>,
     state: Rc<WifiState>,
-    authorize_network: bool,
+    /// Whether the host lets the guest use its network.
+    network: bool,
+    /// Whether the clients were last told the virtual network is joined.
+    online: bool,
     scans: HashMap<u32, Instant>,
+}
+
+struct Client {
+    callback: u32,
+    /// The device events the client asked for.
+    events: u32,
 }
 
 impl Wifi {
@@ -42,8 +62,8 @@ impl Wifi {
     }
 
     pub(super) fn release(&mut self, port: u32) {
-        if let Some(callback) = self.clients.remove(&port) {
-            self.scans.remove(&callback);
+        if let Some(client) = self.clients.remove(&port) {
+            self.scans.remove(&client.callback);
         }
     }
 
@@ -52,23 +72,69 @@ impl Wifi {
             || self.clients.contains_key(&port)
                 && matches!(
                     id,
-                    DEVICE_GET_POWER | DEVICE_COPY_CURRENT_NETWORK | DEVICE_SCAN_ASYNC
+                    DEVICE_COPY_PROPERTY
+                        | DEVICE_GET_POWER
+                        | DEVICE_COPY_CURRENT_NETWORK
+                        | DEVICE_SCAN_ASYNC
                 )
     }
 }
 
 impl Mach {
-    pub(crate) fn install_wifi(
-        &mut self,
-        state: Rc<WifiState>,
-        authorize_network: bool,
-    ) -> Option<()> {
+    pub(crate) fn install_wifi(&mut self, state: Rc<WifiState>, network: bool) -> Option<()> {
         let name = self.allocate_name()?;
         self.wifi.manager = Some(name);
         self.wifi.state = state;
-        self.wifi.authorize_network = authorize_network;
+        self.wifi.network = network;
+        self.wifi.online = self.wifi.online();
         self.services.insert(SERVICE.to_vec(), name);
         Some(())
+    }
+
+    /// Follows the host's network setting and the Wi-Fi switch, either of which may have
+    /// changed in another process. When the virtual network comes or goes, the configuration
+    /// store changes and the clients watching the link hear of it, as on a phone that joins or
+    /// leaves a network, and the status bar this runtime draws changes.
+    pub(crate) fn follow_network(&mut self, network: bool, memory: &mut Memory, vm: &mut Vm) {
+        if self.wifi.manager.is_none() {
+            return;
+        }
+        // Unless the guest set the Wi-Fi switch itself, it follows the host's setting.
+        let powered = self.wifi.powered();
+        self.wifi.network = network;
+        if self.wifi.powered() != powered {
+            self.wifi_event(POWER_EVENTS, POWER_EVENT, memory, vm);
+        }
+        let online = self.wifi.online();
+        if online == self.wifi.online {
+            return;
+        }
+        self.wifi.online = online;
+        self.set_configd_online(online);
+        self.wifi_event(LINK_EVENTS, LINK_EVENT, memory, vm);
+        self.status_bar_changed();
+    }
+
+    /// Tells the clients that asked for events of a kind that the device changed.
+    fn wifi_event(&mut self, mask: u32, kind: u32, memory: &mut Memory, vm: &mut Vm) {
+        let callbacks: Vec<_> = self
+            .wifi
+            .clients
+            .values()
+            .filter(|client| client.events & mask != 0)
+            .map(|client| client.callback)
+            .collect();
+        for callback in callbacks {
+            if self
+                .replies
+                .get(&callback)
+                .is_some_and(|queue| queue.messages.len() < queue.queue_limit)
+            {
+                if let Ok(message) = device_event(callback, kind, memory, vm) {
+                    self.enqueue(callback, message);
+                }
+            }
+        }
     }
 
     pub(super) fn wifi_request(
@@ -93,7 +159,7 @@ impl Mach {
                 return Err(SEND_INVALID_DATA);
             }
             let client = self.allocate_name().ok_or(SEND_TIMED_OUT)?;
-            self.wifi.clients.insert(client, callback);
+            self.wifi.clients.insert(client, Client { callback, events: 0 });
             let mut body = Vec::new();
             append_port(&mut body, self.issue_send(client), 17);
             return Ok((true, body));
@@ -119,11 +185,12 @@ impl Mach {
                 plist_reply(Value::Array(vec![]), memory, vm)
             }
             DEVICE_COPY_CURRENT_NETWORK if interface_request(data, memory, false) => {
-                plist_reply(Value::Dictionary(Dictionary::new()), memory, vm)
+                let network = if self.wifi.online() { network() } else { Dictionary::new() };
+                plist_reply(Value::Dictionary(network), memory, vm)
             }
             DEVICE_SCAN_ASYNC if scan_request(data, memory) => {
                 if self.wifi.powered() {
-                    let callback = self.wifi.clients[&port];
+                    let callback = self.wifi.clients[&port].callback;
                     self.wifi
                         .scans
                         .entry(callback)
@@ -133,6 +200,29 @@ impl Mach {
             }
             GET_POWER if data.is_empty() => {
                 Ok((false, scalar_reply(0, Some(u32::from(self.wifi.powered())))))
+            }
+            DEVICE_COPY_PROPERTY => {
+                let [device, key] = configd::ool_data::<2>(data, memory)?;
+                let string = |bytes: &[u8]| {
+                    Value::from_reader(Cursor::new(bytes))
+                        .ok()
+                        .and_then(Value::into_string)
+                };
+                if string(&device).as_deref() != Some(INTERFACE) {
+                    return Err(SEND_INVALID_DATA);
+                }
+                // SpringBoard draws its Wi-Fi bars from the signal strength of the joined network.
+                let value = match string(&key).as_deref() {
+                    // The aggregate of the antennas' readings, as SpringBoard reads it.
+                    Some("RSSI") if self.wifi.online() => Value::Dictionary(
+                        [("RSSI_CTL_AGR".to_owned(), Value::Integer(RSSI.into()))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                    Some("ScaledRSSI") if self.wifi.online() => Value::Real(1.0),
+                    _ => return Ok((false, scalar_reply((-303i32) as u32, None))),
+                };
+                plist_reply(value, memory, vm)
             }
             DEVICE_GET_POWER if interface_request(data, memory, false) => {
                 Ok((false, scalar_reply(0, Some(u32::from(self.wifi.powered())))))
@@ -164,10 +254,19 @@ impl Mach {
             (DEVICE_SET_POWER, 0x80000013) if interface_request(data, memory, true) => {
                 self.wifi.set_power(word(data, 28))?
             }
-            (DEVICE_SET_EVENT_MASK, 0x80000013) if interface_request(data, memory, true) => (),
+            (DEVICE_SET_EVENT_MASK, 0x80000013) if interface_request(data, memory, true) => {
+                if let Some(client) = self.wifi.clients.get_mut(&port) {
+                    client.events = word(data, 28);
+                }
+            }
             _ => return Err(SEND_INVALID_DATA),
         }
         Ok(())
+    }
+
+    /// Whether the guest has joined the virtual Wi-Fi network.
+    pub(super) fn wifi_online(&self) -> bool {
+        self.wifi.manager.is_some() && self.wifi.online
     }
 
     pub(crate) fn wifi_deadline(&self) -> Option<Instant> {
@@ -201,7 +300,7 @@ impl Mach {
                 continue;
             }
             self.wifi.scans.remove(&port);
-            if let Ok(message) = scan_results(port, self.wifi.authorize_network, memory, vm) {
+            if let Ok(message) = scan_results(port, self.wifi.network, memory, vm) {
                 self.enqueue(port, message);
             }
         }
@@ -210,7 +309,11 @@ impl Mach {
 
 impl Wifi {
     fn powered(&self) -> bool {
-        self.state.powered(self.authorize_network)
+        self.state.powered(self.network)
+    }
+
+    fn online(&self) -> bool {
+        self.network && self.powered()
     }
 
     fn set_power(&mut self, enabled: u32) -> Result<(), u32> {
@@ -235,20 +338,24 @@ fn scan_request(data: &[u8], memory: &Memory) -> bool {
             .is_ok_and(|value| value.as_dictionary().is_some())
 }
 
-fn scan_results(port: u32, online: bool, memory: &mut Memory, vm: &mut Vm) -> Result<Vec<u8>, u32> {
-    let network = [
-        ("SSID_STR", Value::String("PortQuarry Host".to_owned())),
-        ("SSID", Value::Data(b"PortQuarry Host".to_vec())),
+/// The virtual network's scan record.
+fn network() -> Dictionary {
+    [
+        ("SSID_STR", Value::String(NETWORK_NAME.to_owned())),
+        ("SSID", Value::Data(NETWORK_NAME.as_bytes().to_vec())),
         ("BSSID", Value::String("02:50:51:00:00:01".to_owned())),
-        ("RSSI", Value::Integer((-40i64).into())),
+        ("RSSI", Value::Integer(RSSI.into())),
         ("CHANNEL", Value::Integer(1.into())),
         ("CAPABILITIES", Value::Integer(1.into())),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
-    .collect();
+    .collect()
+}
+
+fn scan_results(port: u32, online: bool, memory: &mut Memory, vm: &mut Vm) -> Result<Vec<u8>, u32> {
     let networks = if online {
-        vec![Value::Dictionary(network)]
+        vec![Value::Dictionary(network())]
     } else {
         vec![]
     };
@@ -273,6 +380,37 @@ fn scan_results(port: u32, online: bool, memory: &mut Memory, vm: &mut Vm) -> Re
     message[4..8].copy_from_slice(&length.to_le_bytes());
     message[12..16].copy_from_slice(&port.to_le_bytes());
     message[20..24].copy_from_slice(&SCAN_RESULTS.to_le_bytes());
+    Ok(message)
+}
+
+/// A device event: the power changed, or the virtual network was joined or left. The clients
+/// then read the power or the current network again. Only a link event has details.
+fn device_event(port: u32, kind: u32, memory: &mut Memory, vm: &mut Vm) -> Result<Vec<u8>, u32> {
+    let interface = allocate_plist(Value::String(INTERFACE.to_owned()), memory, vm)?;
+    let details = if kind != LINK_EVENT {
+        (0, 0)
+    } else {
+        match allocate_plist(Value::Dictionary(Dictionary::new()), memory, vm) {
+            Ok(region) => region,
+            Err(error) => {
+                let _ = vm.deallocate(memory, interface.0, interface.1);
+                return Err(error);
+            }
+        }
+    };
+    let mut message = vec![0; HEADER_SIZE];
+    message.extend(2u32.to_le_bytes());
+    append_ool(&mut message, interface.0, interface.1);
+    append_ool(&mut message, details.0, details.1);
+    message.extend(NDR);
+    message.extend(interface.1.to_le_bytes());
+    message.extend(kind.to_le_bytes());
+    message.extend(details.1.to_le_bytes());
+    let length = message.len() as u32;
+    message[..4].copy_from_slice(&0x80001100u32.to_le_bytes());
+    message[4..8].copy_from_slice(&length.to_le_bytes());
+    message[12..16].copy_from_slice(&port.to_le_bytes());
+    message[20..24].copy_from_slice(&DEVICE_EVENT.to_le_bytes());
     Ok(message)
 }
 

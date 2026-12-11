@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ _SCNetworkReachabilityCreateWithAddress, _SCNetworkReachabilityGetFlags ]
+...

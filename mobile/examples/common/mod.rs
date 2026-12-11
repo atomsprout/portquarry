@@ -38,13 +38,27 @@ impl Device {
         apps: &[PathBuf],
         documents: Option<&Path>,
     ) -> io::Result<Self> {
+        Self::unlocked_with_network(root, output, scratch, apps, documents, false)
+    }
+
+    /// Like `unlocked_with_documents`, with Guest network access on or off.
+    pub fn unlocked_with_network(
+        root: &Path,
+        output: &Path,
+        scratch: &Path,
+        apps: &[PathBuf],
+        documents: Option<&Path>,
+        network: bool,
+    ) -> io::Result<Self> {
         if std::env::var_os("PQ_NATIVE_CHECK").is_some() {
             portquarry_runtime::check_native_routines();
         }
         portquarry_runtime::set_uikit_window_server(std::env::var_os("PQ_BITMAP_CAPTURE").is_none());
         let session =
-            GuestSession::open_home_with_documents(root, &scratch.join("data"), scratch, apps, false, documents)?;
-        let mut device = Device { session, frame: None, output: output.to_owned(), log: None };
+            GuestSession::open_home_with_documents(root, &scratch.join("data"), scratch, apps, network, documents)?;
+        // PQ_GUEST_LOG names a file for the guest's standard output and error.
+        let log = std::env::var_os("PQ_GUEST_LOG").map(File::create).transpose()?.map(BufWriter::new);
+        let mut device = Device { session, frame: None, output: output.to_owned(), log };
         device.wait("the lock screen", 600, |frame| frame.rgb_pixel(60, 860).iter().all(|&value| value > 170))?;
         device.run(Duration::from_secs(2))?;
         device.drag((50.0, 430.0), (250.0, 430.0), 24)?;

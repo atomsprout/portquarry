@@ -59,6 +59,11 @@ void pq_guest_battery(uint32_t level, uint32_t state);
 /// Seconds between the accelerometer readings the guest in front wants, or 0 when it wants none.
 double pq_guest_accelerometer_interval(void);
 void pq_guest_set_sound(bool enabled);
+/// Turns Guest network access on or off while the guest runs.
+void pq_guest_set_network(bool enabled);
+/// How many times an iOS 6 guest tried to use the network while Guest network access was off.
+/// Any thread; it only grows.
+uint64_t pq_guest_blocked_network_attempts(void);
 void pq_guest_set_bitmap_acceleration(bool enabled);
 void pq_guest_set_uikit_window_server(bool enabled);
 /// Ends the app that waits behind the Home screen, to give its memory back.
