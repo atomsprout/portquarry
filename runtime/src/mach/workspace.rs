@@ -253,6 +253,9 @@ impl Mach {
                 Ok(())
             }
             8 if fields.len() == 1 => xpc::text(field(&fields, b"uniqueID")).map(|_| ()),
+            // Without a right SpringBoard has no alert application, as after it dismisses a local
+            // alert such as Low Battery. libxpc stops SpringBoard if this send fails (#64).
+            5 if fields.is_empty() => Ok(()),
             _ => Err(SEND_INVALID_DATA),
         }
     }
@@ -805,5 +808,14 @@ mod tests {
         // A live right transfer needs an actual owner and cannot use this compatibility path.
         packet[HEADER_SIZE + 4..HEADER_SIZE + 8].copy_from_slice(&receiver.to_le_bytes());
         assert_eq!(mach.workspace_message(channel, &packet), Err(SEND_INVALID_DATA));
+
+        // Dismissing the Low Battery alert leaves no alert application: no right at all (#64).
+        let body = xpc::message(&[(b"message", &xpc::integer(5))]);
+        let mut packet = xpc::packet(0, xpc::MESSAGE, 0, false, &body);
+        packet[..4].copy_from_slice(&0x13u32.to_le_bytes());
+        packet[8..12].copy_from_slice(&channel.to_le_bytes());
+        assert_eq!(mach.workspace_message(channel, &packet), Ok(()));
+        // Nothing is sent back for it.
+        assert!(mach.replies[&receiver].messages.is_empty());
     }
 }
