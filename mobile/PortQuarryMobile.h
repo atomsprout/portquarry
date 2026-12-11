@@ -62,6 +62,8 @@ double pq_guest_accelerometer_interval(void);
 /// on. False without a running session.
 bool pq_guest_wants_screen_on(void);
 void pq_guest_set_sound(bool enabled);
+/// Counts by path what iOS 6 apps have handed to the audio output since the first call, as text.
+void pq_guest_audio_summary(char *output, size_t capacity);
 /// Turns Guest network access on or off while the guest runs.
 void pq_guest_set_network(bool enabled);
 /// How many times an iOS 6 guest tried to use the network while Guest network access was off.

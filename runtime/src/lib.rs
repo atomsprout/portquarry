@@ -75,7 +75,7 @@ pub use pqcpu::profile;
 /// Compares every native drawing routine with the guest code it stands for, in guests started later.
 pub fn check_native_routines() { pqcpu::mem::LOG_WRITES.store(true, std::sync::atomic::Ordering::Relaxed); }
 pub use pqcpu::native::{bitmap_acceleration_enabled, set_bitmap_acceleration};
-pub use audio_tap::{record_audio, take_audio_events, AudioEvent, AudioPath};
+pub use audio_tap::{audio_summary, record_audio, take_audio_events, AudioEvent, AudioPath};
 pub use battery::{BatteryState, HostBattery};
 pub use network::blocked_network_attempts;
 pub use touch_inbox::TouchInbox;

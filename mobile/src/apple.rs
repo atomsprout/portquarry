@@ -456,6 +456,12 @@ extern "C" fn pq_guest_blocked_network_attempts() -> u64 {
     portquarry_runtime::blocked_network_attempts()
 }
 
+/// Writes what guests have played since the first call; see `audio_summary`.
+#[no_mangle]
+unsafe extern "C" fn pq_guest_audio_summary(output: *mut c_char, capacity: usize) {
+    write_text(output, capacity, &portquarry_runtime::audio_summary());
+}
+
 #[no_mangle]
 extern "C" fn pq_guest_set_sound(enabled: bool) {
     SESSION.with(|session| {

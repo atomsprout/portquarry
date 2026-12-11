@@ -49,6 +49,38 @@ pub fn take_audio_events() -> Vec<AudioEvent> {
     std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|error| error.into_inner()))
 }
 
+const PATHS: [(AudioPath, &str); 6] = [
+    (AudioPath::SystemSound, "system sounds"),
+    (AudioPath::OpenAlPlay, "OpenAL plays"),
+    (AudioPath::QueueBuffer, "AudioQueue buffers"),
+    (AudioPath::QueueBufferPlayed, "AudioQueue buffers played"),
+    (AudioPath::RemoteIoRender, "RemoteIO slices"),
+    (AudioPath::QueueOfflineRender, "offline renders"),
+];
+/// For each path, the events and the audible events that `audio_summary` has counted.
+static TOTALS: Mutex<[(u64, u64); PATHS.len()]> = Mutex::new([(0, 0); PATHS.len()]);
+
+/// Turns recording on and counts what guests have played since the first call, as
+/// "OpenAL plays 12 (12 audible), RemoteIO slices 731 (731 audible)". Paths with nothing are
+/// left out. For device checks, which read it once a second; it empties the record.
+pub fn audio_summary() -> String {
+    record_audio(true);
+    let mut totals = TOTALS.lock().unwrap_or_else(|error| error.into_inner());
+    for event in take_audio_events() {
+        if let Some(index) = PATHS.iter().position(|(path, _)| *path == event.path) {
+            totals[index].0 += 1;
+            totals[index].1 += u64::from(event.audible);
+        }
+    }
+    PATHS
+        .iter()
+        .zip(totals.iter())
+        .filter(|(_, (events, _))| *events > 0)
+        .map(|((_, name), (events, audible))| format!("{name} {events} ({audible} audible)"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn recording() -> bool {
     RECORDING.load(Ordering::Relaxed)
 }

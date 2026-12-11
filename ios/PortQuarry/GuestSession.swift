@@ -1,3 +1,4 @@
+import AVFAudio
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -278,6 +279,12 @@ final class GuestSession: ObservableObject {
             let footprint = result == KERN_SUCCESS ? Int(memory.phys_footprint >> 20) : 0
             let savedFrame = !self.recordingBenchmark && self.saveCapture("frame.png")
             let photos = self.cameraPhotoFiles().subtracting(self.photosAtCaptureStart)
+            var played = [CChar](repeating: 0, count: 512)
+            #if !targetEnvironment(simulator)
+            pq_guest_audio_summary(&played, played.count)
+            #endif
+            let audio = AVAudioSession.sharedInstance()
+            let route = audio.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
             let status: [String: Any] = ["phase": phase, "fps": self.framesPerSecond, "frames": self.totalFrames,
                                          "peak_fps": self.peakFramesPerSecond, "cpu": Int((load * 100).rounded()),
                                          "memory_mb": footprint, "firmware": self.firmware?.path ?? "", "time": now,
@@ -286,6 +293,8 @@ final class GuestSession: ObservableObject {
                                          "script_timings_ms": self.scriptTimings,
                                          "jit_allowed": IOSJIT.available,
                                          "jit_active": self.jitActive,
+                                         "audio_played": String(cString: played),
+                                         "audio_output": "\(route), volume \(audio.outputVolume)",
                                          "removal_requested": self.requestedRemoval?.lastPathComponent ?? "",
                                          "camera_frames": self.rustGuest?.cameraFrames ?? 0,
                                          "new_jpegs": photos.filter(Self.isCompleteJPEG).count]
