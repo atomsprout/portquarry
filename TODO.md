@@ -14,6 +14,7 @@ Updated for 0.5.34 (2026-12-10).
 
 - [ ] Angry Birds' garbled Rovio splash (#57) wasn't reproduced on the Mac or the iPhone 14. Ask the reporter for a diagnostic log.
 - [ ] SPY mouse once took PortQuarry itself down on the reporter's phone (#55). Not reproduced; check with 0.5.34 on the phones.
+- [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
 - [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
 - [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading; neither has been compared with a real compass.
 - [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
