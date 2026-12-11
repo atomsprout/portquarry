@@ -34,6 +34,12 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.5.41
+
+- The crash prompt says where to send the report (Discord, Telegram or a GitHub issue).
+- When StikDebug attaches without its script and JIT stays off, the JIT section points to StikDebug's **Always Run Scripts** setting. Reproduced on the iPhone 11 (iOS 26.0.1) with StikDebug's default settings; the JIT log recorded the new line. The wording in the gear menu was not looked at on a phone.
+- Checked before release: `make test`; iPhone 14 (iOS 17.3.1) with JIT, Where's My Water at 61 fps with audio rendered; Pixel 6 with the release APK, Where's My Water menu, JIT line in logcat, no crash.
+
 ## Done in 0.5.40
 
 - Crash record, always on, in `Diagnostics/Crashes` on both apps (`mobile/src/crash.rs`): notes of what PortQuarry was doing with a sample every 30 seconds; a fatal signal adds the fault address, registers and return addresses, a runtime panic its message and backtrace, an uncaught exception its stack. The next launch offers to share the report and Export Log includes it. Checked on the iPhone 14 and Pixel 6 with `PQ_CRASH_TEST=panic|signal` (iOS environment) and `--es pq_crash_test panic|signal` (Android intent). To find a function from a return address, subtract "Code loaded at" and look the offset up in that release's binary.
