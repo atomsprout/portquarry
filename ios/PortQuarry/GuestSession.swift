@@ -81,6 +81,10 @@ final class GuestSession: ObservableObject {
     @Published var shortcutError: String?
     @Published var requestedRemoval: URL?
     @Published var removalError: String?
+    /// The app being copied in from the file picker or another app, by name.
+    @Published private(set) var addingApplication: String?
+    /// Why the last app could not be added.
+    @Published var applicationError: String?
     /// Why the last firmware install or import failed; the firmware from before it stays in use.
     @Published private(set) var firmwareError: String?
 
@@ -678,15 +682,93 @@ final class GuestSession: ObservableObject {
 
     /// Copies a picked .ipa into Documents/Apps so it stays available.
     func addApplication(_ source: URL) throws {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let directory = documents.appendingPathComponent("Apps", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let target = directory.appendingPathComponent(source.lastPathComponent)
-        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
-        try FileManager.default.copyItem(at: source, to: target)
+        let target = try Self.copyApplication(source, into: documents, moving: false)
         objectWillChange.send()
         changeRunningHome(.install(target, documents: documents))
+    }
+
+    /// Adds an .ipa chosen in the file picker or opened from another app without holding up the
+    /// interface; Settings shows the progress and any error. `moving` takes a temporary copy
+    /// (from the picker or Documents/Inbox) instead of copying it again.
+    func addApplicationInBackground(_ source: URL, moving: Bool) {
+        let documents = documents
+        applicationError = nil
+        addingApplication = source.deletingPathExtension().lastPathComponent
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Self.copyApplication(source, into: documents, moving: moving) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.addingApplication = nil
+                switch result {
+                case .success(let target):
+                    self.objectWillChange.send()
+                    self.changeRunningHome(.install(target, documents: documents))
+                case .failure(let error):
+                    NSLog("PortQuarry: adding %@ failed: %@", source.lastPathComponent, error.localizedDescription)
+                    self.applicationError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// An .ipa opened in PortQuarry from Files, Safari or another app. iOS hands over either a copy
+    /// in Documents/Inbox, which is moved, or the original in place, which is copied.
+    func openApplicationFile(_ url: URL) {
+        guard url.isFileURL, ["ipa", "app"].contains(url.pathExtension.lowercased()) else { return }
+        let path = url.resolvingSymlinksInPath().path
+        let ownCopies = [documents.appendingPathComponent("Inbox"), FileManager.default.temporaryDirectory]
+            .map { $0.resolvingSymlinksInPath().path + "/" }
+        addApplicationInBackground(url, moving: ownCopies.contains { path.hasPrefix($0) })
+    }
+
+    private struct ApplicationFileError: LocalizedError {
+        let errorDescription: String?
+    }
+
+    /// Puts an app into Documents/Apps as NAME.ipa. Files without the .ipa extension (as Safari or
+    /// a chat app may save them) are taken when they are zip archives, which every .ipa is.
+    private static func copyApplication(_ source: URL, into documents: URL, moving: Bool) throws -> URL {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let manager = FileManager.default
+        // Coordinated reading makes the provider download a file that is only in iCloud or elsewhere.
+        var coordinationError: NSError?
+        var result: Result<URL, Error> = .failure(CocoaError(.fileReadUnknown))
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
+            result = Result {
+                let name = try applicationFileName(readable)
+                let directory = documents.appendingPathComponent("Apps", isDirectory: true)
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                let target = directory.appendingPathComponent(name)
+                // Copy beside the target first, so a failed copy leaves an app of the same name in place.
+                let partial = directory.appendingPathComponent(".\(UUID().uuidString).partial")
+                defer { try? manager.removeItem(at: partial) }
+                if !moving || (try? manager.moveItem(at: readable, to: partial)) == nil {
+                    try manager.copyItem(at: readable, to: partial)
+                }
+                if manager.fileExists(atPath: target.path) {
+                    _ = try manager.replaceItemAt(target, withItemAt: partial)
+                } else {
+                    try manager.moveItem(at: partial, to: target)
+                }
+                return target
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if moving { try? manager.removeItem(at: source) }
+        return try result.get()
+    }
+
+    private static func applicationFileName(_ file: URL) throws -> String {
+        let stem = file.deletingPathExtension().lastPathComponent
+        let fileExtension = file.pathExtension.lowercased()
+        if fileExtension == "ipa" || fileExtension == "app" { return "\(stem).\(fileExtension)" }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        if handle.readData(ofLength: 4) == Data([0x50, 0x4B, 0x03, 0x04]) {
+            return "\(fileExtension == "zip" ? stem : file.lastPathComponent).ipa"
+        }
+        throw ApplicationFileError(errorDescription: "\(file.lastPathComponent) is not an .ipa file.")
     }
 
     /// Shows an added or removed app on the running Home screen at once, as iOS does.

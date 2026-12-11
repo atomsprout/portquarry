@@ -17,8 +17,6 @@ struct SettingsView: View {
     @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
     @AppStorage(DiagnosticLog.enabledKey) private var diagnosticLog = false
     @State private var logMessage: String?
-    @State private var showsAppPicker = false
-    @State private var pickerError: String?
 
     static let discord = URL(string: "https://discord.gg/eGzEaP6TzR")!
     static let telegram = URL(string: "https://t.me/atomsprout")!
@@ -84,17 +82,30 @@ struct SettingsView: View {
                             Button("Remove", role: .destructive) {
                                 do {
                                     try session.removeApplication(application, network: network, sound: sound)
-                                    pickerError = nil
+                                    session.applicationError = nil
                                 } catch {
-                                    pickerError = error.localizedDescription
+                                    session.applicationError = error.localizedDescription
                                 }
                             }
                         }
                     }
                 }
-                Button("Add App…") { showsAppPicker = true }
-                if let pickerError {
-                    Text(pickerError).font(.footnote).foregroundStyle(.red)
+                if let name = session.addingApplication {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Adding \(name)…").foregroundStyle(.secondary)
+                    }
+                } else {
+                    // The picker hands over its own copy, so files in iCloud or other providers work too.
+                    Button("Add App…") {
+                        session.applicationError = nil
+                        FilePicker.present(asCopy: true) { url in
+                            session.addApplicationInBackground(url, moving: true)
+                        }
+                    }
+                }
+                if let error = session.applicationError {
+                    Text(error).font(.footnote).foregroundStyle(.red)
                 }
             } header: {
                 Text("Your apps")
@@ -210,16 +221,6 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { updates.check() }
-        // .ipa files have no reliable uniform type, so any file can be picked.
-        .fileImporter(isPresented: $showsAppPicker, allowedContentTypes: [.item]) { result in
-            pickerError = nil
-            guard case .success(let url) = result else { return }
-            guard ["ipa", "app"].contains(url.pathExtension.lowercased()) else {
-                pickerError = "\(url.lastPathComponent) is not an .ipa file."
-                return
-            }
-            do { try session.addApplication(url) } catch { pickerError = error.localizedDescription }
-        }
     }
 }
 
