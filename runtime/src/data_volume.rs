@@ -32,8 +32,10 @@ pub(crate) fn initialize(
     for (target, path) in links {
         symlink(target, path)?;
     }
-    if let Some(legacy) = legacy {
-        legacy.apply(staging.path())?;
+    match legacy {
+        Some(legacy) => legacy.apply(staging.path())?,
+        // Nothing was installed on a new volume: every imported app gets a container.
+        None => crate::app_homes::ApplicationHomes::initialize(staging.path())?,
     }
     match fs::rename(staging.path(), destination) {
         // A concurrent first launch may already have installed its nonempty volume here.

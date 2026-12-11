@@ -112,7 +112,8 @@ $(GUEST): build/abi-probe.o
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
 	input-probe-smoke sound-probe-smoke battery-smoke low-battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
-	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke
+	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke \
+	app-container-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -279,6 +280,18 @@ app-switcher-kill-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-switcher-kill-smoke -- \
 		"$(FIRMWARE_ROOT)" build/app-switcher-kill
+
+# ContainerProbe records where an app's data goes: each imported app gets its own container, which
+# removing the app deletes, and apps from before containers keep the shared home with their saves.
+.PHONY: container-probe
+container-probe: | build
+	tests/container-probe/build.sh build/ContainerProbe.ipa
+
+.PHONY: app-container-smoke
+app-container-smoke: container-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-container-smoke -- \
+		"$(FIRMWARE_ROOT)" build/app-container build/ContainerProbe.ipa
 
 # Imported games open afresh, again and again, without falling back to the Home screen (#57).
 # GAME_IPAS lists Angry Birds Rio 1.2.1 and Flappy Bird 1.2, in that order, quoted for the shell

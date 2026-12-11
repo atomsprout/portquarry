@@ -38,6 +38,7 @@ pub struct Firmware {
 struct MountedData {
     root: PathBuf,
     _lock: File,
+    applications: RefCell<crate::app_homes::ApplicationHomes>,
     file_mappings: FileMappings,
     record_locks: Rc<RefCell<RecordLocks>>,
 }
@@ -273,11 +274,13 @@ impl Firmware {
         }
         let wifi = crate::wifi_state::WifiState::mount(&volume)?;
         let brightness = crate::brightness::Brightness::mount(&volume)?;
+        let applications = crate::app_homes::ApplicationHomes::open(&volume)?;
         self.wifi = Rc::new(wifi);
         self.brightness = Rc::new(brightness);
         self.data = Some(Rc::new(MountedData {
             root: volume,
             _lock: lock,
+            applications: RefCell::new(applications),
             file_mappings: FileMappings::default(),
             record_locks: Rc::default(),
         }));
@@ -342,6 +345,11 @@ impl Firmware {
             ));
         }
         let program = guest_root.join(executable);
+        if !self.bundles.iter().any(|bundle| bundle.identifier == identifier) {
+            if let Some(data) = &self.data {
+                data.applications.borrow_mut().register(identifier, None)?;
+            }
+        }
         self.bundles.push(MountedBundle {
             guest_root,
             host_root,
@@ -401,8 +409,65 @@ impl Firmware {
         documents: &Path,
     ) -> io::Result<PathBuf> {
         let executable = self.mount_application(bundle)?;
-        self.bundles.last_mut().unwrap().removable = ManagedApplication::from_source(source, documents);
+        let managed = ManagedApplication::from_source(source, documents);
+        let identifier = &self.bundles.last().unwrap().identifier;
+        let first = self.bundles.iter().filter(|bundle| &bundle.identifier == identifier).count() == 1;
+        if let (Some(data), Some(managed), true) = (&self.data, &managed, first) {
+            let documents = documents.canonicalize()?;
+            if let Ok(relative) = managed.source.strip_prefix(&documents) {
+                data.applications.borrow_mut().register(identifier, Some(relative))?;
+            }
+        }
+        self.bundles.last_mut().unwrap().removable = managed;
         Ok(executable)
+    }
+
+    /// The host has mounted all the applications it has. On data from before application
+    /// containers, those keep the shared home they had; applications mounted from now on are new.
+    pub fn finish_application_adoption(&self) -> io::Result<()> {
+        match &self.data {
+            Some(data) => data.applications.borrow_mut().finish_adoption(),
+            None => Ok(()),
+        }
+    }
+
+    /// Deletes the data of an imported application, as deleting an app does on iOS: its
+    /// container, or its preferences and caches if it still uses the shared home.
+    pub fn remove_application_data(&self, identifier: &str) -> io::Result<()> {
+        match &self.data {
+            Some(data) => data.applications.borrow_mut().remove(identifier),
+            None => Ok(()),
+        }
+    }
+
+    /// Deletes the data of the removable applications whose imported file in `documents` is
+    /// gone, as the host deletes them while the Home screen isn't running. Call it once the host
+    /// mounted all its applications. Returns their bundle identifiers.
+    pub fn remove_missing_applications(&self, documents: &Path) -> io::Result<Vec<String>> {
+        let Some(data) = &self.data else {
+            return Ok(Vec::new());
+        };
+        data.applications.borrow_mut().remove_missing(documents, |identifier| {
+            self.bundles.iter().any(|bundle| bundle.identifier == identifier)
+        })
+    }
+
+    /// The environment an imported application starts with: HOME, CFFIXED_USER_HOME and TMPDIR
+    /// in its container, which this creates again if it went missing. Empty for other programs
+    /// and applications that use the shared home.
+    pub(crate) fn application_environment(&self, executable: &Path) -> io::Result<Vec<Vec<u8>>> {
+        let (Some(data), Some(identifier)) = (&self.data, self.mounted_application_identifier(executable)) else {
+            return Ok(Vec::new());
+        };
+        let Some(home) = data.applications.borrow().prepare_container(identifier)? else {
+            return Ok(Vec::new());
+        };
+        let home = home.as_os_str().as_bytes();
+        Ok(vec![
+            [b"HOME=", home].concat(),
+            [b"CFFIXED_USER_HOME=", home].concat(),
+            [b"TMPDIR=", home, b"/tmp/"].concat(),
+        ])
     }
 
     pub(crate) fn managed_application_source(&self, identifier: &str) -> Option<&Path> {
@@ -572,6 +637,17 @@ impl Firmware {
                 info.insert("EnvironmentVariables".to_owned(), environment);
             }
         } else {
+            // As installd reports it on a device, for the applications that have one.
+            if let Some(container) = self
+                .data
+                .as_ref()
+                .and_then(|data| data.applications.borrow().container(&identifier))
+            {
+                info.insert(
+                    "Container".to_owned(),
+                    plist::Value::String(container.to_str()?.to_owned()),
+                );
+            }
             if self
                 .resolve(&bundle.join("Settings.bundle"))
                 .is_ok_and(|path| path.is_dir())

@@ -96,7 +96,7 @@ impl GuestSession {
         Self::open_home_with_documents(firmware_root, data, scratch, applications, network, None)
     }
 
-    pub(crate) fn open_home_with_documents(
+    pub fn open_home_with_documents(
         firmware_root: &Path,
         data: &Path,
         scratch: &Path,
@@ -110,6 +110,20 @@ impl GuestSession {
             match Self::mount_application(&mut firmware, application, scratch, documents) {
                 Ok((_, unpacked)) => bundles.extend(unpacked),
                 Err(error) => eprintln!("{}: {error}", application.display()),
+            }
+        }
+        // These are all the apps the host has: on data from before app containers they keep
+        // the shared home, and apps added from now on get containers.
+        firmware.finish_application_adoption()?;
+        if let Some(documents) = documents {
+            // Apps the host deleted while the Home screen wasn't running leave no data behind.
+            match firmware.remove_missing_applications(documents) {
+                Ok(removed) => {
+                    for identifier in removed {
+                        eprintln!("{identifier}: removed the data of the deleted app");
+                    }
+                }
+                Err(error) => eprintln!("removing the data of deleted apps: {error}"),
             }
         }
         Self::launch(
