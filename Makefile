@@ -226,17 +226,18 @@ game-audio-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
-# Games that play through a RemoteIO audio unit render sound on time, with the host's output and
-# again with none (PQ_HOST_AUDIO_UNAVAILABLE=1). The games aren't in the repository:
-# make remoteio-smoke FIRMWARE_ROOT=... REMOTEIO_IPAS="'.../WheresMyWaterFree-1.0.2.ipa'"
-.PHONY: remoteio-smoke
-remoteio-smoke: | build
+# Games that play through a RemoteIO audio unit render sound on time, and Minecraft PE's OpenAL
+# footsteps reach the host (#67); then the same with no host output (PQ_HOST_AUDIO_UNAVAILABLE=1).
+# The games aren't in the repository; list Where's My Water and Minecraft PE 0.3.3 (named mcpe-*):
+# make game-sound-smoke FIRMWARE_ROOT=... GAME_SOUND_IPAS="'.../WheresMyWaterFree-1.0.2.ipa' .../mcpe-0.3.3.ipa"
+.PHONY: game-sound-smoke
+game-sound-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
-	@test -n "$(REMOTEIO_IPAS)" || { echo "Set REMOTEIO_IPAS to the .ipa paths, Where's My Water first" >&2; exit 2; }
-	cargo run --locked --manifest-path mobile/Cargo.toml --release --example remoteio-smoke -- \
-		"$(FIRMWARE_ROOT)" build/remoteio $(REMOTEIO_IPAS)
-	PQ_HOST_AUDIO_UNAVAILABLE=1 cargo run --locked --manifest-path mobile/Cargo.toml --release --example remoteio-smoke -- \
-		"$(FIRMWARE_ROOT)" build/remoteio-silent $(REMOTEIO_IPAS)
+	@test -n "$(GAME_SOUND_IPAS)" || { echo "Set GAME_SOUND_IPAS to the .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-sound-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-sound $(GAME_SOUND_IPAS)
+	PQ_HOST_AUDIO_UNAVAILABLE=1 cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-sound-smoke -- \
+		"$(FIRMWARE_ROOT)" build/game-sound-silent $(GAME_SOUND_IPAS)
 
 # With no host audio output at all, SoundProbe's AudioQueue still gets its buffers back on time
 # and its OpenAL and system sounds still finish.

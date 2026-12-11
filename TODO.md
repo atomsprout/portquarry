@@ -6,8 +6,8 @@ Updated for 0.5.35 (2026-12-10).
 
 ### Audio
 
-- [x] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. RemoteIO (and Voice-Processing IO) units are now emulated: a guest worker calls the app's render callback on the clock and the host plays the slices; `make remoteio-smoke`. FMOD games now take this path instead of the silent-mixer patch. Check on the phones.
-- [x] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device. A queue the host can't open now runs silently on the clock; `PQ_HOST_AUDIO_UNAVAILABLE=1` turns off every host output for checks (`make silent-audio-smoke`, and the second half of `make remoteio-smoke`).
+- [x] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. RemoteIO (and Voice-Processing IO) units are now emulated: a guest worker calls the app's render callback on the clock and the host plays the slices; `make game-sound-smoke`. FMOD games now take this path instead of the silent-mixer patch. Check on the phones.
+- [x] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device. A queue the host can't open now runs silently on the clock; `PQ_HOST_AUDIO_UNAVAILABLE=1` turns off every host output for checks (`make silent-audio-smoke`, and the second half of `make game-sound-smoke`).
 - [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped.
 
 ### Checks
@@ -54,7 +54,7 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 
 ## Waiting on reporters
 
-- [ ] [#67](https://github.com/atomsprout/portquarry/issues/67): no sound in Sonic 1 and Minecraft PE (Minecraft had sound before). Reported against 0.5.33; 0.5.34's OpenAL changes may fix it. We have neither IPA; ask for a retest with a diagnostic log.
+- [ ] [#67](https://github.com/atomsprout/portquarry/issues/67): no sound in Sonic 1 and Minecraft PE (Minecraft had sound before). Reported against 0.5.33; 0.5.34's OpenAL changes may fix it. Minecraft PE 0.3.3 plays its sounds through OpenAL (from AAC files it decodes with ExtAudioFile); on the Mac its footsteps reach the host's OpenAL (`make game-sound-smoke`). Likely cause on iOS hosts: from 0.5.25 the runtime's interface-sound stream opened a second host OpenAL device, which iOS's OpenAL probably refuses, so the game's own device failed (unverified, no phone); 0.5.34 shares the device and #70 the context. Ask for a retest on a phone; we have no Sonic 1 IPA.
 - [ ] [#66](https://github.com/atomsprout/portquarry/issues/66): Sonic 1 and Flappy Bird run slow at a normal frame rate. Flappy Bird looked normal on the Pixel 6 with 0.5.34; ask for a retest and the device model.
 
 - [ ] Moves (user report): "还是闪退" in 0.5.32. Ask for a diagnostic log from Export Log (iOS since 0.5.33, Android since 0.5.34).
