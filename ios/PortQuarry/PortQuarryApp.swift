@@ -26,6 +26,9 @@ struct PortQuarryApp: App {
                     session.start()
                     UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
                     updateScenePhase(scenePhase)
+                    // A system alert over the app keeps the scene inactive; a scripted run
+                    // (PQ_STIKDEBUG) still has to send its request.
+                    IOSJIT.shared.startAutomatedRequest()
                 }
                 .onReceive(guestScreenPoll) { _ in
                     // False once iOS 6 stops or the Home screen is in front.
