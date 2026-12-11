@@ -35,7 +35,7 @@ enum DiagnosticLog {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let file = directory.appendingPathComponent("session-\(formatter.string(from: Date())).log")
         guard files.createFile(atPath: file.path, contents: nil),
-              file.path.withCString({ pq_diagnostics_start($0) }) else { return }
+              startCapture(file) else { return }
         setvbuf(stdout, nil, _IOLBF, 0)
         current = file
         setenv("PQ_GUEST_LOG", file.path, 1)
@@ -58,7 +58,19 @@ enum DiagnosticLog {
         current = nil
         unsetenv("PQ_GUEST_LOG")
         unsetenv("PQ_GUEST_LOG_APPEND")
+        #if !targetEnvironment(simulator)
         pq_diagnostics_stop()
+        #endif
+    }
+
+    /// Sends standard output and error into `file`. The simulator build has no Rust runtime,
+    /// so there only the app's own lines are logged.
+    private static func startCapture(_ file: URL) -> Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return file.path.withCString { pq_diagnostics_start($0) }
+        #endif
     }
 
     /// Adds a timestamped line. Does nothing while the log is off.
