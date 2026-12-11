@@ -112,7 +112,7 @@ $(GUEST): build/abi-probe.o
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke app-switcher-kill-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
 	input-probe-smoke sound-probe-smoke battery-smoke low-battery-smoke search-smoke mail-smoke calendar-smoke live-install-smoke pinyin-smoke handwriting-smoke \
-	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke compass-smoke region-smoke \
+	traditional-pinyin-smoke romaji-smoke korean-smoke spotlight-swipe-smoke spotlight-icons-smoke compass-smoke region-smoke \
 	app-container-smoke network-status-smoke
 
 .PHONY: rust-photos-smoke
@@ -377,6 +377,14 @@ spotlight-swipe-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spotlight-swipe-smoke -- \
 		"$(FIRMWARE_ROOT)" build/spotlight-swipe
+
+# Going in and out of Spotlight in five ways, three times, leaves both Home pages pixel for pixel
+# as they were (#53). PQ_SLOW_HOST=N runs the guest about N times slower, as on a slow phone.
+.PHONY: spotlight-icons-smoke
+spotlight-icons-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spotlight-icons-smoke -- \
+		"$(FIRMWARE_ROOT)" build/spotlight-icons
 
 # Picking another Region Format in Settings reaches the running Home screen, whose clock
 # turns to the region's 24-hour time.
