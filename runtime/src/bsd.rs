@@ -1129,6 +1129,10 @@ impl Files {
         Ok(count as u32)
     }
 
+    pub(crate) fn is_file_backed(&self, descriptor: u32) -> bool {
+        self.descriptors.contains_key(&descriptor)
+    }
+
     pub(crate) fn can_write(&self, descriptor: u32) -> bool {
         self.controls
             .get(&descriptor)

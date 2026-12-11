@@ -3290,36 +3290,11 @@ impl Process {
                 EBADF
             });
         }
-        let (pointer, count) = (args[1], args[2]);
-        let mut bytes = Vec::new();
-        if vectored {
-            if !(1..=1024).contains(&count) {
-                return Err(EINVAL);
-            }
-            let mut vectors = vec![0; count as usize * 8];
-            if !self.cpu.mem.read_raw(pointer, &mut vectors) {
-                return Err(EFAULT);
-            }
-            for vector in vectors.as_chunks::<8>().0 {
-                let start = bytes.len();
-                let total = start + word(vector, 4) as usize;
-                if total > MAX_IO as usize {
-                    return Err(EINVAL);
-                }
-                bytes.resize(total, 0);
-                if !self.cpu.mem.read_raw(word(vector, 0), &mut bytes[start..]) {
-                    return Err(EFAULT);
-                }
-            }
-        } else {
-            if count > MAX_IO {
-                return Err(EINVAL);
-            }
-            bytes.resize(count as usize, 0);
-            if !self.cpu.mem.read_raw(pointer, &mut bytes) {
-                return Err(EFAULT);
-            }
+        if self.files.is_file_backed(descriptor) {
+            return write_file_buffer(&self.cpu.mem, args[1], args[2], vectored,
+                |bytes| self.files.write(descriptor, bytes));
         }
+        let bytes = write_buffer(&self.cpu.mem, args[1], args[2], vectored)?;
         let written = match descriptor {
             1 => stdout.write(&bytes),
             2 => stderr.write(&bytes),
@@ -3327,6 +3302,106 @@ impl Process {
         };
         written.map(|written| written as u32).map_err(|_| EIO)
     }
+}
+
+// A file-backed write completes the requested transfer without allocating it all at once.
+fn write_file_buffer(
+    memory: &pqcpu::mem::Memory,
+    pointer: u32,
+    count: u32,
+    vectored: bool,
+    mut write: impl FnMut(&[u8]) -> Result<u32, u32>,
+) -> Result<u32, u32> {
+    let ranges = if vectored {
+        if !(1..=1024).contains(&count) {
+            return Err(EINVAL);
+        }
+        let mut vectors = vec![0; count as usize * 8];
+        if !memory.read_raw(pointer, &mut vectors) {
+            return Err(EFAULT);
+        }
+        vectors
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|v| (word(v, 0), word(v, 4)))
+            .collect::<Vec<_>>()
+    } else {
+        vec![(pointer, count)]
+    };
+    let requested: u64 = ranges.iter().map(|&(_, n)| u64::from(n)).sum();
+    if requested > i32::MAX as u64 {
+        return Err(EINVAL);
+    }
+    let mut written = 0u32;
+    let mut buffer = vec![0; requested.min(u64::from(MAX_IO)) as usize];
+    for (address, length) in ranges {
+        let mut offset = 0u32;
+        while offset < length {
+            let size = (length - offset).min(MAX_IO) as usize;
+            let result = address.checked_add(offset).ok_or(EFAULT).and_then(|at| {
+                if !memory.read_raw(at, &mut buffer[..size]) {
+                    return Err(EFAULT);
+                }
+                write(&buffer[..size])
+            });
+            match result {
+                Ok(n) => {
+                    written += n;
+                    if n < size as u32 {
+                        return Ok(written);
+                    }
+                    offset += n;
+                }
+                Err(error) => {
+                    return if written == 0 {
+                        Err(error)
+                    } else {
+                        Ok(written)
+                    }
+                }
+            }
+        }
+    }
+    Ok(written)
+}
+
+fn write_buffer(
+    memory: &pqcpu::mem::Memory,
+    pointer: u32,
+    count: u32,
+    vectored: bool,
+) -> Result<Vec<u8>, u32> {
+    let mut bytes = Vec::new();
+    if vectored {
+        if !(1..=1024).contains(&count) {
+            return Err(EINVAL);
+        }
+        let mut vectors = vec![0; count as usize * 8];
+        if !memory.read_raw(pointer, &mut vectors) {
+            return Err(EFAULT);
+        }
+        for vector in vectors.as_chunks::<8>().0 {
+            let start = bytes.len();
+            let total = start + word(vector, 4) as usize;
+            if total > MAX_IO as usize {
+                return Err(EINVAL);
+            }
+            bytes.resize(total, 0);
+            if !memory.read_raw(word(vector, 0), &mut bytes[start..]) {
+                return Err(EFAULT);
+            }
+        }
+    } else {
+        if count > MAX_IO {
+            return Err(EINVAL);
+        }
+        bytes.resize(count as usize, 0);
+        if !memory.read_raw(pointer, &mut bytes) {
+            return Err(EFAULT);
+        }
+    }
+    Ok(bytes)
 }
 
 fn schedule_error(error: u32) -> io::Error {
@@ -3450,4 +3525,102 @@ fn stack_strings(cpu: &mut Cpu, cursor: &mut u32, values: &[&[u8]]) -> io::Resul
         pointers.push(*cursor);
     }
     Ok(pointers)
+}
+
+#[cfg(test)]
+mod write_buffer_tests {
+    use super::*;
+    #[test]
+    fn oversized_file_write_finishes_with_bounded_copies() {
+        let mut memory = pqcpu::mem::Memory::new();
+        let data: Vec<u8> = (0..MAX_IO as usize + 32768)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        assert!(memory.map(0x10000, data.len() as u64, 3));
+        assert!(memory.write_raw(0x10000, &data));
+        let mut output = Vec::new();
+        let written = write_file_buffer(&memory, 0x10000, data.len() as u32, false, |chunk| {
+            assert!(chunk.len() <= MAX_IO as usize);
+            output.extend_from_slice(chunk);
+            Ok(chunk.len() as u32)
+        })
+        .unwrap();
+        assert_eq!(written as usize, data.len());
+        assert_eq!(output, data);
+    }
+    #[test]
+    fn file_write_preserves_errors_and_partial_counts() {
+        let mut memory = pqcpu::mem::Memory::new();
+        assert!(memory.map(0x10000, u64::from(MAX_IO) + 4096, 3));
+        let count = MAX_IO + 4096;
+        assert_eq!(
+            write_file_buffer(&memory, 0x10000, count, false, |_| Err(EIO)),
+            Err(EIO)
+        );
+        let mut calls = 0;
+        assert_eq!(
+            write_file_buffer(&memory, 0x10000, count, false, |bytes| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(bytes.len() as u32)
+                } else {
+                    Err(EIO)
+                }
+            }),
+            Ok(MAX_IO)
+        );
+        assert_eq!(calls, 2);
+        calls = 0;
+        assert_eq!(
+            write_file_buffer(&memory, 0x10000, count, false, |_| {
+                calls += 1;
+                Ok(17)
+            }),
+            Ok(17)
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn file_write_reports_guest_memory_faults_after_partial_progress() {
+        let mut memory = pqcpu::mem::Memory::new();
+        assert!(memory.map(0x10000, u64::from(MAX_IO), 3));
+        assert_eq!(
+            write_file_buffer(&memory, 0x10000, MAX_IO + 4096, false, |bytes| Ok(
+                bytes.len() as u32
+            )),
+            Ok(MAX_IO)
+        );
+        assert_eq!(
+            write_file_buffer(&memory, 0x10000 + MAX_IO, 4096, false, |_| panic!(
+                "unmapped memory must not reach the file"
+            )),
+            Err(EFAULT)
+        );
+    }
+
+    #[test]
+    fn vectored_file_write_finishes_across_copy_boundaries() {
+        let mut memory = pqcpu::mem::Memory::new();
+        assert!(memory.map(0x1000, 4096, 3));
+        assert!(memory.map(0x10000, u64::from(MAX_IO) + 4096, 3));
+        let data: Vec<u8> = (0..MAX_IO as usize + 4096)
+            .map(|i| (i % 239) as u8)
+            .collect();
+        assert!(memory.write_raw(0x10000, &data));
+        let vectors: Vec<u8> = [0x10000u32, MAX_IO - 100, 0x10000 + MAX_IO - 100, 4196]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert!(memory.write_raw(0x1000, &vectors));
+        let mut output = Vec::new();
+        assert_eq!(
+            write_file_buffer(&memory, 0x1000, 2, true, |chunk| {
+                output.extend_from_slice(chunk);
+                Ok(chunk.len() as u32)
+            }),
+            Ok(data.len() as u32)
+        );
+        assert_eq!(output, data);
+    }
 }
