@@ -8,7 +8,7 @@ Updated for 0.5.36 (2026-12-11).
 
 - [ ] Where's My Water's music is still silent. Its effects now play (RemoteIO), but FMOD decodes its compressed music with `AudioQueueOfflineRender` / `AudioQueueSetOfflineRenderFormat`, which the AudioQueue hooks don't cover, so the hooks stay off for the whole app and the firmware's AudioQueue logs "Couldn't connect to com.apple.audio.AudioQueueServer". Support offline render (decode on the host), then check other FMOD games.
 - [ ] RemoteIO on slow phones and SharkDash's silent menus (RemoteIO without FMOD) are unchecked; render notifications and IsRunning listeners are never fired.
-- [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped. Branch `worktree-agent-a6c540985570d0293` emulates `com.apple.fig.movie` so the movie runs silently for its length and the game continues (`make intro-video-smoke`); merge it in the next release, then work on real pictures and sound (SPY mouse's movie is MPEG-4 Part 2 with AAC).
+- [ ] Intro videos (SPY mouse, others) play without picture or sound: an emulated `com.apple.fig.movie` (mediaserverd's movie player) runs them for their length and ends them, so the game goes on by itself (`make intro-video-smoke`). Showing them needs host decoding (SPY mouse's is MPEG-4 Part 2) and a way to draw into the app's AVPlayerLayer.
 
 ### Next version
 

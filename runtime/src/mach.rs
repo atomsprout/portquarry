@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod configd;
 pub(crate) mod distnote;
 mod lsd;
+mod media_server;
 mod accounts;
 mod locationd;
 mod installation;
@@ -165,6 +166,7 @@ pub(crate) struct Mach {
     search: Option<search::Search>,
     locationd: Option<locationd::Locationd>,
     accounts: Option<accounts::Accounts>,
+    media_server: Option<media_server::MediaServer>,
     distnote: Option<distnote::Distnote>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
@@ -219,6 +221,7 @@ impl Mach {
             search: None,
             locationd: None,
             accounts: None,
+            media_server: None,
             distnote: None,
             workspace: None,
             photo_proxy: None,
@@ -507,6 +510,9 @@ impl Mach {
         }
         if let Some(accounts) = &mut self.accounts {
             accounts.remove_port(name);
+        }
+        if let Some(media) = &mut self.media_server {
+            media.remove_port(name);
         }
         if let Some(distnote) = &mut self.distnote {
             distnote.remove_port(name);
@@ -1079,6 +1085,9 @@ impl Mach {
         }
         if self.accounts.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.accounts_message(destination, request);
+        }
+        if self.media_server.as_ref().is_some_and(|service| service.owns(destination)) {
+            return self.media_server_message(destination, request, memory, vm);
         }
         if self.locationd.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.locationd_message(destination, request);

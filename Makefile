@@ -348,6 +348,14 @@ spymouse-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example spymouse-smoke -- \
 		"$(FIRMWARE_ROOT)" build/spymouse-smoke $(SPYMOUSE_IPAS)
 
+# SPY mouse's intro movie finishes by itself and the game goes on, with no tap.
+.PHONY: intro-video-smoke
+intro-video-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(SPYMOUSE_IPAS)" || { echo "Set SPYMOUSE_IPAS to the SPY mouse .ipa paths" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example intro-video-smoke -- \
+		"$(FIRMWARE_ROOT)" build/intro-video $(SPYMOUSE_IPAS)
+
 # Leaving the search page after typing, by swipe or Home, shows the first Home page in place.
 .PHONY: spotlight-swipe-smoke
 spotlight-swipe-smoke: | build

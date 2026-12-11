@@ -32,6 +32,7 @@ mod lifecycle;
 mod local_socket;
 mod mach;
 pub mod macho;
+mod movie;
 mod network;
 mod notify;
 mod openal;

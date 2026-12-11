@@ -413,6 +413,12 @@ impl Process {
                     .ok_or_else(|| io::Error::other("cannot register the location daemon"))?;
                 mach.install_accounts()
                     .ok_or_else(|| io::Error::other("cannot register the account store"))?;
+                let movies = firmware.clone();
+                mach.install_media_server(
+                    Box::new(move |path| movies.resolve(path).ok()),
+                    std::env::var_os("PQ_MEDIA_TRACE").is_some(),
+                )
+                .ok_or_else(|| io::Error::other("cannot register the media server"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
                     mach.install_offline_configd().ok_or_else(|| {
                         io::Error::other("cannot register the guest configuration store")
@@ -3136,6 +3142,7 @@ impl Process {
             .chain(self.mach.display_deadline())
             .chain(self.mach.status_bar_deadline())
             .chain(self.mach.wifi_deadline())
+            .chain(self.mach.media_deadline())
             .chain(self.input.deadline())
             .chain(self.mach.hid_deadline())
             .chain(self.mach.heading_deadline())
@@ -3162,6 +3169,7 @@ impl Process {
         self.network_online = network_online;
         self.mach.expire_timers();
         self.mach.refresh_display();
+        self.mach.refresh_media();
         self.mach.refresh_wifi(&mut self.cpu.mem, &mut self.vm);
         self.mach
             .refresh_status_bar(&mut self.cpu.mem, &mut self.vm);
