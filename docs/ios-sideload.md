@@ -86,7 +86,9 @@ The app opens to the iOS 6 screen. Tap the gear in the upper right to reach thes
 | Firmware | Shows firmware status and lets you change the firmware. |
 | Report a Problem… | Opens a GitHub issue draft in your browser with the app version, OS version, device model, memory, thermal state, firmware status, and any failure from the previous run. You need a GitHub account to submit it. |
 | Record diagnostic log | Writes a log of each launch on the device: PortQuarry's messages, what iOS 6 apps print, crashes, and the memory use every ten seconds. It keeps the last 10 launches and stays on until you turn it off. |
-| Export Log… | Shares the newest three launch logs and the JIT log as one text file. If PortQuarry closed by itself, open it again and export; the previous launch is included. |
+| Export Log… | Shares the newest three launch logs, the JIT log, and the crash record as one text file. If PortQuarry closed by itself, open it again and export; the previous launch is included. |
+
+PortQuarry always keeps a short crash record on the device, in `Documents/Diagnostics/Crashes`, even while the diagnostic log is off. It notes what PortQuarry was doing and, every 30 seconds, the frame rate and memory use. If PortQuarry stops on a fatal signal, a runtime panic, or an uncaught exception, the record gets the details, and the next launch offers to share the report. If iOS ends PortQuarry without a signal, as it does when memory runs out, the notes of that launch stay in `previous.txt`. Nothing is sent unless you share the file.
 | Discord and Telegram | Opens the project communities for feedback, questions, and release news. |
 
 - [GitHub Issues](https://github.com/atomsprout/portquarry/issues)
