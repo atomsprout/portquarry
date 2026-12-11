@@ -16,6 +16,9 @@ pub enum AudioPath {
     QueueBuffer,
     /// The host finished playing an AudioQueue buffer, recorded as it does.
     QueueBufferPlayed,
+    /// A RemoteIO audio unit's render callback filled a slice, as 16-bit PCM for the host. The ID
+    /// is the unit's handle.
+    RemoteIoRender,
 }
 
 #[derive(Clone, Copy, Debug)]

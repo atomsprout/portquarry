@@ -43,6 +43,9 @@ struct Api {
 impl Api {
     fn load() -> Option<Self> {
         // AAudio is available from API 26. Older Android versions keep running silently.
+        if crate::openal::host_audio_unavailable() {
+            return None;
+        }
         let library = unsafe { Library::new("libaaudio.so") }.ok()?;
         unsafe {
             Some(Self {

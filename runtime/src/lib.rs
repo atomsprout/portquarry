@@ -42,6 +42,8 @@ mod calendar;
 mod process;
 mod process_info;
 mod record_lock;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+mod remote_io;
 mod route_interfaces;
 mod semaphore;
 mod shared_memory;

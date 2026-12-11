@@ -6,8 +6,8 @@ Updated for 0.5.35 (2026-12-10).
 
 ### Audio
 
-- [ ] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. A general RemoteIO render-callback output would fix it.
-- [ ] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device.
+- [x] Where's My Water makes no sound (0.5.33 neither): it plays through FMOD into a RemoteIO AudioUnit (`AudioOutputUnitStart`), which the runtime doesn't emulate. RemoteIO (and Voice-Processing IO) units are now emulated: a guest worker calls the app's render callback on the clock and the host plays the slices; `make remoteio-smoke`. FMOD games now take this path instead of the silent-mixer patch. Check on the phones.
+- [x] AudioQueue has no silent fallback: if the host can't create a queue, the guest gets an error. OpenAL already falls back to a silent device. A queue the host can't open now runs silently on the clock; `PQ_HOST_AUDIO_UNAVAILABLE=1` turns off every host output for checks (`make silent-audio-smoke`, and the second half of `make remoteio-smoke`).
 - [ ] Intro videos (SPY mouse, others) don't play: AVFoundation reports "server connection died" (1102) because there is no media server. The screen stays black until tapped.
 
 ### Checks

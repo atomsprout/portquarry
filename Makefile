@@ -226,6 +226,28 @@ game-audio-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-audio-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-audio $(SPYMOUSE_IPAS)
 
+# Games that play through a RemoteIO audio unit render sound on time, with the host's output and
+# again with none (PQ_HOST_AUDIO_UNAVAILABLE=1). The games aren't in the repository:
+# make remoteio-smoke FIRMWARE_ROOT=... REMOTEIO_IPAS="'.../WheresMyWaterFree-1.0.2.ipa'"
+.PHONY: remoteio-smoke
+remoteio-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(REMOTEIO_IPAS)" || { echo "Set REMOTEIO_IPAS to the .ipa paths, Where's My Water first" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example remoteio-smoke -- \
+		"$(FIRMWARE_ROOT)" build/remoteio $(REMOTEIO_IPAS)
+	PQ_HOST_AUDIO_UNAVAILABLE=1 cargo run --locked --manifest-path mobile/Cargo.toml --release --example remoteio-smoke -- \
+		"$(FIRMWARE_ROOT)" build/remoteio-silent $(REMOTEIO_IPAS)
+
+# With no host audio output at all, SoundProbe's AudioQueue still gets its buffers back on time
+# and its OpenAL and system sounds still finish.
+.PHONY: silent-audio-smoke
+silent-audio-smoke: sound-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	mkdir -p build/sound-probe
+	unzip -qo build/SoundProbe.ipa -d build/sound-probe
+	PQ_HOST_AUDIO_UNAVAILABLE=1 cargo run --locked --manifest-path runtime/Cargo.toml --release --example sound-probe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/sound-probe/Payload/SoundProbe.app
+
 # The status bar of Notes and SpringBoard's lock screen follow the host's battery.
 .PHONY: battery-smoke
 battery-smoke: | build

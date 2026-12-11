@@ -1,13 +1,19 @@
-//! Recycle legacy AudioQueue buffers on the guest clock and play their PCM on Android.
+//! Recycle legacy AudioQueue buffers on the clock. On Android this is the queue: it plays their
+//! PCM and decodes AAC and MP3. Elsewhere it stands in, silently, when the host can't open an
+//! output queue: buffers are still consumed and their callbacks come on time.
 
 #![allow(non_snake_case)]
 
+#[cfg(target_os = "android")]
 use super::android_codec::Decoder;
 use super::{
     Completion, HostBuffer, HostQueue, NativeBuffer, Packet, PropertyListener, BAD_PARAMETER,
     INVALID_PROPERTY, IS_RUNNING, MAGIC_COOKIE, VOLUME,
 };
+#[cfg(target_os = "android")]
 use crate::android_audio::PcmStream;
+#[cfg(not(target_os = "android"))]
+use silent::{Decoder, PcmStream};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_void, CStr};
 use std::ptr;
@@ -622,4 +628,38 @@ pub(super) unsafe fn AudioQueueGetCurrentTime(
         *discontinuity = 0;
     }
     0
+}
+
+/// No output and no decoder: the queue keeps time and plays nothing.
+#[cfg(not(target_os = "android"))]
+mod silent {
+    pub(super) struct PcmStream;
+
+    impl PcmStream {
+        pub(super) fn new(_: bool) -> Self {
+            Self
+        }
+
+        pub(super) fn set_enabled(&mut self, _: bool) {}
+
+        pub(super) fn submit(&mut self, _: &[u8], _: u32, _: u32) -> bool {
+            false
+        }
+    }
+
+    pub(super) enum Decoder {}
+
+    impl Decoder {
+        pub(super) fn open(_: &std::ffi::CStr, _: u32, _: u32, _: &[u8]) -> Option<Self> {
+            None
+        }
+
+        pub(super) fn submit(&mut self, _: &[u8], _: u64) -> bool {
+            match *self {}
+        }
+
+        pub(super) fn drain(&mut self, _: impl FnMut(&[u8], u32, u32)) {
+            match *self {}
+        }
+    }
 }
