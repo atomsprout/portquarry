@@ -19,6 +19,9 @@ pub enum AudioPath {
     /// A RemoteIO audio unit's render callback filled a slice, as 16-bit PCM for the host. The ID
     /// is the unit's handle.
     RemoteIoRender,
+    /// AudioQueueOfflineRender gave the guest decoded PCM, as FMOD decodes its compressed music
+    /// before mixing it. The ID is the queue.
+    QueueOfflineRender,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -26,19 +26,19 @@ const AAC: u32 = u32::from_be_bytes(*b"aac ");
 const MP3: u32 = u32::from_be_bytes(*b".mp3");
 const MAX_INFERRED_PACKETS: usize = 16_384;
 
-struct Format {
-    rate: u32,
+pub(super) struct Format {
+    pub(super) rate: u32,
     id: u32,
     flags: u32,
     bytes_per_packet: u32,
     frames_per_packet: u32,
     bytes_per_frame: u32,
-    channels: u32,
+    pub(super) channels: u32,
     bits: u32,
 }
 
 impl Format {
-    fn read(words: &[u64; 5]) -> Option<Self> {
+    pub(super) fn read(words: &[u64; 5]) -> Option<Self> {
         let rate = f64::from_bits(words[0]);
         let channels = (words[3] >> 32) as u32;
         if !(8_000.0..=96_000.0).contains(&rate) || !matches!(channels, 1 | 2) {
@@ -66,7 +66,7 @@ impl Format {
         })
     }
 
-    fn mime(&self) -> Option<&'static CStr> {
+    pub(super) fn mime(&self) -> Option<&'static CStr> {
         match self.id {
             AAC => Some(c"audio/mp4a-latm"),
             MP3 => Some(c"audio/mpeg"),
@@ -74,7 +74,7 @@ impl Format {
         }
     }
 
-    fn config(&self, cookie: &[u8]) -> Vec<u8> {
+    pub(super) fn config(&self, cookie: &[u8]) -> Vec<u8> {
         if self.id != AAC {
             return Vec::new();
         }
