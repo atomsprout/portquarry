@@ -1,6 +1,6 @@
 # TODO
 
-Updated for 0.5.34 (2026-12-10).
+Updated for 0.5.35 (2026-12-10).
 
 ## Next release
 
@@ -14,6 +14,8 @@ Updated for 0.5.34 (2026-12-10).
 
 - [ ] Angry Birds' garbled Rovio splash (#57) wasn't reproduced on the Mac or the iPhone 14. Ask the reporter for a diagnostic log.
 - [ ] SPY mouse once took PortQuarry itself down on the reporter's phone (#55). Not reproduced; check with 0.5.34 on the phones.
+- [ ] The emulated XPC services (workspace, tcc, distnote, …) answer messages they don't know with `SEND_INVALID_DATA`, and libxpc traps on that, which ends SpringBoard (#64 was one such message). Consider accepting and ignoring well-formed unknown messages.
+- [ ] Per-app containers: check a non-English device (the `.GlobalPreferences.plist` link), and that SpringBoard's launch snapshots behave with the new `Container` key. Checked on the iPhone 14 and Pixel 6 with Flappy Bird and ContainerProbe.
 - [ ] `make game-audio-smoke` once saw no OpenAL effects from SPY mouse 1.1.1 in a four-version run, then passed four times. The taps probably landed while it was loading; make the test wait for the level.
 - [ ] Keyboards with kept data but no check of their own: Zhuyin, Cangjie, Stroke, Japanese Kana, emoji and the European keyboards.
 - [ ] Check Compass headings against a real compass, lying flat and tilted. The Pixel 6 and the iPhone 14 both show a live heading; neither has been compared with a real compass.
@@ -31,6 +33,14 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.5.35
+
+- [x] Removing an app also removes its data. Apps added from 0.5.35 on get their own container (`/var/mobile/Applications/<bundle id>`); apps added before keep the shared home and their saves, and lose only their preferences and caches when removed.
+- [x] Settings → Firmware has a one-tap **Reinstall iOS 6.0…** (iOS and Android); installing firmware on iOS now stops the running guest first and keeps the old copy if the install fails.
+- [x] [#64](https://github.com/atomsprout/portquarry/issues/64): dismissing the Low Battery alert stopped SpringBoard (`unexpected CPU stop Undefined at 0x3564ea38`, a libxpc trap); `make low-battery-smoke`.
+- [x] [#68](https://github.com/atomsprout/portquarry/pull/68) (dreampiggy): VLD4.32 with 128-bit alignment loaded the wrong elements, which striped PNG textures (BeatMaster2012).
+- [x] The iOS app builds for the simulator again.
+
 ## Done in 0.5.34
 
 - [x] [#57](https://github.com/atomsprout/portquarry/issues/57): Flappy Bird fell back to Home. Its OpenAL device failed to open on iOS hosts, and slow phones also hit the launch limit, which counted host time. Guests now always get an OpenAL device (silent if the host has none), and launch and Home limits count guest time.
@@ -43,6 +53,9 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [x] Diagnostic log and Export Log on Android.
 
 ## Waiting on reporters
+
+- [ ] [#67](https://github.com/atomsprout/portquarry/issues/67): no sound in Sonic 1 and Minecraft PE (Minecraft had sound before). Reported against 0.5.33; 0.5.34's OpenAL changes may fix it. We have neither IPA; ask for a retest with a diagnostic log.
+- [ ] [#66](https://github.com/atomsprout/portquarry/issues/66): Sonic 1 and Flappy Bird run slow at a normal frame rate. Flappy Bird looked normal on the Pixel 6 with 0.5.34; ask for a retest and the device model.
 
 - [ ] Moves (user report): "还是闪退" in 0.5.32. Ask for a diagnostic log from Export Log (iOS since 0.5.33, Android since 0.5.34).
 - [ ] [#53](https://github.com/atomsprout/portquarry/issues/53): after Spotlight, icons on a Home screen page turn nearly transparent or swap places. 0.5.33 fixes dropped screen updates after Spotlight and the vanishing page-2 icons; ask for a retest.
