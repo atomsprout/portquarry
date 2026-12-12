@@ -292,6 +292,10 @@ pub struct Process {
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     audio_queues: Option<crate::audio_queue::AudioQueues>,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
+    /// Results of asynchronous I/O requests, by control block, until aio_return collects them.
+    finished_aio: HashMap<u32, Result<u32, u32>>,
+    /// Started without SpringBoard: the app registers as its own system app.
+    standalone: bool,
     can_forward_audio_queues: bool,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     fmod_output: Option<crate::fmod_output::FmodOutput>,
@@ -620,6 +624,8 @@ impl Process {
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             audio_queues: None,
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
+            finished_aio: HashMap::new(),
+            standalone,
             can_forward_audio_queues: crate::audio_queue::AudioQueues::supports(image),
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             fmod_output,
@@ -1733,6 +1739,10 @@ impl Process {
             && self.info.process_name() == b"MobileNotes";
         crate::uikit::install_compositor_routines(&mut self.cpu, optimize_notes);
         pqcpu::native::install_guest_libc(&mut self.cpu);
+        if self.standalone {
+            self.cpu.breaks.insert(UI_APPLICATION_MAIN);
+            self.cpu.mark(UI_APPLICATION_MAIN);
+        }
         if crate::guest_inflate::recognized(&self.cpu.mem) {
             let address = crate::guest_inflate::ENTRY;
             self.cpu.breaks.insert(address);
@@ -1957,7 +1967,14 @@ impl Process {
                         .map(|(requests, _)| requests);
                 }
             }
-            check_deadline(deadline)?;
+            check_deadline(deadline).map_err(|error| {
+                let pc = self.cpu.st.r[15];
+                let waiting = self.scheduler.waiting();
+                io::Error::new(
+                    error.kind(),
+                    format!("{error}; thread {} at {pc:#010x}, waiting:{waiting}; unread:{}", self.scheduler.current.id, self.mach.unread()),
+                )
+            })?;
             self.pump_photo_session(deadline, stderr, trace)?;
             self.pump_calendar_session(deadline, stderr, trace)?;
             if self.parked {
@@ -2223,6 +2240,42 @@ impl Process {
                     self.ui_sounds.dispose(id);
                     self.sound_completions.dispose(id);
                     self.return_from_break(0);
+                    continue;
+                }
+                if address == UI_APPLICATION_MAIN {
+                    // UIApplicationMain reads -RegisterForSystemEvents from the arguments it is
+                    // given, and with it the app runs without SpringBoard. A game that passes
+                    // none (argc 0, or its own list) would wait for a system app and exit.
+                    let [count, list] = [self.cpu.st.r[0], self.cpu.st.r[1]];
+                    let mut names = Vec::new();
+                    for index in 0..count.min(64) {
+                        let name = self.cpu.mem.read32(list.wrapping_add(index * 4)).unwrap_or(0);
+                        names.push(name);
+                    }
+                    let flagged = names.iter().any(|&name| {
+                        bsd::guest_path(&self.cpu.mem, name)
+                            .is_ok_and(|text| text.as_os_str() == "-RegisterForSystemEvents")
+                    });
+                    if !flagged {
+                        let page = self
+                            .vm
+                            .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
+                            .map_err(shared_error)?;
+                        let text = b"PortQuarry\0-RegisterForSystemEvents\0YES\0";
+                        let first = names.first().copied().filter(|&name| name != 0).unwrap_or(page);
+                        let list = page + 64;
+                        let mut bytes = text.to_vec();
+                        bytes.resize(64, 0);
+                        for word in [first, page + 11, page + 36, 0] {
+                            bytes.extend(word.to_le_bytes());
+                        }
+                        if !self.cpu.mem.write_raw(page, &bytes) {
+                            return Err(io::Error::other("cannot write the app's arguments"));
+                        }
+                        self.cpu.st.r[0] = 3;
+                        self.cpu.st.r[1] = list;
+                    }
+                    self.cpu.skip_break = true;
                     continue;
                 }
                 if address == crate::guest_inflate::ENTRY {
@@ -2917,6 +2970,32 @@ impl Process {
                         action = next;
                         result
                     }),
+                // POSIX asynchronous I/O, done at once: by the time aio_read returns, the data
+                // is in the buffer, and aio_error and aio_return report the finished request.
+                // struct aiocb: descriptor, 64-bit offset, buffer, size.
+                318 | 319 => {
+                    let mut block = [0; 5];
+                    if !self.cpu.mem.read_words(args[0], &mut block) {
+                        Err(bsd::EFAULT)
+                    } else {
+                        let [descriptor, low, high, buffer, size] = block;
+                        let result = self.files.positioned_io(
+                            &mut self.cpu.mem,
+                            [descriptor, buffer, size, low, high],
+                            number == 319,
+                        );
+                        self.finished_aio.insert(args[0], result);
+                        Ok(0)
+                    }
+                }
+                317 => match self.finished_aio.get(&args[0]) {
+                    Some(Ok(_)) => Ok(0),
+                    Some(Err(error)) => Ok(*error),
+                    None => Err(bsd::EINVAL),
+                },
+                314 => self.finished_aio.remove(&args[0]).unwrap_or(Err(bsd::EINVAL)),
+                315 => Ok(0), // aio_suspend: every request has finished.
+                316 => Ok(2), // aio_cancel: AIO_ALLDONE.
                 323 if args[..4] == [1, 10, 4, 3] => self.cpu_resource_policy(args[4], args[5]),
                 327 => Ok(0), // Credential changes are not exposed to the guest.
                 328 if args[1] == 6 => {
@@ -3216,7 +3295,14 @@ impl Process {
     ) -> io::Result<bool> {
         let wall_deadline = boundary.deadline();
         loop {
-            check_deadline(wall_deadline)?;
+            check_deadline(wall_deadline).map_err(|error| {
+                let pc = self.cpu.st.r[15];
+                let waiting = self.scheduler.waiting();
+                io::Error::new(
+                    error.kind(),
+                    format!("{error}; thread {} at {pc:#010x}, waiting:{waiting}; unread:{}", self.scheduler.current.id, self.mach.unread()),
+                )
+            })?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
             self.pump_calendar_session(wall_deadline, stderr, trace)?;
             self.resume_waiters();
@@ -3618,6 +3704,9 @@ fn schedule_error(error: u32) -> io::Error {
         "cannot schedule guest thread: Darwin errno {error}"
     ))
 }
+
+/// UIKit's `UIApplicationMain(argc, argv, principal, delegate)` in the 10A403 cache.
+const UI_APPLICATION_MAIN: u32 = 0x34de0ea0;
 
 fn check_deadline(deadline: Option<Instant>) -> io::Result<()> {
     if deadline.is_some_and(|time| Instant::now() >= time) {

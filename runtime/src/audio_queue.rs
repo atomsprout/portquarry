@@ -31,7 +31,8 @@ const HARDWARE_CODEC_POLICY: u32 = u32::from_be_bytes(*b"aqcp");
 const IS_RUNNING: u32 = u32::from_be_bytes(*b"aqrn");
 const VOLUME: u32 = 1;
 const MAX_QUEUES: usize = 32;
-const MAX_BUFFERS: usize = 32;
+/// For one queue. PopCap's music stream allocates 64; the bytes are capped apart.
+const MAX_BUFFERS: usize = 256;
 const MAX_BYTES: u32 = 1024 * 1024;
 const MAX_BUFFER_BYTES: u32 = 32 * 1024 * 1024;
 const BUFFER_HEADER: u32 = 32;

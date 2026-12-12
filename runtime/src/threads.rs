@@ -215,6 +215,36 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
+    /// Where every thread that is not running waits, for a report on a guest that stopped
+    /// making progress: thread, kind of wait, pc and lr.
+    pub(crate) fn waiting(&self) -> String {
+        let mut text = String::new();
+        let mut add = |kind: &str, thread: &Thread, state: &State| {
+            use std::fmt::Write;
+            let _ = write!(text, " {}:{kind}@{:08x}/{:08x}", thread.id, state.r[15], state.r[14]);
+        };
+        self.ready.iter().for_each(|(thread, state)| add("ready", thread, state));
+        self.semaphores.iter().for_each(|(_, thread, state)| add("semaphore", thread, state));
+        self.events.iter().for_each(|(_, thread, state)| add("event", thread, state));
+        self.selections.iter().for_each(|(_, thread, state)| add("select", thread, state));
+        self.sockets.iter().for_each(|(_, thread, state)| add("socket", thread, state));
+        for (receive, thread, state) in &self.mach_waits {
+            add(&format!("mach port {:#x}", receive.port_name()), thread, state);
+        }
+        self.sleeping.iter().for_each(|(_, thread, state)| add("sleep", thread, state));
+        self.file_locks.iter().for_each(|(_, thread, state)| add("file lock", thread, state));
+        for condition in self.conditions.values() {
+            condition.waiters.iter().for_each(|(_, thread, state)| add("condition", thread, state));
+        }
+        for mutex in self.mutexes.values() {
+            mutex.waiters.iter().for_each(|(_, thread, state)| add("mutex", thread, state));
+        }
+        for lock in self.rwlocks.values() {
+            lock.waiters.iter().for_each(|(_, _, thread, state)| add("rwlock", thread, state));
+        }
+        text
+    }
+
     pub(crate) fn new(initial: State) -> Self {
         Self {
             current: Thread {

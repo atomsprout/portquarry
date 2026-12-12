@@ -94,6 +94,12 @@ pub(crate) struct Receive {
     pub(crate) deadline: Option<Instant>,
 }
 
+impl Receive {
+    pub(crate) fn port_name(&self) -> u32 {
+        self.name
+    }
+}
+
 pub(crate) enum MessageResult {
     Complete(u32),
     Pending(Receive),
@@ -572,6 +578,23 @@ impl Mach {
             self.declare_service(service);
         }
         self.owned_prefix = owned_prefix;
+    }
+
+    /// The IDs of the messages nobody has received yet, by service, for a report on a guest
+    /// that stopped making progress.
+    pub(crate) fn unread(&self) -> String {
+        let mut text = String::new();
+        for (name, port) in &self.services {
+            let Some(queue) = self.replies.get(port).filter(|queue| !queue.messages.is_empty()) else {
+                continue;
+            };
+            use std::fmt::Write;
+            let _ = write!(text, " {} ({port:#x}):", String::from_utf8_lossy(name));
+            for message in queue.messages.iter().take(8) {
+                let _ = write!(text, " {}", word(&message.bytes, 20));
+            }
+        }
+        text
     }
 
     pub(crate) fn declare_service(&mut self, name: Vec<u8>) {
