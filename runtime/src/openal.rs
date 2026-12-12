@@ -1176,6 +1176,14 @@ impl PcmOutput {
                 }
                 self.available
                     .extend_from_slice(&reclaimed[..processed as usize]);
+                if self.available.len() == Self::BUFFER_COUNT {
+                    // A stopped source counts newly queued buffers as processed too.
+                    // Return the empty source to INITIAL so two fresh slices can accumulate.
+                    (host.alSourceRewind)(self.source);
+                    if host.error().is_err() {
+                        return false;
+                    }
+                }
             }
             let Some(buffer) = self.available.pop() else {
                 return false;
@@ -1213,6 +1221,38 @@ impl PcmOutput {
 #[cfg(all(test, target_vendor = "apple"))]
 mod shared_context_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a working host OpenAL output device"]
+    fn pcm_restarts_after_underrun() {
+        fn queue_two_slices(stream: &mut PcmStream) {
+            const STEREO_FRAME_BYTES: usize = 2 * std::mem::size_of::<i16>();
+            let slice = [0; 1024 * STEREO_FRAME_BYTES];
+            for _ in 0..2 {
+                assert!(stream.submit(&slice, 24_000, 2));
+            }
+        }
+
+        let mut stream = PcmStream::new(true);
+        queue_two_slices(&mut stream);
+        // Model a launch transition long enough to drain the queue, without a timed sleep.
+        {
+            let output = stream.output.as_ref().unwrap();
+            let _active = output.host.activate().unwrap();
+            unsafe { (output.host.alSourceStop)(output.source) };
+            assert_eq!(output.host.error(), Ok(()));
+        }
+        queue_two_slices(&mut stream);
+        let output = stream.output.as_ref().unwrap();
+        let _active = output.host.activate().unwrap();
+        let mut state = 0;
+        unsafe {
+            (output.host.alGetSourcei)(output.source, PcmOutput::SOURCE_STATE, &mut state);
+        }
+        assert_eq!(output.host.error(), Ok(()));
+        assert_eq!(state, PcmOutput::PLAYING);
+    }
+
     #[test]
     #[ignore = "requires a working host OpenAL output device"]
     fn independent_output_gain_and_lifetime() {
