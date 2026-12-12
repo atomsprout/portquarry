@@ -220,7 +220,13 @@ impl Image {
                 .as_chunks::<12>()
                 .0
                 .iter()
-                .filter(|entry| entry[4] & 0xef == 1 && word(*entry, 8) == 0)
+                // Undefined and external. A prebound executable (2010 and earlier) marks its
+                // imports N_PBUD and keeps the address they were bound to as the value.
+                .filter(|entry| match entry[4] & 0xef {
+                    0x01 => word(*entry, 8) == 0,
+                    0x0d => true,
+                    _ => false,
+                })
                 .filter_map(move |entry| {
                     std::ffi::CStr::from_bytes_until_nul(strings.get(word(entry, 0) as usize..)?)
                         .ok()
