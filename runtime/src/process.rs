@@ -972,16 +972,20 @@ impl Process {
         bundle: &Path,
         managed: Option<(&Path, &Path)>,
     ) -> io::Result<String> {
+        self.install_application_with_data(bundle, managed, |_| Ok(()))
+    }
+
+    pub fn install_application_with_data(
+        &mut self,
+        bundle: &Path,
+        managed: Option<(&Path, &Path)>,
+        initialize: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<String> {
         let firmware = self
             .firmware
             .as_mut()
             .ok_or_else(|| io::Error::other("installing an application requires firmware"))?;
-        let executable = match managed {
-            Some((source, documents)) => {
-                firmware.mount_managed_application(bundle, source, documents)?
-            }
-            None => firmware.mount_application(bundle)?,
-        };
+        let executable = firmware.mount_application_with_data(bundle, managed, initialize)?;
         firmware.reject_duplicate_mount()?;
         let identifier = firmware
             .mounted_application_identifier(&executable)

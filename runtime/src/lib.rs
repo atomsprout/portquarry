@@ -65,6 +65,7 @@ mod xattr;
 
 pub use checkpoint::prepare_photo_device;
 pub use camera::{FRAME_BYTES as CAMERA_FRAME_BYTES, HEIGHT as CAMERA_HEIGHT, WIDTH as CAMERA_WIDTH};
+pub use app_homes::is_application_backup_path;
 pub use firmware::Firmware;
 pub use input::TouchPhase;
 pub use launch_services::prepare_launch_services;
