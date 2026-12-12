@@ -476,10 +476,34 @@ impl Files {
         {
             return Err(EPERM);
         }
-        let original = self.network_sockets.get(&source).ok_or(ENOTSUP)?;
         let destination = (minimum.max(3)..FD_LIMIT)
             .find(|&descriptor| !self.has_descriptor(descriptor))
             .ok_or(EMFILE)?;
+        if let Some(original) = self.descriptors.get(&source) {
+            // A host duplicate shares the file offset, as two Darwin descriptors for one open
+            // file do. Directory streams keep their own position and are not duplicated.
+            if original.directory.is_some() {
+                return Err(ENOTSUP);
+            }
+            let copy = Descriptor {
+                file: original.file.try_clone().map_err(|_| EMFILE)?,
+                directory: None,
+                is_data: original.is_data,
+                writable_volume: original.writable_volume,
+            };
+            let access = self.controls.get(&source).map_or(0, |control| control.access);
+            self.descriptors.insert(destination, copy);
+            self.controls.insert(
+                destination,
+                DescriptorControl {
+                    access,
+                    close_on_exec,
+                    guard: None,
+                },
+            );
+            return Ok(destination);
+        }
+        let original = self.network_sockets.get(&source).ok_or(ENOTSUP)?;
         let mut control = DescriptorControl::from_flags(original.status().get());
         self.network_sockets
             .insert(destination, original.duplicate());
@@ -2727,6 +2751,34 @@ mod tests {
         assert!(memory.read_raw(address + MAX_IO - 2, &mut boundary));
         assert_eq!(&boundary, b"edge");
         assert_eq!(files.read(&mut memory, 3, address, 1), Ok(0));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicated_files_share_one_offset() -> io::Result<()> {
+        let file = tempfile::tempfile()?;
+        assert_eq!(file.write_at(b"abcdef", 0)?, 6);
+        let mut files = Files::default();
+        files.descriptors.insert(
+            3,
+            Descriptor {
+                file,
+                directory: None,
+                is_data: false,
+                writable_volume: false,
+            },
+        );
+        let copy = files.duplicate(3, 0, false).unwrap();
+        assert_ne!(copy, 3);
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, u64::from(PAGE_SIZE), 3));
+        assert_eq!(files.read(&mut memory, 3, 0x1000, 3), Ok(3));
+        assert_eq!(files.read(&mut memory, copy, 0x1000, 3), Ok(3));
+        let mut bytes = [0; 3];
+        assert!(memory.read_raw(0x1000, &mut bytes));
+        assert_eq!(&bytes, b"def");
+        assert_eq!(files.close(3), Ok(0));
+        assert_eq!(files.read(&mut memory, copy, 0x1000, 3), Ok(0));
         Ok(())
     }
 
