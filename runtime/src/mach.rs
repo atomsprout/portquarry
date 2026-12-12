@@ -46,6 +46,7 @@ const CALENDAR_CLOCK_PORT: u32 = 0x11b;
 const IO_MASTER_PORT: u32 = 0x11f;
 const NOTIFY_PORT: u32 = 0x123;
 const HOST_INFO: u32 = 200;
+const HOST_STATISTICS: u32 = 216;
 const HOST_GET_IO_MASTER: u32 = 205;
 const HOST_GET_CLOCK_SERVICE: u32 = 206;
 const TASK_THREADS: u32 = 3402;
@@ -1180,14 +1181,20 @@ impl Mach {
         let body = &request[HEADER_SIZE..];
         let mut reply = vec![0; HEADER_SIZE];
         let mut reply_bits = 18u32 << 8;
-        if route == (HOST_PORT, HOST_INFO) {
+        if route == (HOST_PORT, HOST_INFO) || route == (HOST_PORT, HOST_STATISTICS) {
             if body.len() != 16 {
                 return Err(SEND_INVALID_DATA);
             }
             reply.extend(NDR);
-            let words: &[u32] = match word(body, 8) {
-                1 => &[1, 1, MEMORY_SIZE, 12, 9, 0, 1, 1, 1, 1, MEMORY_SIZE, 0],
-                5 => &[80, 64, 52, 31, 0, 0, 0, 127],
+            let words: &[u32] = match (route.1, word(body, 8)) {
+                (HOST_INFO, 1) => &[1, 1, MEMORY_SIZE, 12, 9, 0, 1, 1, 1, 1, MEMORY_SIZE, 0],
+                (HOST_INFO, 5) => &[80, 64, 52, 31, 0, 0, 0, 127],
+                // HOST_VM_INFO, in pages: free, active, inactive, wired, then counters. Games
+                // read it to choose texture quality, or stop when it fails; a third of the
+                // iPhone 4's 512 MB is free.
+                (HOST_STATISTICS, 2) => &[MEMORY_SIZE / 4096 / 3, MEMORY_SIZE / 4096 / 3, MEMORY_SIZE / 4096 / 6, MEMORY_SIZE / 4096 / 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                // HOST_CPU_LOAD_INFO: user, system, idle and nice ticks.
+                (HOST_STATISTICS, 3) => &[1000, 500, 8500, 0],
                 _ => &[],
             };
             if body[..8] != NDR || words.is_empty() {

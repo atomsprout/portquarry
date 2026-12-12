@@ -2668,6 +2668,7 @@ impl Process {
                 ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 35 => self.files.fchflags(args[0], args[1]),
+                36 => Ok(0), // sync: the host writes the guest's files out itself.
                 39 => Ok(1), // getppid: every app is started by launchd.
                 41 => self.files.duplicate(args[0], 0, false),
                 42 => self.files.pipe().map(|[read, write]| {
