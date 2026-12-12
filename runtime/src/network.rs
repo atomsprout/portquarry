@@ -228,6 +228,41 @@ impl NetworkSocket {
         Ok(0)
     }
 
+    fn check_listener_address(&self) -> Result<(), u32> {
+        if self.socket.kind != Type::STREAM || !matches!(self.socket.family, AF_INET | AF_INET6) {
+            return Err(bsd::EOPNOTSUPP);
+        }
+        // An unbound socket would listen on every interface.
+        let address = self.socket.host.local_addr().map_err(socket_error)?;
+        if !address.as_socket().is_some_and(|address| address.ip().is_loopback()) {
+            return Err(bsd::EOPNOTSUPP);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn listen(&self, backlog: i32) -> Result<u32, u32> {
+        self.check_listener_address()?;
+        self.socket.host.listen(backlog).map_err(socket_error)?;
+        Ok(0)
+    }
+
+    pub(crate) fn accept(&self) -> Result<(Self, Vec<u8>), u32> {
+        self.check_listener_address()?;
+        let (host, peer) = self.socket.host.accept().map_err(socket_error)?;
+        let mut accepted = Self::from_host(
+            host,
+            self.socket.family,
+            self.socket.kind,
+            self.socket.no_sigpipe.get(),
+            false,
+        )?;
+        let state = Rc::get_mut(&mut accepted.socket).expect("new socket");
+        state.status.set(self.socket.status.get());
+        state.offline = self.socket.offline;
+        state.blocked = self.socket.blocked;
+        Ok((accepted, encode_address(&peer)?))
+    }
+
     pub(crate) fn local_address(&self) -> Result<Vec<u8>, u32> {
         if self.socket.family == 1 {
             return Ok(vec![2, 1]);

@@ -5,6 +5,21 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+/// The observer removal in MPMoviePlayerControllerOld's `_tearDownPlayer:` (10A403).
+pub(crate) const LEGACY_PLAYER_TEARDOWN: u32 = 0x36cadd6a;
+pub(crate) const LEGACY_PLAYER_RELEASE_VIEW: u32 = 0x36cadd84;
+
+pub(crate) fn legacy_player_torn_down(memory: &mut pqcpu::mem::Memory, internal: u32) -> bool {
+    // The first teardown clears _videoViewController but keeps the reusable player.
+    // Dealloc tears down again and would remove the player's KVO observers twice.
+    const VIDEO_VIEW_CONTROLLER_IVAR: u32 = 0x3a205230;
+    memory
+        .read32(VIDEO_VIEW_CONTROLLER_IVAR)
+        .ok()
+        .and_then(|offset| internal.checked_add(offset))
+        .is_some_and(|address| matches!(memory.read32(address), Ok(0)))
+}
+
 /// A `moov` atom larger than this is not read; movies in game bundles have small ones.
 const MAX_MOVIE_ATOM: u64 = 16 << 20;
 

@@ -19,7 +19,7 @@ use crate::workspace_snapshot::WorkspaceSnapshot;
 use crate::mach::bridge::{self, Bridge};
 use crate::{calendar, checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
-use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
+use pqcpu::mem::{Fault, Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -1770,6 +1770,8 @@ impl Process {
             self.remote_io = crate::remote_io::RemoteIo::install(&mut self.cpu, &mut self.vm, self.sound_enabled);
         }
         Gles::install(&mut self.cpu);
+        self.cpu.breaks.insert(crate::movie::LEGACY_PLAYER_TEARDOWN);
+        self.cpu.mark(crate::movie::LEGACY_PLAYER_TEARDOWN);
         if self
             .photo_session
             .as_ref()
@@ -1984,7 +1986,7 @@ impl Process {
                     return Err(io::Error::other("no runnable guest thread"));
                 }
             } else {
-                self.resume_waiters();
+                self.resume_waiters()?;
                 self.pump_audio_output();
             }
             let remaining = limit - (self.cpu.executed - start);
@@ -2000,7 +2002,7 @@ impl Process {
             let used = self.cpu.executed - self.slice.1;
             // A break the guest is to run through again belongs to this thread.
             if runnable && used >= slice && !self.cpu.skip_break {
-                self.resume_waiters();
+                self.resume_waiters()?;
                 self.slice.1 = self.cpu.executed;
                 self.switch_thread(Action::Yield, boundary, stderr, trace)?;
                 continue;
@@ -2024,6 +2026,18 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if address == crate::movie::LEGACY_PLAYER_TEARDOWN {
+                    if crate::movie::legacy_player_torn_down(&mut self.cpu.mem, self.cpu.st.r[1]) {
+                        state_reg_write(
+                            &mut self.cpu.st,
+                            REG_PC_INTERWORK,
+                            u64::from(crate::movie::LEGACY_PLAYER_RELEASE_VIEW | 1),
+                        );
+                    } else {
+                        self.cpu.skip_break = true;
+                    }
+                    continue;
+                }
                 if address == lifecycle::APPLICATION_STATE {
                     if let Some(state) = self.uikit_observer.as_ref()
                         .and_then(|observer| observer.lifecycle.application_state(&self.cpu))
@@ -2462,13 +2476,23 @@ impl Process {
                 continue;
             }
             if stop == Stop::Count && quantum < remaining {
-                self.resume_waiters();
+                self.resume_waiters()?;
                 self.slice.1 = self.cpu.executed;
                 self.switch_thread(Action::Yield, boundary, stderr, trace)?;
                 continue;
             }
             if stop != Stop::Svc {
                 let pc = self.cpu.st.r[15];
+                if stop == Stop::Fault
+                    && self.mach
+                        .raise_bad_access(self.scheduler.current.port, self.cpu.st, self.cpu.last_fault)
+                        .is_some()
+                {
+                    if self.switch_thread(Action::WaitException, boundary, stderr, trace)? {
+                        continue;
+                    }
+                    return Err(io::Error::other("no runnable guest thread to handle Mach exception"));
+                }
                 if trace && stop == Stop::Fault {
                     writeln!(
                         stderr,
@@ -2480,22 +2504,27 @@ impl Process {
                     Stop::Count => {
                         io::Error::other(format!("instruction limit reached at {pc:#010x}"))
                     }
-                    Stop::Fault => {
-                        // The caller and the top of the stack tell where a fault in a
-                        // system library came from.
+                    Stop::Fault => guest_fault(
+                        &self.cpu.mem,
+                        self.scheduler.current.id,
+                        self.cpu.st.r,
+                        self.cpu.last_fault,
+                    ),
+                    _ => {
+                        // A trap in a system library (CFRelease of NULL, for one) is the
+                        // caller's doing; the registers and stack tell who that was.
                         let registers = self.cpu.st.r;
-                        let mut stack = [0; 96];
-                        let stack: Vec<_> = if self.cpu.mem.read_raw(registers[13], &mut stack) {
-                            (0..stack.len()).step_by(4).map(|at| word(&stack, at)).collect()
+                        let mut raw = [0; 192];
+                        let stack: Vec<_> = if self.cpu.mem.read_raw(registers[13], &mut raw) {
+                            (0..raw.len()).step_by(4).map(|at| word(&raw, at)).collect()
                         } else {
                             Vec::new()
                         };
                         io::Error::other(format!(
-                            "guest fault at {pc:#010x}: {:?}, thread {}, registers {registers:08x?}, stack {stack:08x?}",
-                            self.cpu.last_fault, self.scheduler.current.id
+                            "unexpected CPU stop {stop:?} at {pc:#010x}, thread {}, registers {registers:08x?}, stack {stack:08x?}",
+                            self.scheduler.current.id
                         ))
                     }
-                    _ => io::Error::other(format!("unexpected CPU stop {stop:?} at {pc:#010x}")),
                 });
             }
             self.check_svc()?;
@@ -2715,7 +2744,9 @@ impl Process {
                     args[..6].try_into().unwrap(),
                     true,
                 ),
-                30 | 404 => self.files.reject_socket_listener(args[0]),
+                30 | 404 => self
+                    .files
+                    .accept(&mut self.cpu.mem, args[..3].try_into().unwrap()),
                 31 | 32 => self.files.socket_name(
                     &mut self.cpu.mem,
                     args[..3].try_into().unwrap(),
@@ -2814,7 +2845,7 @@ impl Process {
                     args[..5].try_into().unwrap(),
                     number == 118,
                 ),
-                106 => self.files.reject_socket_listener(args[0]),
+                106 => self.files.listen(args[0], args[1] as i32),
                 116 => self.gettimeofday(args[0], args[1]),
                 117 => bsd::getrusage(&mut self.cpu.mem, args[0], args[1]),
                 123 => self.files.fchown(args[0], args[1], args[2]),
@@ -3328,7 +3359,7 @@ impl Process {
             })?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
             self.pump_calendar_session(wall_deadline, stderr, trace)?;
-            self.resume_waiters();
+            self.resume_waiters()?;
             self.pump_audio_output();
             if self
                 .scheduler
@@ -3407,7 +3438,7 @@ impl Process {
             .min()
     }
 
-    fn resume_waiters(&mut self) {
+    fn resume_waiters(&mut self) -> io::Result<()> {
         let network_online = self.firmware.as_ref().is_some_and(Firmware::network_online);
         if self.network_online && !network_online {
             self.files.disconnect_guest_network();
@@ -3428,6 +3459,9 @@ impl Process {
         self.scheduler.resume_sleeping();
         self.scheduler
             .resume_mach(&mut self.mach, &mut self.cpu.mem);
+        if let Some((thread, state, fault)) = self.scheduler.resume_exceptions(&mut self.mach) {
+            return Err(guest_fault(&self.cpu.mem, thread.id, state.r, fault));
+        }
         self.scheduler.resume_semaphores(&self.mach);
         self.scheduler.resume_file_locks(&mut self.files);
         self.scheduler.resume_conditions();
@@ -3436,6 +3470,7 @@ impl Process {
             .resume_sockets(&mut self.files, &mut self.cpu.mem);
         self.scheduler
             .resume_events(&mut self.files, &mut self.cpu.mem, &mut self.mach);
+        Ok(())
     }
 
     fn terminate_thread(
@@ -3720,6 +3755,19 @@ fn write_buffer(
         }
     }
     Ok(bytes)
+}
+
+fn guest_fault(memory: &Memory, thread: u32, registers: [u32; 16], fault: Fault) -> io::Error {
+    let pc = registers[15];
+    let mut raw = [0; 96];
+    let stack: Vec<_> = if memory.read_raw(registers[13], &mut raw) {
+        (0..raw.len()).step_by(4).map(|at| word(&raw, at)).collect()
+    } else {
+        Vec::new()
+    };
+    io::Error::other(format!(
+        "guest fault at {pc:#010x}: {fault:?}, thread {thread}, registers {registers:08x?}, stack {stack:08x?}"
+    ))
 }
 
 fn schedule_error(error: u32) -> io::Error {

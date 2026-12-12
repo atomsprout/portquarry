@@ -3,7 +3,7 @@ use crate::events::EventWait;
 use crate::mach::{Mach, Receive, KERN_OPERATION_TIMED_OUT, KERN_TERMINATED, THREAD_PORT};
 use crate::vm::Vm;
 use pqcpu::cpu::{Cpu, State};
-use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
+use pqcpu::mem::{Fault, Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -40,6 +40,7 @@ pub(crate) enum Action {
     WaitSelect(SelectWait),
     WaitSocket(SocketWait),
     WaitMach(Receive),
+    WaitException,
     SleepUntil(Instant),
     WaitLock(u64),
     WaitCondition(u32, ConditionWait),
@@ -206,6 +207,7 @@ pub(crate) struct Scheduler {
     selections: VecDeque<(SelectWait, Thread, State)>,
     sockets: VecDeque<(SocketWait, Thread, State)>,
     mach_waits: VecDeque<(Receive, Thread, State)>,
+    exceptions: Vec<Thread>,
     sleeping: VecDeque<(Instant, Thread, State)>,
     file_locks: VecDeque<(u64, Thread, State)>,
     conditions: HashMap<u32, Condition>,
@@ -264,6 +266,7 @@ impl Scheduler {
             selections: VecDeque::new(),
             sockets: VecDeque::new(),
             mach_waits: VecDeque::new(),
+            exceptions: Vec::new(),
             sleeping: VecDeque::new(),
             file_locks: VecDeque::new(),
             conditions: HashMap::new(),
@@ -415,12 +418,29 @@ impl Scheduler {
         });
     }
 
+    pub(crate) fn resume_exceptions(&mut self, mach: &mut Mach) -> Option<(Thread, State, Fault)> {
+        let mut unhandled = None;
+        self.exceptions.retain(|thread| {
+            let Some((state, fault)) = mach.finish_exception(thread.port) else {
+                return true;
+            };
+            if let Some(fault) = fault {
+                unhandled = Some((*thread, state, fault));
+            } else {
+                self.ready.push_back((*thread, state));
+            }
+            false
+        });
+        unhandled
+    }
+
     pub(crate) fn has_waiters(&self) -> bool {
         !self.semaphores.is_empty()
             || !self.events.is_empty()
             || !self.selections.is_empty()
             || !self.sockets.is_empty()
             || !self.mach_waits.is_empty()
+            || !self.exceptions.is_empty()
             || !self.sleeping.is_empty()
             || !self.file_locks.is_empty()
             || self
@@ -902,6 +922,7 @@ impl Scheduler {
             Action::WaitSelect(wait) => self.selections.push_back((wait, self.current, cpu.st)),
             Action::WaitSocket(wait) => self.sockets.push_back((wait, self.current, cpu.st)),
             Action::WaitMach(wait) => self.mach_waits.push_back((wait, self.current, cpu.st)),
+            Action::WaitException => self.exceptions.push(self.current),
             Action::SleepUntil(deadline) => {
                 self.sleeping.push_back((deadline, self.current, cpu.st))
             }

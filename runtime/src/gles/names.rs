@@ -90,6 +90,8 @@ pub(super) const NAMES: &[(&str, u32)] = &[
     ("glGetBooleanv", 0x36a605ec),
     ("glGetError", 0x36a60640),
     ("glGetFloatv", 0x36a60678),
+    ("glGetFramebufferAttachmentParameteriv", 0x36a62258),
+    ("glGetFramebufferAttachmentParameterivOES", 0x36a6272c),
     ("glGetIntegerv", 0x36a60694),
     ("glGetProgramInfoLog", 0x36a61e70),
     ("glGetProgramiv", 0x36a61df8),

@@ -22,7 +22,8 @@ struct Layout {
 impl Layout {
     fn from_properties(data: &[u8]) -> Option<Self> {
         let end = data.iter().rposition(|&byte| byte != 0)?;
-        let properties = plist::Value::from_reader_xml(&data[..=end])
+        let text = resolve_references(std::str::from_utf8(&data[..=end]).ok()?)?;
+        let properties = plist::Value::from_reader_xml(text.as_bytes())
             .ok()?
             .into_dictionary()?;
         if properties.contains_key("IOSurfacePlaneInfo") {
@@ -55,6 +56,29 @@ impl Layout {
             size,
         })
     }
+}
+
+/// IOKit's serializer writes a number it has written before as `<integer IDREF="n"/>`, pointing
+/// at the `<integer ID="n" ...>` with the value. This puts the value in place of each reference.
+fn resolve_references(text: &str) -> Option<String> {
+    const REFERENCE: &str = "<integer IDREF=\"";
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(REFERENCE) {
+        let (before, tail) = rest.split_at(at);
+        let tail = &tail[REFERENCE.len()..];
+        let (id, after) = tail.split_once("\"/>")?;
+        let definition = format!("<integer ID=\"{id}\"");
+        let defined = &text[text.find(&definition)? + definition.len()..];
+        let value = defined.split_once('>')?.1.split_once("</integer>")?.0;
+        output.push_str(before);
+        output.push_str("<integer>");
+        output.push_str(value);
+        output.push_str("</integer>");
+        rest = after;
+    }
+    output.push_str(rest);
+    Some(output)
 }
 
 struct Surface {

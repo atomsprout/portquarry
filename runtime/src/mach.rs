@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod configd;
 mod sc_helper;
 pub(crate) mod distnote;
+mod exception;
 mod lsd;
 mod media_server;
 mod accounts;
@@ -152,6 +153,8 @@ pub(crate) struct Mach {
     dead_names: HashMap<u32, u32>,
     semaphores: HashMap<u32, u32>,
     threads: BTreeSet<u32>,
+    bad_access_ports: HashMap<u32, (u32, u32)>,
+    exceptions: HashMap<u32, exception::Exception>,
     wide_context: bool,
     notify: Notify,
     pub(crate) keychain: keychain::Keychain,
@@ -209,6 +212,8 @@ impl Mach {
             dead_names: HashMap::new(),
             semaphores: HashMap::new(),
             threads: BTreeSet::from([THREAD_PORT]),
+            bad_access_ports: HashMap::new(),
+            exceptions: HashMap::new(),
             wide_context,
             notify: Notify::new(),
             keychain: keychain::Keychain::default(),
@@ -792,6 +797,7 @@ impl Mach {
 
     pub(crate) fn release_thread_send(&mut self, port: u32) {
         self.threads.remove(&port);
+        self.bad_access_ports.remove(&port);
         self.deallocate_send(TASK_PORT, port);
     }
 
@@ -1182,6 +1188,7 @@ impl Mach {
                     message_id,
                     MACH_PORT_REQUEST_NOTIFICATION | 3413 | 3415 | 3812 | 3814 | 3825 | 3826 | 4811 | 4813
                 )
+            || message_id == 3613 && self.threads.contains(&destination)
             || destination == NOTIFY_PORT && request_bits & 0x80000000 != 0
             || self.iokit.expects_complex(destination, message_id)
             || self.wifi.expects_complex(destination, message_id)
@@ -1404,9 +1411,17 @@ impl Mach {
                 return Err(SEND_INVALID_DATA);
             }
             reply.extend(NDR);
-            if let Some(state) = thread_state(destination)
-                .filter(|_| body[..8] == NDR && word(body, 8) == 1 && word(body, 12) >= 17)
-            {
+            let exception = self.exceptions.get(&destination);
+            let flavor = word(body, 8);
+            let count = word(body, 12);
+            let general = if body[..8] == NDR && flavor == 1 && count >= 17 {
+                exception
+                    .map(|exception| exception.state)
+                    .or_else(|| thread_state(destination))
+            } else {
+                None
+            };
+            if let Some(state) = general {
                 reply.extend(0u32.to_le_bytes());
                 reply.extend(17u32.to_le_bytes());
                 reply.extend(
@@ -1416,12 +1431,47 @@ impl Mach {
                         .chain([state.cpsr()])
                         .flat_map(u32::to_le_bytes),
                 );
+            } else if let Some(state) = self
+                .exception_state(destination)
+                .filter(|_| body[..8] == NDR && flavor == 3 && count >= 3)
+            {
+                reply.extend(0u32.to_le_bytes());
+                reply.extend(3u32.to_le_bytes());
+                reply.extend(state.into_iter().flat_map(u32::to_le_bytes));
             } else {
                 reply.extend(KERN_INVALID_ARGUMENT.to_le_bytes());
             }
+        } else if self.threads.contains(&destination) && message_id == 3604 {
+            reply.extend(NDR);
+            let status = match self.exceptions.get_mut(&destination) {
+                Some(exception)
+                    if body.len() == 84 && body[..8] == NDR
+                        && word(body, 8) == 1 && word(body, 12) == 17 =>
+                {
+                    for (i, register) in exception.state.r.iter_mut().enumerate() {
+                        *register = word(body, 16 + i * 4);
+                    }
+                    exception.state.set_cpsr(word(body, 80));
+                    exception.state.r[15] &= if exception.state.thumb { !1 } else { !3 };
+                    0
+                }
+                _ => KERN_INVALID_ARGUMENT,
+            };
+            reply.extend(status.to_le_bytes());
+        } else if self.threads.contains(&destination) && message_id == 3613 {
+            if body.len() != 36 {
+                return Err(SEND_INVALID_DATA);
+            }
+            reply.extend(NDR);
+            reply.extend(self.set_bad_access_port(destination, body).to_le_bytes());
+        } else if self.threads.contains(&destination) && message_id == 3614 {
+            if body.len() != 12 || body[..8] != NDR {
+                return Err(SEND_INVALID_DATA);
+            }
+            reply_bits |= 0x80000000;
+            self.get_bad_access_port(destination, word(body, 8), &mut reply);
         } else if route == (TASK_PORT, 3413) {
-            // task_set_exception_ports: a crash reporter's handler. Guest faults end the app
-            // in the runtime and never reach a handler, so the port is accepted and dropped.
+            // Crash reporters register task-wide handlers. Only thread-local delivery is emulated.
             if body.len() != 36 {
                 return Err(SEND_INVALID_DATA);
             }

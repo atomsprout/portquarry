@@ -42,7 +42,7 @@ const ENOTDIR: u32 = 20;
 const ENODEV: u32 = 19;
 const ENOTSOCK: u32 = 38;
 const ENOPROTOOPT: u32 = 42;
-const EOPNOTSUPP: u32 = 102;
+pub(crate) const EOPNOTSUPP: u32 = 102;
 pub(crate) const MOBILE_ID: u32 = 501;
 // UUIDv5 of the guest's device model in the URL namespace. Matches the original PortQuarry device.
 const PLATFORM_UUID: [u8; 16] = [
@@ -752,17 +752,30 @@ impl Files {
             .bind(&socket_address(memory, address, size)?)
     }
 
-    pub(crate) fn reject_socket_listener(&self, descriptor: u32) -> BsdResult {
-        if self.local_sockets.contains_key(&descriptor)
-            || self.network_sockets.contains_key(&descriptor)
-        {
-            // Guest sockets cannot become host listeners.
-            Err(EOPNOTSUPP)
-        } else if self.has_descriptor(descriptor) {
-            Err(ENOTSOCK)
-        } else {
-            Err(EBADF)
+    fn listener(&self, descriptor: u32) -> Result<&NetworkSocket, u32> {
+        if self.local_sockets.contains_key(&descriptor) {
+            return Err(EOPNOTSUPP);
         }
+        self.network_socket(descriptor)
+    }
+
+    pub(crate) fn listen(&self, descriptor: u32, backlog: i32) -> BsdResult {
+        self.listener(descriptor)?.listen(backlog)
+    }
+
+    pub(crate) fn accept(
+        &mut self,
+        memory: &mut Memory,
+        [descriptor, address, size]: [u32; 3],
+    ) -> BsdResult {
+        let listener = self.listener(descriptor)?;
+        let descriptor = self.free_descriptor()?;
+        let (socket, peer) = listener.accept()?;
+        write_socket_address(memory, address, size, &peer)?;
+        self.controls
+            .insert(descriptor, DescriptorControl::from_flags(socket.status().get()));
+        self.network_sockets.insert(descriptor, socket);
+        Ok(descriptor)
     }
 
     pub(crate) fn socket_name(
@@ -924,7 +937,7 @@ impl Files {
         }
         let direction = match (call, error) {
             (98 | 409, 36) => WRITABLE,
-            (3 | 396, 35) => READABLE,
+            (3 | 30 | 396 | 404, 35) => READABLE,
             (4 | 397, 35) => WRITABLE,
             (28 | 402, 35) if args[2] & 0x80 == 0 => WRITABLE,
             (29 | 403, 35) if args[3] & 0x80 == 0 => READABLE,
@@ -967,6 +980,7 @@ impl Files {
                 }
             }
             3 | 396 => self.read(memory, descriptor, pointer, count),
+            30 | 404 => self.accept(memory, [descriptor, pointer, count]),
             28 | 402 => self.send_socket_message(memory, wait.args[..3].try_into().unwrap()),
             4 | 397 => {
                 let mut bytes = vec![0; count.min(MAX_IO) as usize];
@@ -1173,12 +1187,29 @@ impl Files {
         if descriptor.directory.is_some() {
             return Err(21); // EISDIR.
         }
-        let mut bytes = vec![0; count.min(MAX_IO) as usize];
-        let count = descriptor.file.read(&mut bytes).map_err(errno)?;
-        if !memory.write_raw(pointer, &bytes[..count]) {
-            return Err(EFAULT);
+        if count > i32::MAX as u32 {
+            return Err(EINVAL);
         }
-        Ok(count as u32)
+        // Copy in bounded chunks so large guest reads can reach EOF in one call.
+        let mut bytes = vec![0; count.min(MAX_IO) as usize];
+        let mut total = 0;
+        while total < count {
+            let wanted = (count - total).min(MAX_IO) as usize;
+            let result = pointer.checked_add(total).ok_or(EFAULT).and_then(|address| {
+                let received = descriptor.file.read(&mut bytes[..wanted]).map_err(errno)?;
+                memory.write_raw(address, &bytes[..received]).then_some(received).ok_or(EFAULT)
+            });
+            let received = match result {
+                Ok(received) => received,
+                Err(_) if total != 0 => break,
+                Err(error) => return Err(error),
+            };
+            total += received as u32;
+            if received < wanted {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     pub(crate) fn is_file_backed(&self, descriptor: u32) -> bool {
@@ -2674,6 +2705,32 @@ mod tests {
     }
 
     #[test]
+    fn regular_file_reads_continue_past_the_scratch_buffer() -> io::Result<()> {
+        let file = tempfile::tempfile()?;
+        assert_eq!(file.write_at(b"edge", u64::from(MAX_IO - 2))?, 4);
+        let mut files = Files::default();
+        files.descriptors.insert(
+            3,
+            Descriptor {
+                file,
+                directory: None,
+                is_data: false,
+                writable_volume: false,
+            },
+        );
+        let mut memory = Memory::new();
+        let address = 0x1000;
+        let count = MAX_IO + PAGE_SIZE;
+        assert!(memory.map(address, u64::from(count), 3));
+        assert_eq!(files.read(&mut memory, 3, address, count), Ok(MAX_IO + 2));
+        let mut boundary = [0; 4];
+        assert!(memory.read_raw(address + MAX_IO - 2, &mut boundary));
+        assert_eq!(&boundary, b"edge");
+        assert_eq!(files.read(&mut memory, 3, address, 1), Ok(0));
+        Ok(())
+    }
+
+    #[test]
     fn absent_acl_leaves_the_buffer_untouched() {
         let mut memory = Memory::new();
         assert!(memory.map(0x1000, u64::from(PAGE_SIZE), 3));
@@ -2690,9 +2747,11 @@ mod tests {
     fn socket_listener_errors_distinguish_invalid_handles() {
         let mut files = Files::default();
         let socket = files.socket(1, 1, 0, crate::network::Reach::Offline).unwrap();
-        assert_eq!(files.reject_socket_listener(u32::MAX), Err(EBADF));
-        assert_eq!(files.reject_socket_listener(1), Err(ENOTSOCK));
-        assert_eq!(files.reject_socket_listener(socket), Err(EOPNOTSUPP));
+        assert_eq!(files.listen(u32::MAX, 1), Err(EBADF));
+        assert_eq!(files.listen(1, 1), Err(ENOTSOCK));
+        assert_eq!(files.listen(socket, 1), Err(EOPNOTSUPP));
+        let tcp = files.socket(AF_INET, 1, 0, crate::network::Reach::Offline).unwrap();
+        assert_eq!(files.listen(tcp, 1), Err(EOPNOTSUPP));
     }
 
     #[test]

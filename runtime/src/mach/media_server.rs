@@ -87,6 +87,7 @@ struct Player {
     callbacks: u32,
     queue: Vec<u64>,
     rate: f32,
+    action_at_end: Option<String>,
 }
 
 struct Item {
@@ -446,7 +447,7 @@ impl Mach {
         server.other_ports.extend(&ports[1..]);
         server.players.insert(
             ports[0],
-            Player { id, client, callbacks, queue: Vec::new(), rate: 0.0 },
+            Player { id, client, callbacks, queue: Vec::new(), rate: 0.0, action_at_end: None },
         );
         if server.trace {
             media_trace!(" player {id} on {:#x} for {client:#x}, callbacks {callbacks:#x}", ports[0]);
@@ -536,6 +537,14 @@ impl Mach {
     }
 
     fn set_media_player_property(&mut self, port: u32, key: &str, value: Option<plist::Value>) {
+        if key == "ActionAtEnd" {
+            // MediaPlayer reads this back when deciding how to finish playback.
+            if let Some(plist::Value::String(action)) = value {
+                let server = self.media_server.as_mut().unwrap();
+                server.players.get_mut(&port).unwrap().action_at_end = Some(action);
+            }
+            return;
+        }
         if key != "Server_Rate" {
             return;
         }
@@ -562,6 +571,7 @@ impl Mach {
         let player = &server.players[&port];
         match key {
             "Server_Rate" | "Rate" => Ok(plist::Value::Real(f64::from(player.rate))),
+            "ActionAtEnd" => player.action_at_end.clone().map(plist::Value::String).ok_or(VALUE_NOT_AVAILABLE),
             _ => Err(VALUE_NOT_AVAILABLE),
         }
     }

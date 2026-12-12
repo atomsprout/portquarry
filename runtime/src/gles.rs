@@ -56,6 +56,7 @@ enum Operation {
     ConnectRenderbuffer,
     ConnectTexture,
     CheckFramebuffer,
+    FramebufferAttachmentParameter,
     RenderbufferStorage,
     RenderbufferStorageMultisample,
     ResolveMultisampleFramebuffer,
@@ -155,6 +156,8 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a626fc, Operation::ConnectTexture),
     (0x36a621ac, Operation::CheckFramebuffer),
     (0x36a626b4, Operation::CheckFramebuffer),
+    (0x36a62258, Operation::FramebufferAttachmentParameter),
+    (0x36a6272c, Operation::FramebufferAttachmentParameter),
     (0x36a620e8, Operation::RenderbufferStorage),
     (0x36a625f0, Operation::RenderbufferStorage),
     (0x36a62114, Operation::RenderbufferParameter),
@@ -971,6 +974,22 @@ impl Context {
             }
             ResolveMultisampleFramebuffer => {
                 if !multisample::resolve(host)? {
+                    return Ok(self.reject());
+                }
+            }
+            FramebufferAttachmentParameter => {
+                let mut value = 0;
+                fbo!(
+                    host,
+                    c"glGetFramebufferAttachmentParameterivEXT",
+                    c"glGetFramebufferAttachmentParameterivOES",
+                    (u32, u32, u32, *mut i32),
+                    a,
+                    b,
+                    c,
+                    &mut value
+                );
+                if memory.write32(d, value as u32).is_err() {
                     return Ok(self.reject());
                 }
             }

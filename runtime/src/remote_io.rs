@@ -33,6 +33,33 @@ const INITIALIZE: u32 = 0x37682188;
 const UNINITIALIZE: u32 = 0x37683e4c;
 const SET_PROPERTY: u32 = 0x376809d8;
 const GET_PROPERTY: u32 = 0x376812e8;
+/// kAudioUnitProperty_ClassInfo.
+const CLASS_INFO: u32 = 0;
+/// Where in the page `class_info_code` is.
+const CLASS_INFO_CODE: u32 = 16;
+
+/// Thumb code that stores a new empty CFMutableDictionary at the address in r0 and returns 0:
+/// `*r0 = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+/// &kCFTypeDictionaryValueCallBacks)`, with the addresses of the 10A403 CoreFoundation.
+fn class_info_code() -> Vec<u8> {
+    let code: [u16; 12] = [
+        0xb510, // push {r4, lr}
+        0x4604, // mov r4, r0
+        0x2000, // movs r0, #0
+        0x2100, // movs r1, #0
+        0x4a03, // ldr r2, [pc, #12]
+        0x4b04, // ldr r3, [pc, #16]
+        0xf8df, 0xc010, // ldr.w r12, [pc, #16]
+        0x47e0, // blx r12
+        0x6020, // str r0, [r4]
+        0x2000, // movs r0, #0
+        0xbd10, // pop {r4, pc}
+    ];
+    code.iter()
+        .flat_map(|half| half.to_le_bytes())
+        .chain([0x3997c8d8u32, 0x3997c908, 0x321971d8 | 1].iter().flat_map(|word| word.to_le_bytes()))
+        .collect()
+}
 const GET_PROPERTY_INFO: u32 = 0x3779efc0;
 const ADD_PROPERTY_LISTENER: u32 = 0x3779f01c;
 const REMOVE_PROPERTY_LISTENER: u32 = 0x3779f078;
@@ -252,7 +279,9 @@ impl RemoteIo {
     pub(crate) fn install(cpu: &mut Cpu, vm: &mut Vm, enabled: bool) -> Option<Self> {
         let page = vm.allocate(&mut cpu.mem, PAGE_SIZE, (PROT_R | PROT_W) as u32).ok()?;
         // Two Thumb NOPs: the worker's entry and where the callbacks return to.
-        if !cpu.mem.write_raw(page, &[0, 0xbf, 0, 0xbf]) || !cpu.mem.protect(page, u64::from(PAGE_SIZE), 5) {
+        if !cpu.mem.write_raw(page, &[0, 0xbf, 0, 0xbf])
+            || !cpu.mem.write_raw(page + CLASS_INFO_CODE, &class_info_code())
+            || !cpu.mem.protect(page, u64::from(PAGE_SIZE), 5) {
             let _ = vm.deallocate(&mut cpu.mem, page, PAGE_SIZE);
             return None;
         }
@@ -361,6 +390,22 @@ impl RemoteIo {
                 let (Some(data), Some(size_at)) = (data, size) else {
                     return Some(Stop::Return(BAD_PARAMETER as u32));
                 };
+                if second == CLASS_INFO {
+                    // kAudioUnitProperty_ClassInfo is a dictionary the caller releases, so
+                    // the guest makes one: an empty one, RemoteIO has no state to save.
+                    if read_word(&cpu.mem, size_at).is_none_or(|room| room < 4)
+                        || !write_words(&mut cpu.mem, size_at, &[4])
+                    {
+                        return Some(Stop::Return(BAD_PARAMETER as u32));
+                    }
+                    cpu.st.r[0] = data;
+                    state_reg_write(
+                        &mut cpu.st,
+                        REG_PC_INTERWORK,
+                        u64::from((self.page + CLASS_INFO_CODE) | 1),
+                    );
+                    return Some(Stop::Continue);
+                }
                 let value = match self.units[&first].property(second, third, fourth) {
                     Ok(value) => value,
                     Err(error) => return Some(Stop::Return(error as u32)),
