@@ -36,6 +36,14 @@ const CONTAINER_DIRECTORIES: [&str; 5] =
 /// linked to /var/mobile's copies as in iOS 6 containers.
 const LINKED_PREFERENCES: [&str; 2] = [".GlobalPreferences.plist", "com.apple.PeoplePicker.plist"];
 
+/// Paths relative to an IPA's Container that belong to the app, excluding device links.
+pub fn is_application_backup_path(path: &Path) -> bool {
+    if let Ok(preference) = path.strip_prefix("Library/Preferences") {
+        return !LINKED_PREFERENCES.iter().any(|name| preference.starts_with(name));
+    }
+    path.starts_with("Documents") || path.starts_with("Library")
+}
+
 pub(crate) struct ApplicationHomes {
     volume: PathBuf,
     /// No registry yet: apps mounted now were installed before containers.
@@ -78,24 +86,36 @@ impl ApplicationHomes {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn register(&mut self, identifier: &str, source: Option<&Path>) -> io::Result<()> {
+        self.register_with_data(identifier, source, |_| Ok(()))
+    }
+
     /// Records an application the host mounted, and gives it a container unless it keeps the
     /// shared home. `source` is its imported file, relative to the host's documents.
-    pub(crate) fn register(&mut self, identifier: &str, source: Option<&Path>) -> io::Result<()> {
+    pub(crate) fn register_with_data(
+        &mut self,
+        identifier: &str,
+        source: Option<&Path>,
+        initialize: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut changed = false;
+        if let Some(name) = container_name(identifier) {
+            if !self.shared.contains(identifier) {
+                if self.has_container(name) {
+                    self.ensure_container(name)?;
+                } else if self.adopting {
+                    self.shared.insert(identifier.to_owned());
+                    changed = true;
+                } else {
+                    self.initialize_container(name, initialize)?;
+                }
+            }
+        }
         if let Some(source) = source.filter(|source| relative_path(source)) {
             if self.sources.get(identifier).map(PathBuf::as_path) != Some(source) {
                 self.sources.insert(identifier.to_owned(), source.to_owned());
                 changed = true;
-            }
-        }
-        if let Some(name) = container_name(identifier) {
-            if !self.shared.contains(identifier) {
-                if self.adopting && !self.has_container(name) {
-                    self.shared.insert(identifier.to_owned());
-                    changed = true;
-                } else {
-                    self.create_container(name)?;
-                }
             }
         }
         if changed && !self.adopting {
@@ -125,7 +145,7 @@ impl ApplicationHomes {
         let Some(home) = self.container(identifier) else {
             return Ok(None);
         };
-        self.create_container(container_name(identifier).unwrap())?;
+        self.ensure_container(container_name(identifier).unwrap())?;
         Ok(Some(home))
     }
 
@@ -189,24 +209,53 @@ impl ApplicationHomes {
             .is_ok_and(|entry| entry.is_dir())
     }
 
-    fn create_container(&self, name: &str) -> io::Result<()> {
-        let container = Path::new(CONTAINERS).join(name);
+    fn create_container_parent(&self) -> io::Result<()> {
         for directory in ["mobile", "mobile/Library", CONTAINERS] {
             self.create_directory(Path::new(directory))?;
         }
+        Ok(())
+    }
+
+    /// Publish only a complete home. A failed restore must be retryable.
+    fn initialize_container(
+        &self,
+        name: &str,
+        initialize: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.create_container_parent()?;
+        let destination = self.inside(&Path::new(CONTAINERS).join(name))?;
+        let staging = tempfile::tempdir_in(destination.parent().unwrap())?;
+        initialize(staging.path())?;
+        let relative = staging.path().strip_prefix(&self.volume).unwrap();
+        self.populate_container(relative, true)?;
+        fs::rename(staging.path(), destination)
+    }
+
+    fn ensure_container(&self, name: &str) -> io::Result<()> {
+        self.create_container_parent()?;
+        let container = Path::new(CONTAINERS).join(name);
         self.create_directory(&container)?;
+        self.populate_container(&container, false)
+    }
+
+    fn populate_container(&self, container: &Path, fresh: bool) -> io::Result<()> {
         for directory in CONTAINER_DIRECTORIES {
             self.create_directory(&container.join(directory))?;
         }
         let preferences = container.join("Library/Preferences");
         for name in LINKED_PREFERENCES {
             let link = self.inside(&preferences.join(name))?;
-            if link.symlink_metadata().is_err() {
-                // From Library/Preferences in the container up to /var/mobile.
-                match symlink(Path::new("../../../../Library/Preferences").join(name), &link) {
-                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            // Backups may store the original device's links as ordinary files.
+            if fresh {
+                match fs::remove_file(&link) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                     _ => (),
                 }
+            }
+            // From Library/Preferences in the container up to /var/mobile.
+            match symlink(Path::new("../../../../Library/Preferences").join(name), &link) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => (),
             }
         }
         Ok(())
@@ -384,6 +433,45 @@ mod tests {
     }
 
     #[test]
+    fn only_a_new_home_restores_the_backup_and_failed_imports_can_retry() -> io::Result<()> {
+        let (_scratch, volume) = volume()?;
+        ApplicationHomes::initialize(&volume)?;
+        let mut homes = ApplicationHomes::open(&volume)?;
+        let container = volume.join("mobile/Applications").join(GAME);
+        let device = volume.join("mobile/Library/Preferences/.GlobalPreferences.plist");
+        fs::write(&device, b"device")?;
+        let restore = |home: &Path| {
+            fs::create_dir(home.join("Documents"))?;
+            fs::write(home.join("Documents/save"), b"original")?;
+            fs::create_dir_all(home.join("Library/Preferences"))?;
+            fs::write(home.join("Library/Preferences/.GlobalPreferences.plist"), b"foreign")
+        };
+        let failed = homes.register_with_data(GAME, None, |home| {
+            restore(home)?;
+            Err(io::Error::other("incomplete backup"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_dir(container.parent().unwrap())?.count(), 0);
+        homes.register_with_data(GAME, None, restore)?;
+        let global = container.join("Library/Preferences/.GlobalPreferences.plist");
+        assert!(global.is_symlink());
+        assert_eq!(fs::read(global)?, b"device");
+        let save = container.join("Documents/save");
+        assert_eq!(fs::read(&save)?, b"original");
+        fs::write(&save, b"progress")?;
+        let mut homes = ApplicationHomes::open(&volume)?;
+        homes.register_with_data(GAME, None, |_| panic!("restoring twice"))?;
+        assert_eq!(fs::read(&save)?, b"progress");
+        fs::remove_file(&save)?;
+        homes.register_with_data(GAME, None, restore)?;
+        assert!(!save.exists());
+        homes.remove(GAME)?;
+        homes.register_with_data(GAME, None, restore)?;
+        assert_eq!(fs::read(save)?, b"original");
+        Ok(())
+    }
+
+    #[test]
     fn applications_from_before_containers_keep_the_shared_home() -> io::Result<()> {
         let (_scratch, volume) = volume()?;
         let shared = volume.join("mobile");
@@ -393,7 +481,7 @@ mod tests {
         fs::write(shared.join("Library/Preferences/com.example.other.plist"), b"other")?;
 
         let mut homes = ApplicationHomes::open(&volume)?;
-        homes.register(GAME, Some(Path::new("Game.ipa")))?;
+        homes.register_with_data(GAME, Some(Path::new("Game.ipa")), |_| panic!("shared home"))?;
         assert!(!volume.join(REGISTRY).exists(), "recorded before all apps were mounted");
         homes.finish_adoption()?;
         homes.register("com.example.new", None)?;

@@ -61,6 +61,7 @@ struct MountedBundle {
 #[derive(Clone)]
 struct ManagedApplication {
     source: PathBuf,
+    relative: PathBuf,
     device: u64,
     inode: u64,
 }
@@ -81,6 +82,7 @@ impl ManagedApplication {
             return None;
         }
         Some(Self {
+            relative: source.strip_prefix(documents).ok()?.to_owned(),
             source,
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -331,6 +333,17 @@ impl Firmware {
     }
 
     pub fn mount_application(&mut self, bundle: &Path) -> io::Result<PathBuf> {
+        self.mount_application_with_data(bundle, None, |_| Ok(()))
+    }
+
+    /// Initialize a new private home before mounting. The initializer receives an empty
+    /// staging directory and must only write regular files and directories beneath it.
+    pub fn mount_application_with_data(
+        &mut self,
+        bundle: &Path,
+        managed: Option<(&Path, &Path)>,
+        initialize: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -370,16 +383,19 @@ impl Firmware {
             ));
         }
         let program = guest_root.join(executable);
+        let removable = managed
+            .and_then(|(source, documents)| ManagedApplication::from_source(source, documents));
         if !self.bundles.iter().any(|bundle| bundle.identifier == identifier) {
             if let Some(data) = &self.data {
-                data.applications.borrow_mut().register(identifier, None)?;
+                let source = removable.as_ref().map(|app| app.relative.as_path());
+                data.applications.borrow_mut().register_with_data(identifier, source, initialize)?;
             }
         }
         self.bundles.push(MountedBundle {
             guest_root,
             host_root,
             identifier: identifier.to_owned(),
-            removable: None,
+            removable,
         });
         Ok(program)
     }
@@ -433,18 +449,7 @@ impl Firmware {
         source: &Path,
         documents: &Path,
     ) -> io::Result<PathBuf> {
-        let executable = self.mount_application(bundle)?;
-        let managed = ManagedApplication::from_source(source, documents);
-        let identifier = &self.bundles.last().unwrap().identifier;
-        let first = self.bundles.iter().filter(|bundle| &bundle.identifier == identifier).count() == 1;
-        if let (Some(data), Some(managed), true) = (&self.data, &managed, first) {
-            let documents = documents.canonicalize()?;
-            if let Ok(relative) = managed.source.strip_prefix(&documents) {
-                data.applications.borrow_mut().register(identifier, Some(relative))?;
-            }
-        }
-        self.bundles.last_mut().unwrap().removable = managed;
-        Ok(executable)
+        self.mount_application_with_data(bundle, Some((source, documents)), |_| Ok(()))
     }
 
     /// The host has mounted all the applications it has. On data from before application

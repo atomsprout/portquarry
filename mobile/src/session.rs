@@ -175,8 +175,8 @@ impl GuestSession {
         network: bool,
     ) -> io::Result<Self> {
         let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
-        let (directory, bundle) = crate::bundle::unpack_file(archive, scratch)?;
-        let executable = firmware.mount_application(&bundle)?;
+        let (directory, bundle, backup) = crate::bundle::unpack_file(archive, scratch)?;
+        let executable = firmware.mount_application_with_data(&bundle, None, |home| backup.restore(home))?;
         Self::launch_application(firmware, &executable, Some(directory), false)
     }
 
@@ -200,22 +200,30 @@ impl GuestSession {
         )
     }
 
+    fn unpack_application(
+        application: &Path,
+        scratch: &Path,
+    ) -> io::Result<(Option<TempDir>, PathBuf, impl FnOnce(&Path) -> io::Result<()>)> {
+        let (directory, bundle, backup) = if application.is_dir() {
+            (None, application.to_owned(), None)
+        } else {
+            let (directory, bundle, backup) = crate::bundle::unpack(application, scratch)?;
+            (Some(directory), bundle, Some(backup))
+        };
+        Ok((directory, bundle, move |home: &Path| {
+            backup.map_or(Ok(()), |backup| backup.restore(home))
+        }))
+    }
+
     fn mount_application(
         firmware: &mut Firmware,
         application: &Path,
         scratch: &Path,
         documents: Option<&Path>,
     ) -> io::Result<(PathBuf, Option<TempDir>)> {
-        let (unpacked, bundle) = if application.is_dir() {
-            (None, application.to_owned())
-        } else {
-            let (unpacked, bundle) = crate::bundle::unpack(application, scratch)?;
-            (Some(unpacked), bundle)
-        };
-        let executable = match documents {
-            Some(documents) => firmware.mount_managed_application(&bundle, application, documents)?,
-            None => firmware.mount_application(&bundle)?,
-        };
+        let (unpacked, bundle, initialize) = Self::unpack_application(application, scratch)?;
+        let managed = documents.map(|documents| (application, documents));
+        let executable = firmware.mount_application_with_data(&bundle, managed, initialize)?;
         Ok((executable, unpacked))
     }
 
@@ -470,14 +478,9 @@ impl GuestSession {
         if !self.home {
             return Err(io::Error::other("applications can only be added to the Home screen"));
         }
-        let (unpacked, bundle) = if application.is_dir() {
-            (None, application.to_owned())
-        } else {
-            let (unpacked, bundle) = crate::bundle::unpack(application, scratch)?;
-            (Some(unpacked), bundle)
-        };
+        let (unpacked, bundle, initialize) = Self::unpack_application(application, scratch)?;
         let managed = documents.map(|documents| (application, documents));
-        let identifier = self.process.install_application(&bundle, managed)?;
+        let identifier = self.process.install_application_with_data(&bundle, managed, initialize)?;
         self._bundles.extend(unpacked);
         Ok(identifier)
     }
