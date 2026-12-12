@@ -38,6 +38,7 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 
 - `make ipa-check` says which .ipa files can run (iOS 6 or lower, ARMv7/ARMv6, decrypted); `make game-survey` opens each app afresh on the Mac and writes `build/game-survey/report.md`. See `docs/game-survey.md`, which also lists about 100 candidate games. The 17 packages on hand: 11 running, 5 still picture (menus, an age prompt), 1 test failure.
 - [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only; find which draw state triggers it so the game can be surveyed.
+- [ ] Temple Run 1.6 in the survey: the start screen shows the temple gate with no title or menu over it for 60 s; a tap starts a normal run. Compare with a phone to see whether an overlay is missing on the Mac.
 - [ ] Waiting for more packages from the owner; we do not download games ourselves.
 
 ### Plan: survey 100 games

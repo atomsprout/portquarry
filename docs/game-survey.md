@@ -55,8 +55,10 @@ Each app's folder also has `early.png` (20 s in), `guest.log` (what iOS 6 and th
 
 On 2026-12-11 the 17 packages we have were surveyed with PortQuarry 0.6.0 on a Mac: 11 running, 5 still picture, none blank, none quit, 1 test failure.
 
-- Still pictures, all as expected: Fruit Ninja Lite, Temple Run, Tekken Bowl and Minecraft PE 0.3.3 wait on a menu without animation, and Shark Dash asks for the player's age with the keyboard up.
+- Still pictures, looked at one by one. As expected: Minecraft PE 0.3.3 and Tekken Bowl wait on a menu without animation, Fruit Ninja Lite shows "ensure you have an active Internet connection to view the trailer" with a Continue sign (the survey has no network), and Shark Dash asks for the player's age with the keyboard up.
+- Temple Run 1.6 is open: its start screen shows the temple gate but no title or menu on top of it. The game itself is fine: after the taps the run starts with score, coins and pause button drawn. Whether the title is missing or this version shows none has to be compared on a phone.
 - Dungeon Hunter 3 1.4.0 ended the run with an abort inside macOS's own OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor`, from `glDrawArrays`). This is the Mac's OpenGL-on-Metal layer and does not happen on phones, where the game has been played; on the Mac the game cannot be surveyed until the draw that triggers it is found.
+- Added the same day: 乐动达人 (BeatMaster) 1.0.11: running, menu drawn with Chinese text right and loading spinners turning for song covers it cannot fetch; no sound on the menu.
 - Flappy Bird and BuzzBee played no sound, which is right: both are silent until the first tap.
 
 ## Candidates
