@@ -366,6 +366,7 @@ struct UIKitObserver {
     lifecycle: Lifecycle,
     saving_preferences: Option<State>,
     preferences_dirty: bool,
+    gl_overlay_context: u32,
 }
 
 impl Process {
@@ -1577,6 +1578,7 @@ impl Process {
                 lifecycle: Lifecycle::default(),
                 saving_preferences: None,
                 preferences_dirty: false,
+                gl_overlay_context: 0,
             });
             let main_run_loop = address + crate::uikit::MAIN_RUN_LOOP;
             self.cpu.breaks.insert(main_run_loop);
@@ -2120,46 +2122,62 @@ impl Process {
                         continue;
                     }
                 }
-                if let Some(observer) = self.uikit_observer.as_ref().filter(|observer| {
-                    self.capture_all_windows()
-                        && address == observer.address + crate::uikit::FIRST_WINDOW
-                }) {
-                    if self.gles.latest_frame().is_some() {
-                        // The backmost window usually holds the GL drawable, whose pixels come
-                        // from the host framebuffer; UIKit supplies the windows above it. Every
-                        // window stops at WINDOW_LAYER, which leaves out the backmost one while
-                        // it holds the drawable.
-                        let layer = observer.address + crate::uikit::WINDOW_LAYER;
-                        if self.cpu.breaks.insert(layer) {
-                            self.cpu.mark(layer);
+                if address == crate::uikit::LAYER_FOREGROUND {
+                    self.cpu.skip_break = true;
+                    if self.scheduler.current.id == 1
+                        && self.cpu.st.r[0] == self.gles.drawable_layer()
+                    {
+                        if let Some(observer) = self.uikit_observer.as_ref().filter(|observer| {
+                            observer.gl_overlay_context != 0
+                                && self.cpu.st.r[2] == observer.gl_overlay_context
+                        }) {
+                            // Cut out the drawable in layer order so views above it can
+                            // share its window and the host GL frame can show underneath.
+                            self.cpu.st.r[15] = observer.address + crate::uikit::CLEAR_DRAWABLE;
+                            self.cpu.skip_break = false;
                         }
-                        self.cpu.st.r[7] = 0; // The `movs r7, #0` at FIRST_WINDOW.
-                        self.cpu.st.r[15] = observer.address + crate::uikit::NEXT_WINDOW;
-                    } else {
-                        self.cpu.skip_break = true;
                     }
                     continue;
                 }
-                if let Some(observer) = self.uikit_observer.as_ref().filter(|observer| {
-                    self.capture_all_windows()
-                        && address == observer.address + crate::uikit::WINDOW_LAYER
-                }) {
-                    let window = self.cpu.st.r[0];
-                    if self.gles.latest_frame().is_some()
-                        && self.cpu.st.r[7] == 0
-                        && crate::uikit::window_contains_layer(&self.cpu, window, self.gles.drawable_layer())
-                    {
-                        // Once a full-screen modal view has replaced the GL view, as Minecraft
-                        // PE's settings do, the backmost window is drawn like the others.
-                        self.cpu.st.r[15] = observer.address + crate::uikit::ADVANCE_WINDOW;
-                    } else if self.gles.latest_frame().is_some() {
-                        self.cpu.st.r[1] = self.cpu.st.r[6];
-                        self.cpu.st.r[14] = (observer.address + crate::uikit::ADVANCE_WINDOW) | 1;
-                        self.cpu.st.r[15] = observer.address + crate::uikit::RENDER_WINDOW;
-                    } else {
-                        self.cpu.skip_break = true;
+                if let Some(observer) = &mut self.uikit_observer {
+                    use crate::uikit::{
+                        ADVANCE_WINDOW, FIRST_WINDOW, LAYER_FOREGROUND, RENDER_WINDOW,
+                        WINDOW_LAYER, WINDOWS_RENDERED,
+                    };
+                    match address.wrapping_sub(observer.address) {
+                        FIRST_WINDOW => {
+                            if self.gles.latest_frame().is_some() {
+                                observer.gl_overlay_context = self.cpu.st.r[6];
+                                for hook in [
+                                    observer.address + WINDOW_LAYER,
+                                    observer.address + WINDOWS_RENDERED,
+                                    LAYER_FOREGROUND,
+                                ] {
+                                    if self.cpu.breaks.insert(hook) {
+                                        self.cpu.mark(hook);
+                                    }
+                                }
+                            }
+                            self.cpu.skip_break = true;
+                            continue;
+                        }
+                        WINDOW_LAYER => {
+                            if observer.gl_overlay_context != 0 {
+                                self.cpu.st.r[1] = observer.gl_overlay_context;
+                                self.cpu.st.r[14] = (observer.address + ADVANCE_WINDOW) | 1;
+                                self.cpu.st.r[15] = observer.address + RENDER_WINDOW;
+                            } else {
+                                self.cpu.skip_break = true;
+                            }
+                            continue;
+                        }
+                        WINDOWS_RENDERED => {
+                            observer.gl_overlay_context = 0;
+                            self.cpu.skip_break = true;
+                            continue;
+                        }
+                        _ => {}
                     }
-                    continue;
                 }
                 #[cfg(target_os = "android")]
                 if address == crate::workspace_snapshot::HOME_DEFERRED_EVENT {

@@ -23,6 +23,7 @@ const BGRA: u32 = 0x80e1;
 const UNSIGNED_BYTE: u32 = 0x1401;
 const FIXED: u32 = 0x140c;
 const MAX_TRANSFER: usize = 16 * 1024 * 1024;
+const MAX_TEXTURE_UPLOAD: usize = 4096 * 4096 * 4;
 const INVALID_OPERATION: u32 = 0x0502;
 const TEXTURE0: u32 = 0x84c0;
 const CLIENT_TEXTURE_UNITS: usize = 8;
@@ -249,6 +250,7 @@ pub(crate) struct Gles {
     contexts: HashMap<u32, Context>,
     sharegroups: HashMap<u32, Sharegroup>,
     share_calls: shared::Calls,
+    video: video::Objects,
     current: HashMap<u32, u32>,
     drawable_queries: drawable::Queries,
     frame: Option<DisplayFrame>,
@@ -302,6 +304,10 @@ impl Gles {
             .chain(geometry::HOOKS)
             .chain(fixed::HOOKS)
         {
+            cpu.breaks.insert(address);
+            cpu.mark(address);
+        }
+        for &(address, _, _) in video::HOOKS {
             cpu.breaks.insert(address);
             cpu.mark(address);
         }
@@ -372,6 +378,7 @@ impl Gles {
                 }
                 Result::Allocated(_) => Ok(Some(0)),
                 Result::Return(value) => Ok(Some(value)),
+                Result::Video(pending) => self.finish_video_call(cpu, vm, thread, pending, value),
                 Result::Continue => {
                     cpu.skip_break = true;
                     Ok(None)
@@ -395,6 +402,15 @@ impl Gles {
             }
             let host = self.hosts[context.host_index].as_ref().unwrap();
             return Ok(Some(u32::from(context.allocate_drawable(host, layout)?)));
+        }
+        if let Some(&(_, operation, _)) = video::HOOKS
+            .iter()
+            .find(|&&(address, _, _)| address == cpu.st.r[15])
+        {
+            if trace_calls() {
+                *self.counts.entry(cpu.st.r[15]).or_default() += 1;
+            }
+            return self.call_video(cpu, vm, thread, operation);
         }
         let Some((_, operation)) = HOOKS
             .iter()
@@ -650,7 +666,7 @@ impl Gles {
                     };
                     let strings = &mut self.strings[context.host_index];
                     if strings[0] == 0 {
-                        *strings = strings_for_api(context.host_index, &mut cpu.mem, vm)?;
+                        *strings = strings_for_api(context.host_index, host, &mut cpu.mem, vm)?;
                     }
                     strings[index]
                 } else {
@@ -678,25 +694,24 @@ pub(crate) fn untranslated_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) 
     missing
 }
 
-fn strings_for_api(index: usize, memory: &mut Memory, vm: &mut Vm) -> io::Result<[u32; 5]> {
-    let (version, extensions, shader): (&[u8], &[u8], &[u8]) = if index == 0 {
-        (
-            b"OpenGL ES-CM 1.1\0",
-            b"GL_OES_framebuffer_object GL_OES_vertex_array_object GL_IMG_texture_compression_pvrtc\0",
-            b"\0",
-        )
+fn strings_for_api(index: usize, host: &Host, memory: &mut Memory, vm: &mut Vm) -> io::Result<[u32; 5]> {
+    let mut extensions = b"GL_IMG_texture_compression_pvrtc GL_OES_compressed_paletted_texture".to_vec();
+    let (version, shader): (&[u8], &[u8]) = if index == 0 {
+        // BGRA uploads are converted to RGBA. Cocos2d also checks the Apple name for NPOT.
+        extensions.extend_from_slice(b" GL_OES_framebuffer_object GL_OES_vertex_array_object GL_APPLE_texture_format_BGRA8888");
+        if host.supports_npot() {
+            extensions.extend_from_slice(b" GL_APPLE_texture_2D_limited_npot");
+        }
+        (b"OpenGL ES-CM 1.1\0", b"\0")
     } else {
-        (
-            b"OpenGL ES 2.0\0",
-            b"GL_IMG_texture_compression_pvrtc\0",
-            b"OpenGL ES GLSL ES 1.00\0",
-        )
+        (b"OpenGL ES 2.0\0", b"OpenGL ES GLSL ES 1.00\0")
     };
+    extensions.push(0);
     let values = [
         b"PortQuarry\0".as_slice(),
         b"Host OpenGL\0",
         version,
-        extensions,
+        extensions.as_slice(),
         shader,
     ];
     let length = values.iter().map(|value| value.len() as u32).sum();
@@ -736,8 +751,16 @@ impl Drop for Gles {
             let text: Vec<String> = counts
                 .iter()
                 .map(|&(address, count)| {
-                    match names::NAMES.iter().find(|&&(_, known)| known == address) {
-                        Some((name, _)) => format!("{name} {count}"),
+                    let name = names::NAMES
+                        .iter()
+                        .find_map(|&(name, known)| (known == address).then_some(name))
+                        .or_else(|| {
+                            video::HOOKS.iter().find_map(|&(known, _, name)| {
+                                (known == address).then_some(name)
+                            })
+                        });
+                    match name {
+                        Some(name) => format!("{name} {count}"),
                         None => format!("{address:#x} {count}"),
                     }
                 })
@@ -818,10 +841,12 @@ macro_rules! fbo {
 mod fixed;
 mod geometry;
 mod multisample;
+mod paletted;
 #[cfg(target_os = "ios")]
 mod packed;
 mod sampling;
 mod shader;
+mod video;
 
 impl Context {
     fn reject(&mut self) -> u32 {
@@ -1407,14 +1432,13 @@ impl Context {
                         self.reject()
                     });
                 }
-                let compressed_count = [PVRTC_FORMATS.len() as u32];
-                let compressed_formats: &[u32] = match a {
-                    0x86a2 => &compressed_count, // GL_NUM_COMPRESSED_TEXTURE_FORMATS
-                    0x86a3 => &PVRTC_FORMATS,    // GL_COMPRESSED_TEXTURE_FORMATS
-                    _ => &[],
-                };
-                if !compressed_formats.is_empty() {
-                    let bytes: Vec<_> = compressed_formats.iter().flat_map(|value| value.to_le_bytes()).collect();
+                if matches!(a, 0x86a2 | 0x86a3) {
+                    let formats = PVRTC_FORMATS.into_iter().chain(paletted::FORMATS);
+                    let bytes: Vec<_> = if a == 0x86a2 { // GL_NUM_COMPRESSED_TEXTURE_FORMATS
+                        (formats.count() as u32).to_le_bytes().to_vec()
+                    } else { // GL_COMPRESSED_TEXTURE_FORMATS
+                        formats.flat_map(u32::to_le_bytes).collect()
+                    };
                     return Ok(if memory.write_raw(b, &bytes) { 0 } else { self.reject() });
                 }
                 if let Some(value) = self.geometry.binding(a) {
@@ -1595,7 +1619,8 @@ impl Context {
         } else {
             (height - 1) * stride + row
         };
-        if length as usize > MAX_TRANSFER {
+        // A 4096 × 4096 atlas can expand to RGBA even when its file is indexed.
+        if length as usize > MAX_TEXTURE_UPLOAD {
             self.reject();
             return Ok(());
         }
@@ -1669,12 +1694,29 @@ impl Context {
         };
         if !self.supports_texture_image_target(target)
             || border != 0
-            || !PVRTC_FORMATS.contains(&format)
             || !width.is_power_of_two()
             || !height.is_power_of_two()
             || width > 4096
             || height > 4096
         {
+            self.reject();
+            return Ok(());
+        }
+        if let Some(format) = paletted::Format::from_gl(format) {
+            let Some(levels) =
+                format.levels(level as i32, width as usize, height as usize, length as usize)
+            else {
+                self.reject();
+                return Ok(());
+            };
+            let mut source = vec![0; length as usize];
+            if !memory.read_raw(address, &mut source) {
+                self.reject();
+                return Ok(());
+            }
+            return format.upload(self, host, target, &source, levels);
+        }
+        if !PVRTC_FORMATS.contains(&format) {
             self.reject();
             return Ok(());
         }

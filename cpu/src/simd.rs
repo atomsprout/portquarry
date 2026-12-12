@@ -83,13 +83,32 @@ pub(crate) fn execute_binary(st: &mut State, i: &Inst) {
             }
         }};
     }
-    if i.b == 0 {
-        let d = u32::from(i.rd);
-        let result = evaluate!(op32, 1 << 31, s_get(st, u32::from(i.rn)), s_get(st, u32::from(i.rm)), s_get(st, d));
-        s_set(st, d, result);
+    let (mut d, mut n, mut m) = (u32::from(i.rd), u32::from(i.rn), u32::from(i.rm));
+    let bank_mask = if i.b == 0 { 7 } else { 3 };
+    let mut remaining = if d <= bank_mask || i.b != 0 && d >= 16 {
+        0
     } else {
-        let d = usize::from(i.rd) & 31;
-        st.d[d] = evaluate!(op64, 1 << 63, st.d[usize::from(i.rn) & 31], st.d[usize::from(i.rm) & 31], st.d[d]);
+        st.fpscr >> 16 & 7
+    };
+    let stride = if st.fpscr >> 20 & 3 == 3 { 2 } else { 1 };
+    let next = |register| (register & !bank_mask) | ((register + stride) & bank_mask);
+    loop {
+        if i.b == 0 {
+            let result = evaluate!(op32, 1 << 31, s_get(st, n), s_get(st, m), s_get(st, d));
+            s_set(st, d, result);
+        } else {
+            st.d[d as usize] = evaluate!(op64, 1 << 63, st.d[n as usize], st.d[m as usize], st.d[d as usize]);
+        }
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 1;
+        // Short vectors wrap inside their register bank. Fm in the scalar bank is broadcast.
+        d = next(d);
+        n = next(n);
+        if m > bank_mask {
+            m = next(m);
+        }
     }
 }
 
@@ -135,6 +154,27 @@ fn specialized_scalar_operations_match_the_general_decoder() {
             }
         }
     }
+}
+
+#[test]
+fn short_vector_matrix_arithmetic_broadcasts_the_scalar_operand() {
+    let mut cpu = Cpu::new();
+    cpu.st.fpscr = 3 << 16;
+    for (register, value) in [(0, 2.0f32), (1, 3.0)] {
+        s_set(&mut cpu.st, register, value.to_bits());
+    }
+    for lane in 0..4 {
+        s_set(&mut cpu.st, 8 + lane, ((lane + 1) as f32).to_bits());
+        s_set(&mut cpu.st, 12 + lane, (10.0f32).to_bits());
+    }
+    for word in [0xee24_ca00, 0xee06_ca20] { // vmul s24,s8,s0; vmla s24,s12,s1
+        let mut inst = Inst::new(Op::Simd, 4);
+        inst.imm = word;
+        specialize(&mut inst);
+        assert_eq!(inst.op, Op::VfpBinary);
+        execute_binary(&mut cpu.st, &inst);
+    }
+    assert_eq!([24, 25, 26, 27].map(|s| f32::from_bits(s_get(&cpu.st, s))), [32.0, 34.0, 36.0, 38.0]);
 }
 
 #[cfg(test)]
@@ -720,52 +760,18 @@ fn vfp(cpu: &mut Cpu, w: u32) -> R {
     let mode = vfp_mode(&cpu.st);
     let opc1 = (w >> 20 & 0xb) as u8;
     let bit6 = w >> 6 & 1 != 0;
-    macro_rules! binary {
-        ($single:expr, $double:expr) => {{
-            if double {
-                let a = cpu.st.d[n as usize];
-                let b = cpu.st.d[m as usize];
-                let acc = cpu.st.d[d as usize];
-                let f: fn(u64, u64, u64, Mode) -> u64 = $double;
-                cpu.st.d[d as usize] = f(a, b, acc, mode);
-            } else {
-                let a = s_get(&cpu.st, n);
-                let b = s_get(&cpu.st, m);
-                let acc = s_get(&cpu.st, d);
-                let f: fn(u32, u32, u32, Mode) -> u32 = $single;
-                let value = f(a, b, acc, mode);
-                s_set(&mut cpu.st, d, value);
-            }
-            return Ok(());
-        }};
+    if let Some(kind) = binary_kind(opc1, u8::from(bit6)) {
+        let mut inst = Inst::new(Op::VfpBinary, 4);
+        inst.rd = d as u8;
+        inst.rn = n as u8;
+        inst.rm = m as u8;
+        inst.a = kind;
+        inst.b = u8::from(double);
+        execute_binary(&mut cpu.st, &inst);
+        return Ok(());
     }
-    match (opc1, bit6) {
-        (0, false) => binary!(
-            |a, b, acc, m| op32(acc, op32(a, b, m, |x, y| x * y), m, |x, y| x + y),
-            |a, b, acc, m| op64(acc, op64(a, b, m, |x, y| x * y), m, |x, y| x + y)
-        ),
-        (0, true) => binary!(
-            |a, b, acc, m| op32(acc, op32(a, b, m, |x, y| x * y) ^ 0x8000_0000, m, |x, y| x + y),
-            |a, b, acc, m| op64(acc, op64(a, b, m, |x, y| x * y) ^ (1 << 63), m, |x, y| x + y)
-        ),
-        (1, false) => binary!(
-            |a, b, acc, m| op32(acc ^ 0x8000_0000, op32(a, b, m, |x, y| x * y), m, |x, y| x + y),
-            |a, b, acc, m| op64(acc ^ (1 << 63), op64(a, b, m, |x, y| x * y), m, |x, y| x + y)
-        ),
-        (1, true) => binary!(
-            |a, b, acc, m| op32(acc ^ 0x8000_0000, op32(a, b, m, |x, y| x * y) ^ 0x8000_0000, m, |x, y| x + y),
-            |a, b, acc, m| op64(acc ^ (1 << 63), op64(a, b, m, |x, y| x * y) ^ (1 << 63), m, |x, y| x + y)
-        ),
-        (2, false) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x * y), |a, b, _, m| op64(a, b, m, |x, y| x * y)),
-        (2, true) => binary!(
-            |a, b, _, m| op32(a, b, m, |x, y| x * y) ^ 0x8000_0000,
-            |a, b, _, m| op64(a, b, m, |x, y| x * y) ^ (1 << 63)
-        ),
-        (3, false) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x + y), |a, b, _, m| op64(a, b, m, |x, y| x + y)),
-        (3, true) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x - y), |a, b, _, m| op64(a, b, m, |x, y| x - y)),
-        (8, false) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x / y), |a, b, _, m| op64(a, b, m, |x, y| x / y)),
-        (0xb, _) => {}
-        _ => return Err(Trap::Unimplemented),
+    if opc1 != 0xb {
+        return Err(Trap::Unimplemented);
     }
 
     if !bit6 {

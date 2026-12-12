@@ -12,11 +12,12 @@ pub(crate) const OBSERVER_ENTRY: u32 = 0x48;
 pub(crate) const BITMAP_READY: u32 = 0xb2;
 pub(crate) const ALL_WINDOWS_BITMAP_READY: u32 = 0xbe;
 pub(crate) const FIRST_WINDOW: u32 = 0x8c;
-pub(crate) const NEXT_WINDOW: u32 = 0x8e;
 pub(crate) const WINDOW_LAYER: u32 = 0x98;
 pub(crate) const ADVANCE_WINDOW: u32 = 0xa8;
 pub(crate) const WINDOWS_RENDERED: u32 = 0xae;
 pub(crate) const RENDER_WINDOW: u32 = 0x11c;
+pub(crate) const CLEAR_DRAWABLE: u32 = 0x300;
+pub(crate) const LAYER_FOREGROUND: u32 = 0x31441f10; // -[CALayer _renderForegroundInContext:]
 // A breakpoint at the end of the observer page, beyond its emitted code.
 pub(crate) const PREFERENCES_RETURN: u32 = PAGE_SIZE - 2;
 pub(crate) const LIFECYCLE_RETURN: u32 = PAGE_SIZE - 4;
@@ -40,34 +41,6 @@ pub(crate) fn call_save_preferences(cpu: &mut Cpu, return_address: u32) -> io::R
         &[u32::from_le_bytes(application)],
         return_address,
     )
-}
-
-/// Whether `layer`, a CALayer, is in the layer tree of `window`, a UIWindow, as far as the
-/// model tree in memory shows; layers being changed in an open transaction count as inside.
-/// Offsets are those of 10A403: `UIView`'s layer ivar, `CALayer`'s `CA::Layer`, and its
-/// superlayer and owning CALayer.
-pub(crate) fn window_contains_layer(cpu: &Cpu, window: u32, layer: u32) -> bool {
-    const VIEW_LAYER_IVAR: u32 = 0x39ee_dd5c;
-    const LAYER_IVAR: u32 = 0x397a_78d0;
-    let word = |address: u32| {
-        let mut bytes = [0; 4];
-        cpu.mem.read_raw(address, &mut bytes).then(|| u32::from_le_bytes(bytes))
-    };
-    let walk = || -> Option<bool> {
-        let window_layer = word(window.checked_add(word(VIEW_LAYER_IVAR)?)?)?;
-        let mut node = word(layer.checked_add(word(LAYER_IVAR)?)?.checked_add(8)?)?;
-        for _ in 0..64 {
-            if node == 0 {
-                return Some(false);
-            }
-            if word(node + 4)? & 0x18000 != 0 || word(node + 0xc)? == window_layer {
-                return Some(true);
-            }
-            node = word(node + 8)?;
-        }
-        Some(true)
-    };
-    walk().unwrap_or(true)
 }
 
 /// The `CGBitmapInfo` of `context`, a bitmap CGContext, read as `CGBitmapContextGetBitmapInfo`
@@ -249,7 +222,24 @@ pub(crate) fn observer_code(stub: u32, all_windows: bool) -> Vec<u8> {
     debug_assert!(code.len() <= LIFECYCLE_TRAMPOLINE as usize);
     code.resize(LIFECYCLE_TRAMPOLINE as usize, 0);
     code.extend(crate::lifecycle::trampoline());
+    if all_windows {
+        clear_drawable(&mut code);
+    }
     code
+}
+
+fn clear_drawable(code: &mut Vec<u8>) {
+    debug_assert!(code.len() <= CLEAR_DRAWABLE as usize);
+    code.resize(CLEAR_DRAWABLE as usize, 0);
+    let instructions = [
+        // Read the layer bounds into a local CGRect, keeping the caller's CGContext in r4.
+        0xb510u16, 0xb086, 0x4614, 0x4601, 0xa802, 0x4b06, 0x4798,
+        // Clear that rectangle using the transform and clipping already applied by CALayer.
+        0x4620, 0x9902, 0x9a03, 0x9b04, 0x9c05, 0x9400, 0x4c03, 0x47a0, 0xb006, 0xbd10, 0xbf00,
+    ];
+    code.extend(instructions.into_iter().flat_map(u16::to_le_bytes));
+    let literals = [0x31405a11u32, 0x32cacc11]; // CALayer bounds, CGContextClearRect
+    code.extend(literals.into_iter().flat_map(u32::to_le_bytes));
 }
 
 fn all_windows_observer(code: &mut Vec<u8>) {
@@ -291,7 +281,6 @@ fn all_windows_observer(code: &mut Vec<u8>) {
         0x34db46c5, // UIGraphicsEndImageContext.
     ];
     debug_assert_eq!(instructions[((FIRST_WINDOW - OBSERVER_ENTRY) / 2) as usize], 0x2700);
-    debug_assert_eq!(instructions[((NEXT_WINDOW - OBSERVER_ENTRY) / 2) as usize], 0x4620);
     debug_assert_eq!(instructions[((WINDOW_LAYER - OBSERVER_ENTRY) / 2) as usize], 0x4919);
     debug_assert_eq!(instructions[((ADVANCE_WINDOW - OBSERVER_ENTRY) / 2) as usize], 0x3701);
     debug_assert_eq!(instructions[((WINDOWS_RENDERED - OBSERVER_ENTRY) / 2) as usize], 0x4630);

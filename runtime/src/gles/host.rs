@@ -62,6 +62,21 @@ impl Host {
             .map(|symbol| *symbol)
     }
 
+    pub(super) fn supports_npot(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            return true; // The desktop backend uses OpenGL 2.1 or later.
+        }
+        type GetString = unsafe extern "C" fn(u32) -> *const std::ffi::c_char;
+        let Some(get_string) = self.symbol::<GetString>(c"glGetString") else {
+            return false;
+        };
+        let extensions = unsafe { get_string(0x1f03) }; // GL_EXTENSIONS
+        !extensions.is_null()
+            && unsafe { CStr::from_ptr(extensions) }.to_bytes().split(|&byte| byte == b' ').any(
+                |name| matches!(name, b"GL_APPLE_texture_2D_limited_npot" | b"GL_OES_texture_npot"),
+            )
+    }
+
     pub(super) fn framebuffer_symbol<T: Copy>(&self, extension: &CStr, gles: &CStr) -> Option<T> {
         if cfg!(target_os = "macos") {
             return self.symbol(extension);
@@ -102,7 +117,13 @@ mod platform {
                 if choose(attributes.as_ptr(), &mut pixel_format, &mut count) != 0
                     || pixel_format.is_null()
                 {
-                    return None;
+                    // A headless process may have no CoreGraphics display connection.
+                    let offline = [96, 99, 0x1000, 0]; // kCGLPFAAllowOfflineRenderers
+                    if choose(offline.as_ptr(), &mut pixel_format, &mut count) != 0
+                        || pixel_format.is_null()
+                    {
+                        return None;
+                    }
                 }
                 let mut context = ptr::null_mut();
                 let status = create(pixel_format, shared, &mut context);

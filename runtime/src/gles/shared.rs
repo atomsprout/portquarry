@@ -1,4 +1,4 @@
-//! Calls into guest Objective-C to manage EAGLSharegroup references.
+//! Calls into the guest to manage EAGLSharegroup and CoreVideo objects.
 
 use crate::{guest_call::GuestStack, vm::Vm};
 use pqcpu::{
@@ -16,12 +16,13 @@ pub(super) const ALLOC: u32 = 0x30c9d557;
 #[derive(Default)]
 pub(super) struct Calls {
     returned: u32,
-    pending: HashMap<u32, (State, Result)>,
+    pending: HashMap<u32, Vec<(State, Result)>>,
 }
 
 pub(super) enum Result {
     Allocated(u32),
     Return(u32),
+    Video(super::video::Pending),
     Continue,
 }
 
@@ -42,14 +43,12 @@ impl Calls {
         if self.returned == 0 {
             let address = vm.allocate(&mut cpu.mem, PAGE_SIZE, 3).map_err(|status| {
                 io::Error::other(format!(
-                    "cannot allocate the EAGL sharegroup callback: {status:#x}"
+                    "cannot allocate the graphics callback: {status:#x}"
                 ))
             })?;
             if !cpu.mem.protect(address, u64::from(PAGE_SIZE), 5) {
                 let _ = vm.deallocate(&mut cpu.mem, address, PAGE_SIZE);
-                return Err(io::Error::other(
-                    "cannot install the EAGL sharegroup callback",
-                ));
+                return Err(io::Error::other("cannot install the graphics callback"));
             }
             cpu.breaks.insert(address);
             cpu.mark(address);
@@ -57,15 +56,22 @@ impl Calls {
         }
         let caller = cpu.st;
         GuestStack::from_cpu(cpu)?.call(cpu, function, args, self.returned)?;
-        self.pending.insert(thread, (caller, result));
+        self.pending
+            .entry(thread)
+            .or_default()
+            .push((caller, result));
         Ok(())
     }
 
     pub(super) fn finish(&mut self, cpu: &mut Cpu, thread: u32) -> io::Result<(Result, u32)> {
-        let (caller, result) = self
+        let pending = self
             .pending
-            .remove(&thread)
-            .ok_or_else(|| io::Error::other("unexpected EAGL sharegroup callback"))?;
+            .get_mut(&thread)
+            .ok_or_else(|| io::Error::other("unexpected graphics callback"))?;
+        let (caller, result) = pending.pop().unwrap();
+        if pending.is_empty() {
+            self.pending.remove(&thread);
+        }
         let value = cpu.st.r[0];
         cpu.st = caller;
         Ok((result, value))
