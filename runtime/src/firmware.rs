@@ -32,6 +32,11 @@ pub struct Firmware {
     network: Rc<Cell<bool>>,
     pub(crate) wifi: Rc<crate::wifi_state::WifiState>,
     pub(crate) brightness: Rc<crate::brightness::Brightness>,
+    /// The container of the imported app this process runs, if it is one. On a device the app's
+    /// bundle lies in its container, next to Documents, Library and tmp, and old games (Unity
+    /// before 4, for one) find those as "the bundle's folder/../Documents". Imported bundles are
+    /// mounted in /Applications, so those names are looked up in the container instead.
+    container: Option<PathBuf>,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
@@ -149,6 +154,7 @@ impl Firmware {
             network: Rc::default(),
             wifi: Rc::default(),
             brightness: Rc::default(),
+            container: None,
             commpage,
             build,
             darwin,
@@ -474,19 +480,27 @@ impl Firmware {
     /// The environment an imported application starts with: HOME, CFFIXED_USER_HOME and TMPDIR
     /// in its container, which this creates again if it went missing. Empty for other programs
     /// and applications that use the shared home.
-    pub(crate) fn application_environment(&self, executable: &Path) -> io::Result<Vec<Vec<u8>>> {
+    pub(crate) fn application_environment(&mut self, executable: &Path) -> io::Result<Vec<Vec<u8>>> {
+        self.container = None;
         let (Some(data), Some(identifier)) = (&self.data, self.mounted_application_identifier(executable)) else {
             return Ok(Vec::new());
         };
         let Some(home) = data.applications.borrow().prepare_container(identifier)? else {
             return Ok(Vec::new());
         };
+        self.container = Some(home.clone());
         let home = home.as_os_str().as_bytes();
         Ok(vec![
             [b"HOME=", home].concat(),
             [b"CFFIXED_USER_HOME=", home].concat(),
             [b"TMPDIR=", home, b"/tmp/"].concat(),
         ])
+    }
+
+    /// The host file an imported app's keychain is kept in; none for other programs.
+    pub(crate) fn keychain_file(&self) -> Option<PathBuf> {
+        let container = self.container.as_ref()?;
+        self.writable(&container.join("Library/.portquarry-keychain.plist"), false).ok()
     }
 
     pub(crate) fn managed_application_source(&self, identifier: &str) -> Option<&Path> {
@@ -800,6 +814,16 @@ impl Firmware {
             Ok(relative) if self.data.is_some() && (follow || !relative.as_os_str().is_empty()) => {
                 preferences = Path::new("/private/var/preferences").join(relative);
                 preferences.as_path()
+            }
+            _ => path,
+        };
+        let beside_bundle;
+        let path = match (&self.container, path.strip_prefix("/Applications")) {
+            (Some(container), Ok(relative))
+                if ["Documents", "Library", "tmp"].iter().any(|name| relative.starts_with(name)) =>
+            {
+                beside_bundle = container.join(relative);
+                beside_bundle.as_path()
             }
             _ => path,
         };

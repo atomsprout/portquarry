@@ -16,6 +16,7 @@ mod locationd;
 mod installation;
 mod hid_events;
 mod iokit;
+pub(crate) mod keychain;
 mod local;
 mod memory_entry;
 mod photos;
@@ -146,6 +147,7 @@ pub(crate) struct Mach {
     threads: BTreeSet<u32>,
     wide_context: bool,
     notify: Notify,
+    pub(crate) keychain: keychain::Keychain,
     configd: configd::Configd,
     sc_helper: sc_helper::ScHelper,
     services: HashMap<Vec<u8>, u32>,
@@ -202,6 +204,7 @@ impl Mach {
             threads: BTreeSet::from([THREAD_PORT]),
             wide_context,
             notify: Notify::new(),
+            keychain: keychain::Keychain::default(),
             configd: configd::Configd::default(),
             sc_helper: sc_helper::ScHelper::default(),
             services: [(notify::SERVICE.to_vec(), NOTIFY_PORT)].into(),

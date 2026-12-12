@@ -9,6 +9,7 @@ PortQuarry runs the iPhone 4's iOS 6.0. A package can run if:
 - its `MinimumOSVersion` is 6.0 or lower. Most versions released before iOS 7 (September 2013) qualify; the latest version of a game usually does not.
 - its program has an ARMv7 or ARMv6 slice. Arm64-only builds cannot run.
 - it is decrypted. A copy straight from the App Store is encrypted.
+- it is for iPhone. The guest is an iPhone 4, so iPad-only ("HD") versions cannot run.
 
 Check a folder before surveying it:
 

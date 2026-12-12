@@ -421,7 +421,8 @@ impl Process {
         };
         let entry = entry.ok_or_else(|| io::Error::other("no ARM startup entry"))?;
         // An imported app runs in its own container, however it is started.
-        let home = match (&firmware, args.first()) {
+        let mut firmware = firmware;
+        let home = match (&mut firmware, args.first()) {
             (Some(firmware), Some(program)) => {
                 firmware.application_environment(Path::new(OsStr::from_bytes(program)))?
             }
@@ -462,6 +463,9 @@ impl Process {
                 // The host can turn the network on while the guest runs.
                 mach.install_trust()
                     .ok_or_else(|| io::Error::other("cannot register the guest certificate service"))?;
+                if let Some(file) = firmware.keychain_file() {
+                    mach.keychain.keep_in(file);
+                }
                 mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 mach.install_locationd()
@@ -2664,6 +2668,7 @@ impl Process {
                 ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 35 => self.files.fchflags(args[0], args[1]),
+                39 => Ok(1), // getppid: every app is started by launchd.
                 41 => self.files.duplicate(args[0], 0, false),
                 42 => self.files.pipe().map(|[read, write]| {
                     self.cpu.st.r[1] = write;
@@ -2671,6 +2676,17 @@ impl Process {
                 }),
                 46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
+                // sigaltstack. Crash reporters ask for a signal stack at launch. Guest signal
+                // handlers run on the thread's own stack, so none is ever in use.
+                53 => {
+                    let mut disabled = [0; 12];
+                    disabled[8] = 4; // SS_DISABLE
+                    if args[1] != 0 && !self.cpu.mem.write_raw(args[1], &disabled) {
+                        Err(EFAULT)
+                    } else {
+                        Ok(0)
+                    }
+                }
                 54 => self.files.ioctl(
                     &mut self.cpu.mem,
                     args[..3].try_into().unwrap(),
@@ -2813,6 +2829,15 @@ impl Process {
                     &self.info,
                     STACK_TOP,
                     args[..6].try_into().unwrap(),
+                ),
+                // open_dprotected_np(path, flags, class, dpflags, mode). The guest's files have
+                // no data protection classes, so this is open.
+                216 => self.files.open(
+                    &self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[0],
+                    args[1],
+                    args[4],
                 ),
                 220 => bsd::getattrlist(
                     &mut self.cpu.mem,

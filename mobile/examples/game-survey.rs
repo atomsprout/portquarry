@@ -110,7 +110,22 @@ fn inspect(path: &Path) -> io::Result<Package> {
     let major: u32 = minimum_os.split('.').next().and_then(|major| major.parse().ok()).unwrap_or(0);
     let minor: u32 = minimum_os.split('.').nth(1).and_then(|minor| minor.parse().ok()).unwrap_or(0);
     let runnable: Vec<_> = slices.iter().filter(|slice| matches!(slice.name, "armv7" | "armv6")).collect();
-    let unusable = if (major, minor) > (6, 0) {
+    // UIDeviceFamily lists 1 for iPhone and 2 for iPad; without it an app is for iPhone.
+    let families: Vec<u64> = info
+        .get("UIDeviceFamily")
+        .and_then(plist::Value::as_array)
+        .map(|families| {
+            families
+                .iter()
+                .filter_map(|family| {
+                    family.as_unsigned_integer().or_else(|| family.as_string().and_then(|family| family.parse().ok()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let unusable = if !families.is_empty() && !families.contains(&1) {
+        Some("for iPad only".to_owned())
+    } else if (major, minor) > (6, 0) {
         Some(format!("needs iOS {minimum_os}"))
     } else if runnable.is_empty() {
         Some("no ARMv7 or ARMv6 program".to_owned())

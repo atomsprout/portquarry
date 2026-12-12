@@ -86,14 +86,16 @@ impl Mach {
             }
         }
         let verdict = match word(body, 40) {
-            8 => evaluate(&data),
+            operation @ 0..=3 => self.keychain.request(operation, &data),
+            8 => evaluate(&data).map(Some),
             _ => Err(ERR_SEC_UNIMPLEMENTED),
         };
         let (address, length, status) = match verdict {
-            Ok(value) => match allocate_plist(value, memory, vm) {
+            Ok(Some(value)) => match allocate_plist(value, memory, vm) {
                 Ok((address, length)) => (address, length, 0),
                 Err(_) => (0, 0, ERR_SEC_NOT_AVAILABLE),
             },
+            Ok(None) => (0, 0, 0),
             Err(error) => (0, 0, error),
         };
         let mut reply: Vec<_> = [0x80001200u32, 60, 0, reply_port, 0, 1001, 1]
