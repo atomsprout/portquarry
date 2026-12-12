@@ -1,5 +1,31 @@
 # Compatibility
 
+## PortQuarry 0.6.2 games
+
+We went through the games that quit or stayed blank in 0.6.1. The full table is in [games.md](games.md).
+
+| Result after 60 s | 0.6.0 | 0.6.1 | 0.6.2 |
+|---|---|---|---|
+| Running | 47 | 51 | 64 |
+| Still picture (a menu or a notice) | 23 | 24 | 31 |
+| Blank | 3 | 5 | 2 |
+| Quit | 27 | 18 | 1 |
+| Not surveyed (Mac driver abort; iPad-only package) | 1 | 2 | 2 |
+
+- **Now open:** Badland 1.2, Chrono Trigger 1.0.0, Flight Control 1.9.1, GTA Chinatown Wars 1.1.0, Mega Jump 21.0.4, Peggle 1.6, Plants vs Zombies 1.9, 植物大战僵尸长城版 1.9.12, Real Racing 1.24, Real Racing 2 1.13.03, Reckless Racing 1.3.0, Ridiculous Fishing 1.2.2, Terraria 1.1.935 and The Sims 3 1.3.86 quit in 0.6.1. Chaos Rings 1.0.0, Pac-Man 2.4.1 and Plague Inc. 1.8.1 were blank. CSR Racing 1.0.5 gets past its title picture. Street Fighter IV no longer quits when tapped.
+- **Open but not fixed:** Infinity Blade no longer quits but shows black with a pause icon. Super Hexagon no longer quits but stays on "LOADING".
+- **Mach exceptions:** a thread can set its exception ports, and a bad memory access is delivered to the app's own handler. Games with a crash-guard or a managed runtime (Mono, Everyplay) rely on this.
+- **Memory mapping:** anonymous `mmap` accepts the hint flags allocators pass.
+- **Sockets and files:** `listen` and `accept` work on the loopback address. `dup` works on files. A `read` larger than 1 MiB returns all of it.
+- **OpenGL ES:** fixed-point vertex arrays, multisampled renderbuffers with resolve, `glGetFramebufferAttachmentParameteriv`, paletted compressed textures, and the extension list games check before using these. `#extension` lines in shaders no longer break the compile.
+- **Video textures:** `CVOpenGLESTextureCache` is provided, so games that set up a camera or recording texture start.
+- **UIKit over OpenGL:** views in the same window as the game's GL layer (alerts, text fields, banners) are drawn on top of the game picture.
+- **VFP short vectors:** the FPSCR vector length and stride are honoured. Old ARMv6-style maths code uses them.
+- **Movie player:** tearing down a movie that never played no longer raises an exception.
+- **Still failing:** GTA III is black for its first minutes (the intro movies are not shown). Sword & Sworcery EP still quits after 20 to 60 s in most runs, and Shark Dash is black in some runs; both were unsteady before. Dungeon Hunter 3 still aborts on the Mac's OpenGL driver only.
+
+The survey ran twice on the final code on a Mac, offline, without playing. On the Mac we also ran `make test` and `make game-sound-smoke` (Where's My Water, Minecraft PE 0.3.3). On a Pixel 6, the release APK opened Where's My Water to its menu with JIT on and no crash. None of the newly opened games was tried on a phone, and the iPhone 14 was out of reach, so this release was not checked on an iPhone.
+
 ## PortQuarry 0.6.1 games
 
 We opened 100 iOS 6-era games one by one and fixed what stopped the most of them. The full table is in [games.md](games.md).

@@ -70,11 +70,12 @@ On 2026-12-11 the 17 packages we have were surveyed with PortQuarry 0.6.0 on a M
 
 ## 100 games
 
-On 2026-12-11 the owner's 100 packages were surveyed twice: with 0.6.0 plus the survey tool, and again with 0.6.1 after the fixes. The table is in [games.md](games.md); what changed is in [compatibility.md](compatibility.md#portquarry-061-games).
+On 2026-12-11 the owner's 100 packages were surveyed with 0.6.0 plus the survey tool and again with 0.6.1 after the fixes; on 2026-12-12 again with 0.6.2. The table is in [games.md](games.md); what changed is in [compatibility.md](compatibility.md#portquarry-061-games).
 
 - 0.6.0: 47 running, 23 still picture, 3 blank, 27 quit, 1 test failure (Dungeon Hunter 3 on the Mac's OpenGL driver).
 - 0.6.1: 51 running, 24 still picture, 5 blank, 18 quit, 1 test failure, 1 not run (iPad-only package).
 - Three games change between runs of the same build: Game Dev Story 1.0.0, Shark Dash 1.1.1 and Sword & Sworcery EP 1.06. Run a game three times before calling a change a regression.
+- 0.6.2 (2026-12-12): 64 running, 31 still picture, 2 blank, 1 quit, 1 test failure, 1 not run. Run twice on the final code; only Shark Dash differed.
 - The two halves of the list ran side by side, about 55 minutes for 100 games.
 
 ## Candidates
