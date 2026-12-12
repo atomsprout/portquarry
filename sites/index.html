@@ -4,7 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PortQuarry · Original iOS 6 on iPhone and Android</title>
-<meta name="description" content="Run the original iOS 6 userland on iPhone, iPad, and Android. Download the iOS IPA or Android APK.">
+<meta name="description" content="Run the original iOS 6 and its games on iPhone, iPad, and Android. Download the iOS IPA or Android APK.">
+<link rel="canonical" href="https://atomsprout.com/portquarry/">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="PortQuarry">
+<meta property="og:title" content="PortQuarry · Original iOS 6 on iPhone and Android">
+<meta property="og:description" content="Run the original iOS 6 and its games on iPhone, iPad, and Android. Free and open source.">
+<meta property="og:url" content="https://atomsprout.com/portquarry/">
+<meta property="og:image" content="https://atomsprout.com/portquarry/assets/icon.png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta name="twitter:card" content="summary">
 <style>
   :root {
     --linen: #44474f;
@@ -99,6 +111,7 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 1px 3px rgba(0,0,0,.6);
   }
   .glossy:active { filter: brightness(.82); }
+  .hero .latest { margin: 14px 0 0; font-size: 13px; color: #c3cad6; }
   .hero-links {
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
     margin-top: 14px; font-size: 13px; color: #e0e4ec; text-shadow: 0 -1px 0 rgba(0,0,0,.6);
@@ -325,8 +338,8 @@
       <span data-lang="en">The original iOS 6 on iPhone and Android.</span>
       <span data-lang="zh">在 iPhone 和 Android 上运行原版 iOS 6。</span>
     </h2>
-    <p data-lang="en">Slide to unlock, open the original Settings or Photos app, and play BuzzBee.</p>
-    <p data-lang="zh">滑动解锁，打开原版「设置」或「照片」，再玩一局 BuzzBee。</p>
+    <p data-lang="en">Slide to unlock, open the original Settings and Photos, and play games from the iOS 6 years.</p>
+    <p data-lang="zh">滑动解锁，打开原版「设置」和「照片」，再玩 iOS 6 年代的老游戏。</p>
     <p class="experiment-note" data-lang="en"><strong>PortQuarry is an experimental project.</strong> It runs iOS 6 and can open some of its original apps. Performance and app compatibility are still limited.</p>
     <p class="experiment-note" data-lang="zh"><strong>PortQuarry 是一个实验项目。</strong> 目前已能运行 iOS 6，并打开部分原版 App。操作可能卡顿，应用兼容性也有限。</p>
     <div class="downloads">
@@ -347,6 +360,7 @@
         <a class="steps" href="#install-android"><span data-lang="en">Android setup</span><span data-lang="zh">Android 安装步骤</span></a>
       </div>
     </div>
+    <p class="latest"><span data-lang="en">Latest version</span><span data-lang="zh">最新版本</span> <!--version-->0.6.2<!--/version--> · <!--date-->2026-12-12<!--/date--></p>
     <div class="hero-links">
       <a class="star-link" href="https://github.com/atomsprout/portquarry"><span class="star-icon" aria-hidden="true">★</span><span data-lang="en">Star on GitHub</span><span data-lang="zh">去 GitHub 点 Star</span></a>
       <a href="#jit"><span data-lang="en">Enable JIT</span><span data-lang="zh">如何开启 JIT</span></a>
@@ -448,8 +462,8 @@
         <div class="switch on"><span>ON</span></div></li>
       <li class="cell"><div class="icon i-green">▶</div>
         <div class="text"><div class="title"><span data-lang="en">Classic iOS games</span><span data-lang="zh">经典 iOS 游戏</span></div>
-          <div class="sub" data-lang="en">Eleven games, including Flappy Bird and Fruit Ninja: Puss in Boots, reached gameplay on iPhone 14 and Pixel 6. All eleven were also tested on iPhone 14 in interpreter mode. Bring your own unencrypted IPA for third-party games. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#gameplay-checks-for-portquarry-050">Tested games</a></div>
-          <div class="sub" data-lang="zh">Flappy Bird、《水果忍者：穿靴子的猫》等 11 款游戏已在 iPhone 14 和 Pixel 6 上实测进入游戏。iPhone 14 也用解释器模式复测了这 11 款。第三方游戏需自行提供未加密的 IPA。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#gameplay-checks-for-portquarry-050">测试游戏清单</a></div></div>
+          <div class="sub" data-lang="en">We opened 100 games one by one on a Mac without playing them: after a minute 64 were running and 31 were waiting on a menu or a notice. Eleven, including Flappy Bird and Fruit Ninja: Puss in Boots, were played on iPhone 14 and Pixel 6. Bring your own unencrypted IPA. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/games.md">See the 100 games</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#gameplay-checks-for-portquarry-050">Games played on phones</a></div>
+          <div class="sub" data-lang="zh">我们在 Mac 上逐个打开了 100 款游戏（没有实际游玩）：一分钟后 64 款在运行，31 款停在菜单或提示上。Flappy Bird、《水果忍者：穿靴子的猫》等 11 款已在 iPhone 14 和 Pixel 6 上实际玩过。游戏需自行提供未加密的 IPA。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/games.md">查看 100 款游戏清单</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#gameplay-checks-for-portquarry-050">真机玩过的游戏</a></div></div>
         <div class="switch on"><span>ON</span></div></li>
       <li class="cell"><div class="icon i-orange">✺</div>
         <div class="text"><div class="title">BuzzBee</div>
