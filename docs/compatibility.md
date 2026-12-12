@@ -21,7 +21,7 @@ We opened 100 iOS 6-era games one by one and fixed what stopped the most of them
 - **IPA check:** packages made for iPad only are named as such instead of being opened.
 - **Still failing:** 18 games quit and 5 stay blank; each has its cause in the table. Three games are unsteady from run to run (Game Dev Story, Shark Dash, Sword & Sworcery), in 0.6.0 as well.
 
-The survey ran on a Mac, offline, without playing. On the Mac we also ran `make test` and `make game-sound-smoke`.
+The survey ran on a Mac, offline, without playing. On the Mac we also ran `make test` and `make game-sound-smoke`. On a Pixel 6, the release APK opened Where's My Water to its menu with JIT on and no crash. The iPhone 14 was out of reach (off the cable, battery low), so this release was not checked on an iPhone.
 
 ## PortQuarry 0.5.28 device motion and the magnetometer
 

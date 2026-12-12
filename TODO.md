@@ -78,6 +78,8 @@ Other:
 - A guest fault reports thread, registers and stack.
 - Nine games that quit at start in 0.6.0 no longer do; none that ran in 0.6.0 got worse (the three that looked worse are unsteady in 0.6.0 too).
 - Fruit Ninja Lite 1.7.4 quitting is the package's fault (`fileArciveFat.bin` is 0 bytes).
+- Checked before release: `make test`, `make game-sound-smoke` (Where's My Water, Minecraft PE 0.3.3); Pixel 6 with the release APK, Where's My Water menu, JIT line in logcat, no crash. Not checked on an iPhone: the iPhone 14 was unreachable (2026-12-11).
+- [ ] Check 0.6.1 on the iPhone 14 once it is charged and reachable.
 
 ## Done in 0.6.0
 
