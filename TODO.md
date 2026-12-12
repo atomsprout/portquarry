@@ -1,6 +1,6 @@
 # TODO
 
-Updated for 0.5.38 (2026-12-11).
+Updated for 0.6.2 (2026-12-12).
 
 ## Next release
 
@@ -34,39 +34,37 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
-## Game survey: open failures (0.6.1)
+## Game survey: open failures (0.6.2)
 
-100 games surveyed with 0.6.1 on the Mac: 51 running, 24 still picture, 5 blank, 18 quit, 1 test failure, 1 not run. Table: `docs/games.md`; tool: `docs/game-survey.md`. We do not download games ourselves; the owner collects packages.
+100 games surveyed with 0.6.2 on the Mac: 64 running, 31 still picture, 2 blank, 1 quit, 1 test failure, 1 not run. Table: `docs/games.md`; tool: `docs/game-survey.md`. We do not download games ourselves; the owner collects packages.
 
-Quit:
-- [ ] Badland 1.2: Everyplay's allocator fails to map memory, `task_swap_exception_ports` is not answered, then SIGABRT.
-- [ ] Mega Jump 21.0.4: start-up request fails offline, then nil is inserted into an array. Try with the network on.
-- [ ] Flight Control 1.9.1: assertion in `CreateTexture565` after "Error loading file: CC_Stat.bin"; also "initListenSocket: Operation not supported on socket".
-- [ ] Terraria 1.1.935: exception in `-[AVAssetWriterInput initWithMediaType:outputSettings:sourceFormatHint:]`.
-- [ ] Street Fighter IV 1.00.00: intro movie does not play; after a tap, NSRangeException removing the "status" observer from MPQueuePlayer.
-- [ ] Infinity Blade 7630.0: fault at 0xcb7e1c on thread 10 after MPAVController autoplay messages (movie player again).
-- [ ] Ridiculous Fishing 1.2.2, 植物大战僵尸长城版 1.9.12: "Terminating since there is no system app" before the first frame.
-- [ ] Chrono Trigger 1.0.0: `strlen(NULL)` from `std::string::operator=(const char*)`.
-- [ ] Reckless Racing 1.3.0 (fault 0x17d52c), GTA Chinatown Wars 1.1.0 (0x4998c4): both log "Couldn't connect to com.apple.audio.AudioQueueServer" first.
-- [ ] Faults in the game's own code, not yet read: Peggle 1.6 (0x2b8098), Plants vs Zombies 1.9 (0x1c5e90, thread 13), Real Racing 1.24 (0x71034), Real Racing 2 1.13.03 (0xfac62, thread 12), Super Hexagon 1.3 (0x1365cc), The Sims 3 1.3.86 (0x96c0).
+- [ ] GTA III 1.3.5: black for the first minutes. Its intro movies (95 s) are not decoded or shown; it is said to reach "Tap To Continue" after about 125 s, which we have not checked. Needs movie playback (see Audio above).
+- [ ] Infinity Blade 7630.0: no longer quits, but shows black with a pause icon.
+- [ ] Super Hexagon 1.3: no longer quits, but stays on "LOADING" without sound.
+- [ ] Sword & Sworcery EP 1.06: audio thread reads past a buffer after 20 to 60 s (fault near 0x117b8c, thread 7). Unsteady since 0.6.0.
+- [ ] Shark Dash 1.1.1: sign-in notice in some runs, black in others. Unsteady since 0.6.0.
+- [ ] Game Dev Story 1.0.0: one run in three quit with "incorrect checksum for freed object" in 0.6.1. Ran in both 0.6.2 surveys; watch it.
+- [ ] Badland 1.2 and Terraria 1.1.935 run behind an "Everyplay SDK: This build has expired" notice; check that it can be dismissed on a phone.
 - [ ] Robot Unicorn Attack: the package we have is iPad only; needs an iPhone version.
-
-Blank:
-- [ ] Chaos Rings 1.0.0: matrix palette functions (`glCurrentPaletteMatrixOES`, `glMatrixIndexPointerOES`, `glWeightPointerOES`) not translated.
-- [ ] Plague Inc. 1.8.1, Pac-Man 2.4.1, GTA III 1.3.5: cause not found. GTA III and Shark Dash log MediaLibrary.sqlitedb errors.
-
-Unsteady (also in 0.6.0):
-- [ ] Sword & Sworcery EP 1.06: audio thread reads past a buffer after 20 to 60 s (fault near 0x117b8c, thread 7); two of three runs.
-- [ ] Game Dev Story 1.0.0: one run in three quits with "incorrect checksum for freed object".
-- [ ] Shark Dash 1.1.1: sign-in notice in some runs, black in others.
-
-Other:
-- [ ] GL functions many games import and we do not translate: `glRenderbufferStorageMultisampleAPPLE` and `glResolveMultisampleFramebufferAPPLE` (34 games), `glGetShaderSource` (15), `glCopyTexSubImage2D` (13), `glPointSizePointerOES` (12), `glGetFramebufferAttachmentParameterivOES` (11), `glGetPointerv` (5), `glCompressedTexSubImage2D` (5), `glCopyTexImage2D` (4).
+- [ ] GL functions games import and we do not translate: `glGetShaderSource` (15 games), `glCopyTexSubImage2D` (13), `glPointSizePointerOES` (12), `glGetPointerv` (5), `glCompressedTexSubImage2D` (5), `glCopyTexImage2D` (4), and the matrix palette functions (Chaos Rings imports them; its title draws without).
 - [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only.
 - [ ] Jetpack Joyride 1.3.5 never leaves its loading screen; lookups of `com.apple.itunesstored.xpc` fail. 1.4.3 runs.
 - [ ] Temple Run 1.5 and 1.6: start screen shows the gate with no title or menu; a tap starts a normal run. Not compared on a phone yet.
-- [ ] Recheck on phones with touch: the unexplained failures and a sample of ten that pass. The survey never plays a game.
+- [ ] Recheck on phones with touch: the games fixed in 0.6.2 and a sample of ten that already ran. The survey never plays a game.
 - [ ] Rerun the whole survey before a release that changes graphics, audio or the kernel layer, and compare with `docs/games.md`.
+
+## Done in 0.6.2
+
+- 17 games that quit or were blank in 0.6.1 now open (list in `docs/compatibility.md`); the 100-game survey was run twice on the final code and no game got worse.
+- Mach thread exception ports and delivery of bad-access exceptions to the app's handler.
+- Anonymous `mmap` with hint flags; loopback `listen`/`accept`; `dup` on files; reads past 1 MiB.
+- OpenGL ES: fixed-point vertex arrays, multisampled renderbuffers and resolve, framebuffer attachment queries, paletted textures, extension strings, `#extension` lines in shaders.
+- `CVOpenGLESTextureCache`; RemoteIO class info; IOSurface property lists with ID references.
+- UIKit views in the GL layer's window are drawn over the game picture.
+- VFP short vectors (FPSCR LEN and STRIDE).
+- Diagnostics: `PQ_TRACE_GL=1` prints GL call counts and failing shader sources; aborts and CPU stops report thread, registers and stack.
+- Checked before release: `make test`, `make game-sound-smoke`; Pixel 6 with the release APK, Where's My Water menu, JIT line in logcat, no crash. Not checked on an iPhone: the iPhone 14 was unreachable (2026-12-12).
+- [ ] Check 0.6.2 on the iPhone 14 once it is reachable, and try the newly opened games on a phone.
 
 ## Done in 0.6.1
 
