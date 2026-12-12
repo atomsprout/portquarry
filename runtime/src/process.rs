@@ -2389,6 +2389,16 @@ impl Process {
                             continue;
                         }
                     }
+                    if address == crate::audio_queue::PLAYER_EVENT {
+                        let guard = queues.player_guard();
+                        state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(guard));
+                        continue;
+                    }
+                    if let Some(gone) = queues.player_guard_check(&self.cpu, address) {
+                        self.cpu.st.r[12] = gone;
+                        self.cpu.skip_break = true;
+                        continue;
+                    }
                     match queues.invoke(&mut self.cpu, &mut self.vm, self.scheduler.current.id)? {
                         Some(crate::audio_queue::Outcome::Return(result)) => {
                             if trace {

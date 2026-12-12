@@ -121,6 +121,12 @@ pub(crate) struct AudioQueues {
     callbacks: Vec<(u32, [u32; 3])>,
 }
 
+/// PQ_TRACE_AUDIO_QUEUE=1 prints the AudioQueue calls and callbacks.
+fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("PQ_TRACE_AUDIO_QUEUE").is_some())
+}
+
 /// What a hooked AudioQueue call did.
 pub(crate) enum Outcome {
     /// Return this status to the caller.
@@ -131,6 +137,71 @@ pub(crate) enum Outcome {
 
 /// Where buffer callbacks made during an offline render return, past the worker's breakpoint.
 const CALLBACK_RETURN: u32 = 4;
+/// AVFoundation's function that passes an AVAudioPlayer's events (finished, interrupted, decode
+/// error) from its audio queue's thread to the main thread; the player is its first argument.
+pub(crate) const PLAYER_EVENT: u32 = 0x30603f08;
+/// Where in the worker's page `player_guard` is, and its stop for `is_deallocating`.
+const PLAYER_GUARD: u32 = 16;
+const PLAYER_GUARD_CHECK: u32 = PLAYER_GUARD + 8;
+/// The 10A403 libobjc's table of objects with extra retain counts: a lock, then the count
+/// and the address of its (inverted object, count) pairs. Bit 0 of a count marks an object that
+/// is being deallocated.
+const RETAIN_COUNTS: u32 = 0x3984cb00;
+
+/// Thumb code run in place of PLAYER_EVENT's entry. It retains the player, stops for the host
+/// to say in r12 whether the player is being deallocated, and if not runs the function and
+/// releases the player.
+///
+/// The function asks the main thread to perform a selector on the player, which retains it,
+/// but only some hundred instructions in. An app that releases the player when its sound
+/// should be over can do so in between: the player is then in `dealloc`, waiting for the
+/// listener's lock, the retain no longer keeps it, and the main thread performs the selector
+/// on freed memory. World of Goo 1.5 quit this way at the end of a level in one run of seven.
+/// So the retain comes first, and an event for a player already in `dealloc` is dropped.
+fn player_guard() -> Vec<u8> {
+    let code: [u16; 26] = [
+        0xb51f, // push {r0-r4, lr}
+        0xf8df, 0xc030, // ldr.w r12, objc_retain
+        0x47e0, // blx r12
+        0xbf00, // nop                    ; PLAYER_GUARD_CHECK
+        0xf1bc, 0x0f00, // cmp.w r12, #0
+        0xbc0f, // pop {r0-r3}
+        0xd10e, // bne return
+        0x4604, // mov r4, r0
+        0xf20f, 0x0e10, // adr.w lr, after
+        0xf10e, 0x0e01, // add.w lr, lr, #1
+        0xb5f0, // push {r4-r7, lr}       ; the function's own first two instructions
+        0xaf03, // add r7, sp, #12
+        0xf8df, 0xc018, // ldr.w r12, rest
+        0x4760, // bx r12
+        0xbf00, // nop
+        0x4620, // after: mov r0, r4
+        0xf8df, 0xc00c, // ldr.w r12, objc_release
+        0x47e0, // blx r12
+        0xbd10, // return: pop {r4, pc}
+        0xbf00, // nop
+    ];
+    code.iter()
+        .flat_map(|half| half.to_le_bytes())
+        .chain([0x31a24520u32 | 1, 0x31a24f20 | 1, (PLAYER_EVENT + 4) | 1].iter().flat_map(|word| word.to_le_bytes()))
+        .collect()
+}
+
+/// Whether the object is in `dealloc`.
+pub(crate) fn is_deallocating(memory: &Memory, object: u32) -> bool {
+    let word = |bytes: &[u8]| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let Ok(table) = read_bytes(memory, RETAIN_COUNTS + 4, 8) else {
+        return false;
+    };
+    let (count, pairs) = (word(&table), word(&table[4..]));
+    if count > 1 << 22 {
+        return false;
+    }
+    let Ok(pairs) = read_bytes(memory, pairs, count * 8) else {
+        return false;
+    };
+    pairs.chunks_exact(8).any(|pair| word(pair) == !object && word(&pair[4..]) & 1 != 0)
+}
 
 impl AudioQueues {
     pub(crate) fn supports(image: &Image) -> bool {
@@ -162,17 +233,37 @@ impl AudioQueues {
                 .map_err(|_| NO_MEMORY)?;
             // Thumb NOPs: the worker's loop, then where offline render callbacks return.
             if !cpu.mem.write_raw(address, &[0, 0xbf, 0, 0xbf, 0, 0xbf])
+                || !cpu.mem.write_raw(address + PLAYER_GUARD, &player_guard())
                 || !cpu.mem.protect(address, u64::from(PAGE_SIZE), 5)
             {
                 return Err(NO_MEMORY);
             }
-            for stop in [address, address + CALLBACK_RETURN] {
+            for stop in [address, address + CALLBACK_RETURN, address + PLAYER_GUARD_CHECK, PLAYER_EVENT] {
                 cpu.breaks.insert(stop);
                 cpu.mark(stop);
             }
             self.worker = address;
         }
         Ok(self.worker | 1)
+    }
+
+    /// Where a call of PLAYER_EVENT goes instead, a Thumb address.
+    pub(crate) fn player_guard(&self) -> u32 {
+        (self.worker + PLAYER_GUARD) | 1
+    }
+
+    /// The guard's stop: whether the player it has saved on the stack is being deallocated.
+    pub(crate) fn player_guard_check(&self, cpu: &Cpu, address: u32) -> Option<u32> {
+        if self.worker == 0 || address != self.worker + PLAYER_GUARD_CHECK {
+            return None;
+        }
+        let player = read_bytes(&cpu.mem, cpu.st.r[13], 4)
+            .map_or(0, |bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+        let gone = is_deallocating(&cpu.mem, player);
+        if gone && trace() {
+            eprintln!("[aq] dropped an event for player {player:#x}, which is being deallocated");
+        }
+        Some(u32::from(gone))
     }
 
     /// Whether a queue plays: offline queues call back only while they render.
@@ -189,7 +280,16 @@ impl AudioQueues {
         }
     }
 
+    /// The worker's next callback.
     pub(crate) fn take_callback(&mut self) -> Option<(u32, [u32; 3])> {
+        let callback = self.next_callback();
+        if let (Some((function, [context, queue, what])), true) = (callback, trace()) {
+            eprintln!("[aq] callback {function:#x} context {context:#x} queue {queue:#x} argument {what:#x}");
+        }
+        callback
+    }
+
+    fn next_callback(&mut self) -> Option<(u32, [u32; 3])> {
         // Queues standing in for ones the host couldn't open finish their buffers on this clock.
         #[cfg(target_vendor = "apple")]
         for queue in self.queues.values() {
@@ -268,7 +368,20 @@ impl AudioQueues {
             return Ok(None);
         };
         self.callbacks.clear();
+        let arguments = cpu.st.r;
         let status = self.call(call, cpu, vm).err().unwrap_or(0);
+        if trace()
+            && !matches!(
+                call,
+                Call::Enqueue | Call::EnqueueWithParameters | Call::GetCurrentTime | Call::SetParameter | Call::OfflineRender
+            )
+        {
+            let name = HOOKS
+                .iter()
+                .find(|&&(hook, _, _)| hook == address)
+                .map_or("?", |hook| std::str::from_utf8(hook.2).unwrap_or("?"));
+            eprintln!("[aq] thread {thread} {name} {:x?} from {:#x} status {status}", &arguments[..4], arguments[14]);
+        }
         if status != 0 || self.callbacks.is_empty() || self.rendering.contains_key(&thread) {
             return Ok(Some(Outcome::Return(status as u32)));
         }
