@@ -20,6 +20,16 @@ Each line starts with `ok` or the reason the package cannot run (`needs iOS 7.0`
 
 We do not distribute games or link to copies of them. Use packages you have the right to use.
 
+## Collecting packages
+
+`tools/fetch-ipas.py` downloads the packages you list, checks every package in the folder and shows which candidates below are still missing:
+
+```sh
+tools/fetch-ipas.py urls.txt
+```
+
+`urls.txt` has one direct address of an .ipa file per line; add ` -> Name.ipa` after an address whose last part is not a file name. You choose the addresses: the script does not search for games. Files go to `~/Desktop/PortQuarry Game IPA` (or the folder given as second argument), those already there are kept, and an interrupted download resumes on the next run. Candidates are matched by name, so "Angry Birds Rio" counts as "Angry Birds"; check odd ones by hand.
+
 ## Running a survey
 
 ```sh
