@@ -248,6 +248,8 @@ pub(crate) struct Gles {
     capturing: bool,
     /// The CAEAGLLayer last given to `renderbufferStorage:fromDrawable:`.
     drawable_layer: u32,
+    /// With PQ_TRACE_GL=1: how often each hook ran, printed when the app ends.
+    counts: HashMap<u32, u64>,
 }
 
 struct Context {
@@ -395,6 +397,9 @@ impl Gles {
         else {
             return Err(io::Error::other("unhandled guest breakpoint"));
         };
+        if trace_calls() {
+            *self.counts.entry(cpu.st.r[15]).or_default() += 1;
+        }
         let parts: [u32; 4] = cpu.st.r[..4].try_into().unwrap();
         let [receiver, _, argument, layer] = parts;
         let current = self.current.get(&thread).copied().unwrap_or(0);
@@ -705,8 +710,28 @@ fn strings_for_api(index: usize, memory: &mut Memory, vm: &mut Vm) -> io::Result
     Ok(strings)
 }
 
+/// PQ_TRACE_GL=1 counts the OpenGL ES calls an app makes, for a game that draws nothing.
+fn trace_calls() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PQ_TRACE_GL").is_some())
+}
+
 impl Drop for Gles {
     fn drop(&mut self) {
+        if !self.counts.is_empty() {
+            let mut counts: Vec<_> = self.counts.drain().collect();
+            counts.sort_by_key(|&(address, count)| (std::cmp::Reverse(count), address));
+            let text: Vec<String> = counts
+                .iter()
+                .map(|&(address, count)| {
+                    match names::NAMES.iter().find(|&&(_, known)| known == address) {
+                        Some((name, _)) => format!("{name} {count}"),
+                        None => format!("{address:#x} {count}"),
+                    }
+                })
+                .collect();
+            eprintln!("[gl] {}", text.join(", "));
+        }
         for (_, context) in self.contexts.drain() {
             self.hosts[context.host_index]
                 .as_mut()

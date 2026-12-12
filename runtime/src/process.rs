@@ -2854,7 +2854,9 @@ impl Process {
                     args[..4].try_into().unwrap(),
                     number == 344,
                 ),
-                197 if matches!(args[3], 0x1001 | 0x1002 | 0x1012 | 0x1802) => {
+                // Anonymous memory. MAP_NORESERVE, MAP_HASSEMAPHORE and MAP_NOCACHE (0x40, 0x200,
+                // 0x400) are hints that change nothing here.
+                197 if matches!(args[3] & !0x640, 0x1001 | 0x1002 | 0x1012 | 0x1802) => {
                     self.vm.map_anonymous(
                         &mut self.cpu.mem,
                         args[0],
@@ -3004,7 +3006,17 @@ impl Process {
                     if matches!(boundary, Boundary::Exit) {
                         return Ok(Completion::Exit(134));
                     }
-                    return Err(io::Error::other("the guest aborted with SIGABRT"));
+                    // The stack tells who called abort() when the app logged no reason.
+                    let mut stack = [0; 384];
+                    let stack: Vec<_> = if self.cpu.mem.read_raw(self.cpu.st.r[13], &mut stack) {
+                        (0..stack.len()).step_by(4).map(|at| word(&stack, at)).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    return Err(io::Error::other(format!(
+                        "the guest aborted with SIGABRT, thread {}, stack {stack:08x?}",
+                        self.scheduler.current.id
+                    )));
                 }
                 331 => Ok(0), // There are no asynchronous signals delivered to guest threads.
                 334 | 423 => match args.try_into() {

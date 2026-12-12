@@ -92,7 +92,29 @@ pub(super) fn call(
     match operation {
         CreateProgram => return Ok(gl!(host, c"glCreateProgram", () -> u32)),
         CreateShader => return Ok(gl!(host, c"glCreateShader", (u32) -> u32, a)),
-        Compile => gl!(host, c"glCompileShader", (u32), a),
+        Compile => {
+            gl!(host, c"glCompileShader", (u32), a);
+            // A game that ends when a shader fails rarely prints why; the host's reason goes
+            // to the runtime's log, with the source when PQ_TRACE_GL is set.
+            let get: unsafe extern "C" fn(u32, u32, *mut i32) = symbol(host, c"glGetShaderiv")?;
+            let mut compiled = 1;
+            unsafe { get(a, 0x8b81, &mut compiled) };
+            if compiled == 0 {
+                let text = |function: &std::ffi::CStr| -> io::Result<String> {
+                    let read: unsafe extern "C" fn(u32, i32, *mut i32, *mut c_char) =
+                        symbol(host, function)?;
+                    let mut bytes = vec![0u8; 4096];
+                    let mut length = 0;
+                    unsafe { read(a, bytes.len() as i32, &mut length, bytes.as_mut_ptr().cast()) };
+                    bytes.truncate(length.clamp(0, 4096) as usize);
+                    Ok(String::from_utf8_lossy(&bytes).into_owned())
+                };
+                eprintln!("[gl] shader {a} did not compile: {}", text(c"glGetShaderInfoLog")?.trim_end());
+                if super::trace_calls() {
+                    eprintln!("[gl] shader {a} source:\n{}", text(c"glGetShaderSource")?);
+                }
+            }
+        }
         Attach => gl!(host, c"glAttachShader", (u32, u32), a, b),
         Link => gl!(host, c"glLinkProgram", (u32), a),
         Use => gl!(host, c"glUseProgram", (u32), a),
@@ -371,6 +393,13 @@ fn desktop_source(source: &[u8]) -> Vec<u8> {
     for line in source.split_inclusive(|&byte| byte == b'\n') {
         let trimmed = line.trim_ascii_start();
         if trimmed.starts_with(b"#version") {
+            continue;
+        }
+        // Desktop GLSL knows no OpenGL ES extension and refuses "#extension" after a
+        // declaration, where cocos2d's own header puts it. The shader then takes its path
+        // for a device without the extension. The line stays, empty, to keep line numbers.
+        if trimmed.starts_with(b"#extension") {
+            output.push(b'\n');
             continue;
         }
         if trimmed.starts_with(b"precision ") {
