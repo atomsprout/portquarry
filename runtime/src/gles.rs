@@ -69,6 +69,12 @@ enum Operation {
     Hint,
     Clear,
     ClearColor,
+    ClearColorFixed,
+    IsEnabled,
+    GetBoolean,
+    TextureParameterFixed,
+    LoadMatrixFixed,
+    OrthoFixed,
     Color,
     Viewport,
     Scissor,
@@ -196,6 +202,12 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a61060, Operation::TextureParameterFloat),
     (0x36a6007c, Operation::Clear),
     (0x36a60094, Operation::ClearColor),
+    (0x36a600e0, Operation::ClearColorFixed),
+    (0x36a608cc, Operation::IsEnabled),
+    (0x36a605ec, Operation::GetBoolean),
+    (0x36a610e8, Operation::TextureParameterFixed),
+    (0x36a60a84, Operation::LoadMatrixFixed),
+    (0x36a60c6c, Operation::OrthoFixed),
     (0x36a60198, Operation::Color),
     (0x36a603c0, Operation::Disable),
     (0x36a60444, Operation::Enable),
@@ -1059,6 +1071,41 @@ impl Context {
                 f32::from_bits(c),
                 f32::from_bits(d)
             ),
+            ClearColorFixed => {
+                let [red, green, blue, alpha] = [a, b, c, d].map(|value| value as i32 as f32 / 65536.0);
+                gl!(host, c"glClearColor", (f32, f32, f32, f32), red, green, blue, alpha);
+            }
+            IsEnabled => return Ok(u32::from(gl!(host, c"glIsEnabled", (u32) -> u8, a))),
+            GetBoolean => {
+                // The colour mask is four values; every other boolean state here is one.
+                let count = if a == 0x0c23 { 4 } else { 1 };
+                let mut values = [0u8; 16];
+                gl!(host, c"glGetBooleanv", (u32, *mut u8), a, values.as_mut_ptr());
+                if !memory.write_raw(b, &values[..count]) {
+                    return Ok(self.reject());
+                }
+            }
+            // Every texture parameter of OpenGL ES 1.1 takes an enum, which is not scaled.
+            TextureParameterFixed => self.sampling.parameter(host, a, b, c as i32)?,
+            LoadMatrixFixed => {
+                let Some(matrix) = words::<16>(memory, a).map(|matrix| matrix.map(|value| value as i32 as f32 / 65536.0))
+                else {
+                    return Ok(self.reject());
+                };
+                gl!(host, c"glLoadMatrixf", (*const f32), matrix.as_ptr());
+            }
+            OrthoFixed => {
+                let Some([e, f]) = words(memory, stack) else {
+                    return Ok(self.reject());
+                };
+                let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(|value| value as i32 as f32 / 65536.0);
+                if cfg!(target_os = "macos") {
+                    gl!(host, c"glOrtho", (f64, f64, f64, f64, f64, f64),
+                        a.into(), b.into(), c.into(), d.into(), e.into(), f.into());
+                } else {
+                    gl!(host, c"glOrthof", (f32, f32, f32, f32, f32, f32), a, b, c, d, e, f);
+                }
+            }
             Color => gl!(
                 host,
                 c"glColor4f",
@@ -1722,8 +1769,8 @@ mod untranslated_tests {
 
     #[test]
     fn lists_only_untranslated_gl_imports() {
-        let symbols: [&[u8]; 5] = [b"_glGetFloatv", b"_glLightxv", b"_objc_msgSend", b"_glLightxv", b"_glClipPlanef"];
-        assert_eq!(untranslated_imports(symbols.into_iter()), ["glClipPlanef", "glLightxv"]);
+        let symbols: [&[u8]; 5] = [b"_glGetFloatv", b"_glLogicOp", b"_objc_msgSend", b"_glLogicOp", b"_glClipPlanef"];
+        assert_eq!(untranslated_imports(symbols.into_iter()), ["glClipPlanef", "glLogicOp"]);
     }
 }
 

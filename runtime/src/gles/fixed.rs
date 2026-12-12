@@ -5,6 +5,11 @@ use std::io;
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     AlphaFunc,
+    /// A function whose arguments from `first` on are 16.16 fixed point, done as its float twin.
+    FixedPoint(&'static Operation, usize),
+    ColorFixed,
+    FixedVector(&'static Operation),
+    PointSize,
     ColorBytes,
     DepthRange,
     Fog,
@@ -59,6 +64,28 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a60f48, Hook::Fixed(Operation::TextureEnvironment)),
     (0x36a60f70, Hook::Fixed(Operation::TextureEnvironmentVector)),
     (0x36a61178, Hook::Fixed(Operation::Translate)),
+    (0x36a60028, Hook::Fixed(Operation::FixedPoint(&Operation::AlphaFunc, 1))),
+    (0x36a60210, Hook::Fixed(Operation::ColorFixed)),
+    (0x36a603a4, Hook::Fixed(Operation::FixedPoint(&Operation::DepthRange, 0))),
+    (0x36a60508, Hook::Fixed(Operation::FixedVector(&Operation::FogVector))),
+    (0x36a6059c, Hook::Fixed(Operation::FixedPoint(&Operation::Frustum, 0))),
+    (0x36a60938, Hook::Fixed(Operation::FixedPoint(&Operation::LightModel, 1))),
+    (0x36a60970, Hook::Fixed(Operation::FixedVector(&Operation::LightModelVector))),
+    (0x36a609d4, Hook::Fixed(Operation::FixedPoint(&Operation::Light, 2))),
+    (0x36a609f4, Hook::Fixed(Operation::FixedVector(&Operation::LightVector))),
+    (0x36a60a34, Hook::Fixed(Operation::FixedPoint(&Operation::LineWidth, 0))),
+    (0x36a60ae4, Hook::Fixed(Operation::FixedPoint(&Operation::Material, 2))),
+    (0x36a60b24, Hook::Fixed(Operation::FixedVector(&Operation::MaterialVector))),
+    (0x36a60b7c, Hook::Fixed(Operation::FixedVector(&Operation::MultMatrix))),
+    (0x36a60bd0, Hook::Fixed(Operation::FixedPoint(&Operation::Normal, 0))),
+    (0x36a60cbc, Hook::Fixed(Operation::PointSize)),
+    (0x36a60cdc, Hook::Fixed(Operation::FixedPoint(&Operation::PointSize, 0))),
+    (0x36a60d20, Hook::Fixed(Operation::FixedPoint(&Operation::PolygonOffset, 0))),
+    (0x36a60df4, Hook::Fixed(Operation::FixedPoint(&Operation::Rotate, 0))),
+    (0x36a60e58, Hook::Fixed(Operation::FixedPoint(&Operation::Scale, 0))),
+    (0x36a60fd0, Hook::Fixed(Operation::FixedPoint(&Operation::TextureEnvironment, 2))),
+    (0x36a60ff0, Hook::Fixed(Operation::FixedVector(&Operation::TextureEnvironmentVector))),
+    (0x36a611b0, Hook::Fixed(Operation::FixedPoint(&Operation::Translate, 0))),
 ];
 
 pub(super) fn call(
@@ -73,7 +100,79 @@ pub(super) fn call(
     if context.host_index != 0 {
         return Ok(context.reject());
     }
+    let float = |fixed: u32| (fixed as i32 as f32 / 65536.0).to_bits();
     match operation {
+        FixedPoint(twin, first) => {
+            // The texture environment's mode, sources and operands are enums, which the float
+            // function takes as numbers; only its scales and colours are fixed point.
+            let enumerated = matches!(twin, TextureEnvironment) && !matches!(b, 0x8573 | 0x0d1c);
+            let convert = |value: u32| if enumerated { (value as f32).to_bits() } else { float(value) };
+            let mut parts = [a, b, c, d];
+            for part in &mut parts[first..] {
+                *part = convert(*part);
+            }
+            if matches!(twin, Frustum) {
+                // Its last two arguments are on the stack, where the float twin reads them.
+                let Some([near, far]) = words(memory, stack) else {
+                    return Ok(context.reject());
+                };
+                let [left, right, bottom, top] = parts.map(f32::from_bits);
+                let (near, far) = (f32::from_bits(float(near)), f32::from_bits(float(far)));
+                if cfg!(target_os = "macos") {
+                    gl!(host, c"glFrustum", (f64, f64, f64, f64, f64, f64),
+                        left.into(), right.into(), bottom.into(), top.into(), near.into(), far.into());
+                } else {
+                    gl!(host, c"glFrustumf", (f32, f32, f32, f32, f32, f32), left, right, bottom, top, near, far);
+                }
+                return Ok(0);
+            }
+            return call(context, host, *twin, parts, stack, memory);
+        }
+        FixedVector(twin) => {
+            let (parameter, address) = match twin {
+                MultMatrix => (0, a),
+                LightModelVector | FogVector => (a, b),
+                _ => (b, c),
+            };
+            let count = match (twin, parameter) {
+                (MultMatrix, _) => 16,
+                (LightVector, 0x1204) => 3,
+                (LightVector, 0x1200..=0x1203) => 4,
+                (LightModelVector, 0x0b53) => 4,
+                (MaterialVector, 0x1200..=0x1202 | 0x1600 | 0x1602) => 4,
+                (TextureEnvironmentVector, 0x2201) => 4,
+                (FogVector, 0x0b66) => 4,
+                _ => 1,
+            };
+            let mut bytes = [0u8; 64];
+            if !memory.read_raw(address, &mut bytes[..count * 4]) {
+                return Ok(context.reject());
+            }
+            // Single values that are enums stay numbers: the fog mode, the two-sided light
+            // model and the texture environment's mode.
+            let enumerated = count == 1
+                && matches!((twin, parameter), (FogVector, 0x0b65) | (LightModelVector, 0x0b52) | (TextureEnvironmentVector, 0x2200));
+            let values: Vec<f32> = bytes[..count * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|value| u32::from_le_bytes(*value))
+                .map(|value| if enumerated { value as f32 } else { f32::from_bits(float(value)) })
+                .collect();
+            match twin {
+                MultMatrix => gl!(host, c"glMultMatrixf", (*const f32), values.as_ptr()),
+                LightVector => gl!(host, c"glLightfv", (u32, u32, *const f32), a, b, values.as_ptr()),
+                MaterialVector => gl!(host, c"glMaterialfv", (u32, u32, *const f32), a, b, values.as_ptr()),
+                TextureEnvironmentVector => gl!(host, c"glTexEnvfv", (u32, u32, *const f32), a, b, values.as_ptr()),
+                FogVector => gl!(host, c"glFogfv", (u32, *const f32), a, values.as_ptr()),
+                _ => gl!(host, c"glLightModelfv", (u32, *const f32), a, values.as_ptr()),
+            }
+        }
+        ColorFixed => {
+            let [red, green, blue, alpha] = [a, b, c, d].map(|value| f32::from_bits(float(value)));
+            gl!(host, c"glColor4f", (f32, f32, f32, f32), red, green, blue, alpha);
+        }
+        PointSize => gl!(host, c"glPointSize", (f32), f32::from_bits(a)),
         AlphaFunc => gl!(host, c"glAlphaFunc", (u32, f32), a, f32::from_bits(b)),
         ColorBytes => gl!(
             host,

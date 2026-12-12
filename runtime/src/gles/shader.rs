@@ -26,9 +26,12 @@ pub(super) enum Operation {
     ActiveUniform,
     UniformLocation,
     UniformFloat,
+    UniformFloat2,
     UniformFloat3,
     UniformFloat4,
     UniformInteger,
+    UniformInteger2,
+    Validate,
     UniformIntegerVector(usize),
     UniformVector(usize),
     UniformMatrix(usize),
@@ -56,6 +59,9 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a61ebc, Hook::Shader(Operation::ActiveUniform)),
     (0x36a61e9c, Hook::Shader(Operation::UniformLocation)),
     (0x36a61a8c, Hook::Shader(Operation::UniformFloat)),
+    (0x36a61ab0, Hook::Shader(Operation::UniformFloat2)),
+    (0x36a61b90, Hook::Shader(Operation::UniformInteger2)),
+    (0x36a61a70, Hook::Shader(Operation::Validate)),
     (0x36a61adc, Hook::Shader(Operation::UniformFloat3)),
     (0x36a61b24, Hook::Shader(Operation::UniformFloat4)),
     (0x36a61b74, Hook::Shader(Operation::UniformInteger)),
@@ -235,6 +241,9 @@ pub(super) fn call(
                 f32::from_bits(fourth));
         }
         UniformInteger => gl!(host, c"glUniform1i", (i32, i32), a as i32, b as i32),
+        UniformInteger2 => gl!(host, c"glUniform2i", (i32, i32, i32), a as i32, b as i32, c as i32),
+        UniformFloat2 => gl!(host, c"glUniform2f", (i32, f32, f32), a as i32, f32::from_bits(b), f32::from_bits(c)),
+        Validate => gl!(host, c"glValidateProgram", (u32), a),
         Detach => gl!(host, c"glDetachShader", (u32, u32), a, b),
         VertexAttribute => {
             let Some([w]) = words(memory, stack) else {
