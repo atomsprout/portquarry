@@ -28,6 +28,8 @@ We do not distribute games or link to copies of them. Use packages you have the 
 tools/fetch-ipas.py urls.txt
 ```
 
+Before a long download, `tools/fetch-ipas.py --verify urls.txt` checks the list without downloading: it asks each address for its first bytes and size and names the lines that are dead, empty, too small, duplicated or not an .ipa.
+
 `urls.txt` has one direct address of an .ipa file per line; add ` -> Name.ipa` after an address whose last part is not a file name. You choose the addresses: the script does not search for games. Files go to `~/Desktop/PortQuarry Game IPA` (or the folder given as second argument), those already there are kept, and an interrupted download resumes on the next run. Candidates are matched by name, so "Angry Birds Rio" counts as "Angry Birds"; check odd ones by hand.
 
 ## Running a survey

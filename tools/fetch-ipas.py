@@ -2,6 +2,10 @@
 """Downloads the packages you list, checks them and shows how far the survey collection is.
 
 Usage: tools/fetch-ipas.py URLS.txt [FOLDER]
+       tools/fetch-ipas.py --verify URLS.txt
+
+--verify downloads nothing: it asks each address for its first bytes and its size, and says
+which lines are dead, empty or not an .ipa, so the list can be fixed before a long download.
 
 URLS.txt has one address per line, each the direct address of an .ipa file you chose and have
 the right to use; empty lines and lines starting with # are skipped. A line may end with
@@ -24,6 +28,8 @@ GOAL = 100
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify":
+        return verify(Path(sys.argv[2]))
     if len(sys.argv) not in (2, 3):
         print(__doc__.strip(), file=sys.stderr)
         return 2
@@ -44,21 +50,69 @@ def main() -> int:
     return 0
 
 
-def download(listing: Path, folder: Path) -> list[str]:
-    failed = []
+def entries(listing: Path) -> tuple[list[tuple[str, str]], list[str]]:
+    """The (address, file name) pairs of a listing, and a line for each entry that is unusable."""
+    good, bad = [], []
     for line in listing.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         address, _, name = (part.strip() for part in line.partition(" -> "))
         parts = urllib.parse.urlsplit(address)
-        if parts.scheme not in ("https", "http", "file"):
-            failed.append(f"{address}: not an http(s) address")
-            continue
         name = Path(name or urllib.parse.unquote(parts.path)).name
-        if not name.lower().endswith(".ipa"):
-            failed.append(f"{address}: the name does not end in .ipa; add ' -> Name.ipa'")
+        if parts.scheme not in ("https", "http", "file"):
+            bad.append(f"{address}: not an http(s) address")
+        elif not name.lower().endswith(".ipa"):
+            bad.append(f"{address}: the name does not end in .ipa; add ' -> Name.ipa'")
+        else:
+            good.append((address, name))
+    return good, bad
+
+
+def verify(listing: Path) -> int:
+    good, bad = entries(listing)
+    names = {}
+    alive = 0
+    for address, name in good:
+        if name.lower() in names:
+            bad.append(f"{address}: same file name as {names[name.lower()]}")
             continue
+        names[name.lower()] = address
+        # The first four bytes only; "%{size_download}" tells whether the server honoured that.
+        asked = subprocess.run(
+            ["curl", "--fail", "--silent", "--location", "--max-time", "60", "--range", "0-3", "--output", "-",
+             "--dump-header", "-", "--", address],
+            capture_output=True,
+        )
+        if asked.returncode != 0:
+            bad.append(f"{address}: no answer or an error (curl {asked.returncode})")
+            continue
+        head, _, body = asked.stdout.rpartition(b"\r\n\r\n")
+        if not body:
+            bad.append(f"{address}: empty")
+        elif body[:4] != b"PK\x03\x04":
+            bad.append(f"{address}: not an .ipa (a web page?)")
+        else:
+            sizes = re.findall(rb"(?im)^content-range:\s*bytes\s+\d+-\d+/(\d+)", head) or re.findall(
+                rb"(?im)^content-length:\s*(\d+)", head
+            )
+            size = int(sizes[-1]) if sizes else len(body)
+            if size < 100_000:
+                bad.append(f"{address}: only {size} bytes, too small for an app")
+                continue
+            alive += 1
+            print(f"ok {size / (1 << 20):6.0f} MB  {name}")
+    print(f"\n{alive} of {alive + len(bad)} addresses lead to an .ipa.")
+    if bad:
+        print("\nFix or remove:")
+        for line in bad:
+            print(f"  {line}")
+    return 0 if not bad else 1
+
+
+def download(listing: Path, folder: Path) -> list[str]:
+    good, failed = entries(listing)
+    for address, name in good:
         target = folder / name
         if target.exists():
             print(f"have {name}")
