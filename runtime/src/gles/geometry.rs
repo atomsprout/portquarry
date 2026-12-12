@@ -1,5 +1,5 @@
 use super::{
-    symbol, words, Array, Context, Host, Operation as Hook, COLOR_ARRAY, FIXED_ARRAYS,
+    symbol, words, Array, Context, Host, Operation as Hook, COLOR_ARRAY, FIXED, FIXED_ARRAYS,
     MAX_TRANSFER, NORMAL_ARRAY, TEXCOORD_ARRAYS, TEXTURE0, VERTEX_ARRAY,
 };
 use crate::vm::Vm;
@@ -557,7 +557,7 @@ pub(super) fn draw(
             }
             context.arrays[index].map(|array| (array, 0))
         };
-        let Some((array, normalized)) = array else {
+        let Some((mut array, normalized)) = array else {
             context.reject();
             return Ok(());
         };
@@ -573,10 +573,20 @@ pub(super) fn draw(
                 .geometry
                 .bytes(memory, array.buffer, address, length as usize)
         });
-        let Some(data) = data else {
+        let Some(mut data) = data else {
             context.reject();
             return Ok(());
         };
+        if array.format == FIXED {
+            // Desktop OpenGL's client arrays take floats for GLES 16.16 coordinates.
+            for vertex in data.chunks_mut(array.stride as usize) {
+                for component in vertex[..array.components as usize].as_chunks_mut::<4>().0 {
+                    let value = i32::from_le_bytes(*component) as f32 / 65536.0;
+                    *component = value.to_ne_bytes();
+                }
+            }
+            array.format = 0x1406; // GL_FLOAT
+        }
         backing.push((index, array, normalized, data));
     }
     for (index, array, normalized, data) in &backing {

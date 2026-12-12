@@ -21,6 +21,7 @@ const RENDERBUFFER: u32 = 0x8d41;
 const RGBA: u32 = 0x1908;
 const BGRA: u32 = 0x80e1;
 const UNSIGNED_BYTE: u32 = 0x1401;
+const FIXED: u32 = 0x140c;
 const MAX_TRANSFER: usize = 16 * 1024 * 1024;
 const INVALID_OPERATION: u32 = 0x0502;
 const TEXTURE0: u32 = 0x84c0;
@@ -56,6 +57,8 @@ enum Operation {
     ConnectTexture,
     CheckFramebuffer,
     RenderbufferStorage,
+    RenderbufferStorageMultisample,
+    ResolveMultisampleFramebuffer,
     RenderbufferParameter,
     GenFramebuffers,
     GenRenderbuffers,
@@ -167,6 +170,8 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a625b8, Operation::DeleteRenderbuffers),
     (0x36a60328, Operation::DeleteTextures),
     (0x36a62a30, Operation::DiscardFramebuffer),
+    (0x36a62a50, Operation::RenderbufferStorageMultisample),
+    (0x36a62a80, Operation::ResolveMultisampleFramebuffer),
     (0x36a62284, Operation::GenerateMipmap),
     (0x36a62758, Operation::GenerateMipmap),
     (0x36a6047c, Operation::Finish),
@@ -624,7 +629,11 @@ impl Gles {
                     };
                     if context.framebuffer_status(host, FRAMEBUFFER)? == FRAMEBUFFER_COMPLETE {
                         if self.capturing {
-                            self.frame = Some(read_drawable(host, layout, context.pack_alignment)?);
+                            self.frame = Some(multisample::read_drawable(
+                                host,
+                                layout,
+                                context.pack_alignment,
+                            )?);
                         }
                         1
                     } else {
@@ -805,6 +814,7 @@ macro_rules! fbo {
 
 mod fixed;
 mod geometry;
+mod multisample;
 #[cfg(target_os = "ios")]
 mod packed;
 mod sampling;
@@ -944,6 +954,26 @@ impl Context {
                 );
             }
             CheckFramebuffer => return self.framebuffer_status(host, a),
+            RenderbufferStorageMultisample => {
+                let Some([height]) = words(memory, stack) else {
+                    return Ok(self.reject());
+                };
+                if d > 4096 || height > 4096 {
+                    return Ok(self.reject());
+                }
+                #[cfg(target_os = "ios")]
+                if a == RENDERBUFFER {
+                    self.packed.change_storage(host)?;
+                }
+                if !multisample::storage(host, a, b as i32, c, d as i32, height as i32)? {
+                    return Ok(self.reject());
+                }
+            }
+            ResolveMultisampleFramebuffer => {
+                if !multisample::resolve(host)? {
+                    return Ok(self.reject());
+                }
+            }
             RenderbufferStorage => {
                 if c > 4096 || d > 4096 {
                     return Ok(self.reject());
@@ -1302,7 +1332,7 @@ impl Context {
                     [a, b, c, d]
                 };
                 let component_size = match b {
-                    0x1406 => 4,
+                    0x1406 | FIXED => 4,
                     0x1400 | UNSIGNED_BYTE => 1,
                     0x1402 => 2,
                     _ => return Ok(self.reject()),
@@ -1401,6 +1431,7 @@ impl Context {
                     | 0x8b8d
                     | 0x8ca6
                     | 0x8ca7
+                    | 0x8caa
                     | 0x8d57
                     | 0x8dfb..=0x8dfd => 1,
                     _ => return Ok(self.reject()),
