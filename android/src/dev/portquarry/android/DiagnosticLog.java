@@ -92,8 +92,12 @@ final class DiagnosticLog {
                 }
                 double seconds = Math.max(0.001, (now - crashSampledAt) / 1e9);
                 crashSampledAt = now;
+                // What iOS 6 apps have played so far tells a silent game that never asked for
+                // sound from one whose sound was lost on the way out.
+                String sound = NativeRuntime.nativeAudioSummary();
                 NativeRuntime.nativeCrashNote(state + ", " + Math.round(taken / seconds) + " fps, memory "
-                    + residentMegabytes() + " MB", false);
+                    + residentMegabytes() + " MB, sound played: "
+                    + (sound == null || sound.isEmpty() ? "none" : sound), false);
                 main.postDelayed(this, CRASH_SAMPLE_INTERVAL_MS);
             }
         }, CRASH_SAMPLE_INTERVAL_MS);

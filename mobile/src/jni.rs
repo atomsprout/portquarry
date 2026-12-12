@@ -707,6 +707,15 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeCrashNote(
     }
 }
 
+/// What guests have played since the first call; see `audio_summary`.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAudioSummary<'local>(
+    env: JNIEnv<'local>,
+    _: JClass<'local>,
+) -> JString<'local> {
+    env.new_string(portquarry_runtime::audio_summary()).unwrap_or_default()
+}
+
 /// Crashes on purpose ("panic" or "signal"), to check the crash record on a device.
 #[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeCrashTest(

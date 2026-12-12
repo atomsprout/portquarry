@@ -30,9 +30,15 @@ enum CrashRecord {
         }
         sampler = Timer.scheduledTimer(withTimeInterval: sampleInterval, repeats: true) { [weak session] _ in
             guard let session else { return }
+            // What iOS 6 apps have played so far tells a silent game that never asked for
+            // sound from one whose sound was lost on the way out.
+            var played = [CChar](repeating: 0, count: 512)
+            pq_guest_audio_summary(&played, played.count)
+            let sound = String(cString: played)
             pq_crash_note("\(session.phaseDescription), \(session.framesPerSecond) fps, "
                           + "compiled code \(session.jitActive ? "running" : "not running"), "
-                          + "memory \(DiagnosticLog.footprintMegabytes()) MB")
+                          + "memory \(DiagnosticLog.footprintMegabytes()) MB, "
+                          + "sound played: \(sound.isEmpty ? "none" : sound)")
         }
         // For checking the record on a device: PQ_CRASH_TEST=panic or signal, ten seconds in.
         if let kind = ProcessInfo.processInfo.environment["PQ_CRASH_TEST"] {

@@ -75,4 +75,6 @@ final class NativeRuntime {
     static native String nativeCrashInstall(String directory, String header);
     static native void nativeCrashNote(String message, boolean fatal);
     static native void nativeCrashTest(String kind);
+    /** What iOS 6 apps have played since the first call, by audio path; empty when nothing. */
+    static native String nativeAudioSummary();
 }
