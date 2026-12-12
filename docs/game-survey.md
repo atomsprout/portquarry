@@ -61,6 +61,10 @@ On 2026-12-11 the 17 packages we have were surveyed with PortQuarry 0.6.0 on a M
 - Temple Run 1.6 is open: its start screen shows the temple gate but no title or menu on top of it. The game itself is fine: after the taps the run starts with score, coins and pause button drawn. Whether the title is missing or this version shows none has to be compared on a phone.
 - Dungeon Hunter 3 1.4.0 ended the run with an abort inside macOS's own OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor`, from `glDrawArrays`). This is the Mac's OpenGL-on-Metal layer and does not happen on phones, where the game has been played; on the Mac the game cannot be surveyed until the draw that triggers it is found.
 - Added the same day: 乐动达人 (BeatMaster) 1.0.11: running, menu drawn with Chinese text right and loading spinners turning for song covers it cannot fetch; no sound on the menu.
+- Nine more packages found on this Mac were surveyed the same day: 6 running (SPY mouse 1.0.1, 1.0.3, 1.0.5 and 1.1.1, Flappy Bird 1.0 and 1.1), 2 still picture, 1 quit.
+  - Fruit Ninja Lite 1.7.4 (ARMv6 only) quits two seconds after it draws: the runtime reports a guest fault reading address 0 at 0x362d6d74. A real failure; 1.8.4 does not have it.
+  - Jetpack Joyride 1.3.5 stays on the Halfbrick loading screen ("Refuelling bad as hog…") for the whole 75 s, taps included. Its log ends at "Using OpenFeint version … https://api.openfeint.com/". A real failure; 1.4.3 reaches the game.
+  - Temple Run 1.5 shows the same start screen as 1.6, see above.
 - Flappy Bird and BuzzBee played no sound, which is right: both are silent until the first tap.
 
 ## Candidates
