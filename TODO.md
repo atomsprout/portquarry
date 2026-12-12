@@ -63,8 +63,8 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - UIKit views in the GL layer's window are drawn over the game picture.
 - VFP short vectors (FPSCR LEN and STRIDE).
 - Diagnostics: `PQ_TRACE_GL=1` prints GL call counts and failing shader sources; aborts and CPU stops report thread, registers and stack.
-- Checked before release: `make test`, `make game-sound-smoke`; Pixel 6 with the release APK, Where's My Water menu, JIT line in logcat, no crash. Not checked on an iPhone: the iPhone 14 was unreachable (2026-12-12).
-- [ ] Check 0.6.2 on the iPhone 14 once it is reachable, and try the newly opened games on a phone.
+- Checked before release: `make test`, `make game-sound-smoke`; Pixel 6 with the release APK, Where's My Water menu, JIT line in logcat, no crash. iPhone 11 (iOS 26.0.1), after the release: Home screen, Where's My Water, Peggle and Ridiculous Fishing with touch, Ridiculous Fishing with JIT through StikDebug.
+- [ ] Try the other newly opened games on a phone.
 
 ## Done in 0.6.1
 

@@ -24,7 +24,7 @@ We went through the games that quit or stayed blank in 0.6.1. The full table is 
 - **Movie player:** tearing down a movie that never played no longer raises an exception.
 - **Still failing:** GTA III is black for its first minutes (the intro movies are not shown). Sword & Sworcery EP still quits after 20 to 60 s in most runs, and Shark Dash is black in some runs; both were unsteady before. Dungeon Hunter 3 still aborts on the Mac's OpenGL driver only.
 
-The survey ran twice on the final code on a Mac, offline, without playing. On the Mac we also ran `make test` and `make game-sound-smoke` (Where's My Water, Minecraft PE 0.3.3). On a Pixel 6, the release APK opened Where's My Water to its menu with JIT on and no crash. None of the newly opened games was tried on a phone, and the iPhone 14 was out of reach, so this release was not checked on an iPhone.
+The survey ran twice on the final code on a Mac, offline, without playing. On the Mac we also ran `make test` and `make game-sound-smoke` (Where's My Water, Minecraft PE 0.3.3). On a Pixel 6, the release APK opened Where's My Water to its menu with JIT on and no crash. After the release, 0.6.2 was put on an iPhone 11 (iOS 26.0.1): the Home screen, Where's My Water (56 fps, with sound), and two of the newly opened games, Peggle (title, then name entry with the keyboard after a tap) and Ridiculous Fishing (intro, taps move it on; also with JIT on through StikDebug). The other newly opened games were not tried on a phone.
 
 ## PortQuarry 0.6.1 games
 
