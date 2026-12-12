@@ -36,7 +36,7 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 
 ## Game survey (after 0.6.0, not released)
 
-- `make ipa-check` says which .ipa files can run (iOS 6 or lower, ARMv7/ARMv6, decrypted); `make game-survey` opens each app afresh on the Mac and writes `build/game-survey/report.md`. See `docs/game-survey.md`, which also lists about 100 candidate games. 27 packages surveyed so far (11 distinct games beyond version variants are still few): 18 running, 7 still picture, 1 quit, 1 test failure.
+- `make ipa-check` says which .ipa files can run (iOS 6 or lower, ARMv7/ARMv6, decrypted); `make game-survey` opens each app afresh on the Mac and writes `build/game-survey/report.md`. See `docs/game-survey.md`, which also lists about 100 candidate games. 27 packages surveyed so far, 19 different games: 18 running, 7 still picture, 1 quit, 1 test failure.
 - [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only; find which draw state triggers it so the game can be surveyed.
 - [ ] Temple Run 1.6 in the survey: the start screen shows the temple gate with no title or menu over it for 60 s; a tap starts a normal run. Compare with a phone to see whether an overlay is missing on the Mac.
 - [ ] Fruit Ninja Lite 1.7.4 (ARMv6 only, `build/ios6-classics-qa/ipAs`) quits 2 s after drawing in the survey: guest fault reading address 0 at 0x362d6d74 (a system library address). Find which call returns nil; 1.8.4 is fine.
