@@ -807,6 +807,27 @@ impl Firmware {
             absolute = self.working_directory.join(path);
             &absolute
         };
+        // "res/640/../../Default.png": games build such paths. Each ".." drops the name before
+        // it; the volumes below are then never asked to walk upwards.
+        let upward;
+        let path = if path.components().any(|part| part == Component::ParentDir) {
+            let mut parts = Vec::new();
+            for part in path.components() {
+                match part {
+                    Component::ParentDir => {
+                        if parts.last().is_some_and(|last| matches!(last, Component::Normal(_))) {
+                            parts.pop();
+                        }
+                    }
+                    Component::CurDir => {}
+                    part => parts.push(part),
+                }
+            }
+            upward = parts.iter().collect::<PathBuf>();
+            upward.as_path()
+        } else {
+            path
+        };
         // The firmware's /Library/Preferences is a link to /private/var/preferences, on the data
         // volume, where SystemConfiguration keeps the network preferences.
         let preferences;
@@ -826,6 +847,25 @@ impl Firmware {
                 beside_bundle.as_path()
             }
             _ => path,
+        };
+        // On iOS 6 an app's bundle lies in its container, beside Documents, and games find
+        // their files as "$HOME/Name.app/...". Imported apps are mounted under /Applications.
+        let in_container;
+        let path = match self.container.as_ref().and_then(|container| {
+            let private = Path::new("/private").join(container.strip_prefix("/").ok()?);
+            let relative = path.strip_prefix(container).or_else(|_| path.strip_prefix(&private)).ok()?;
+            let name = relative.components().next()?;
+            let bundle = self
+                .bundles
+                .iter()
+                .find(|bundle| bundle.guest_root.file_name() == Some(name.as_os_str()))?;
+            Some(bundle.guest_root.join(relative.strip_prefix(name).ok()?))
+        }) {
+            Some(bundle) => {
+                in_container = bundle;
+                in_container.as_path()
+            }
+            None => path,
         };
         if let Some(data) = &self.data {
             for prefix in ["/private/var", "/var", "/tmp"] {

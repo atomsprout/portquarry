@@ -1180,7 +1180,7 @@ impl Mach {
             || destination == TASK_PORT
                 && matches!(
                     message_id,
-                    MACH_PORT_REQUEST_NOTIFICATION | 3812 | 3814 | 3825 | 3826 | 4811 | 4813
+                    MACH_PORT_REQUEST_NOTIFICATION | 3413 | 3415 | 3812 | 3814 | 3825 | 3826 | 4811 | 4813
                 )
             || destination == NOTIFY_PORT && request_bits & 0x80000000 != 0
             || self.iokit.expects_complex(destination, message_id)
@@ -1419,8 +1419,18 @@ impl Mach {
             } else {
                 reply.extend(KERN_INVALID_ARGUMENT.to_le_bytes());
             }
-        } else if route == (TASK_PORT, TASK_GET_EXCEPTION_PORTS) {
-            if body.len() != 12 {
+        } else if route == (TASK_PORT, 3413) {
+            // task_set_exception_ports: a crash reporter's handler. Guest faults end the app
+            // in the runtime and never reach a handler, so the port is accepted and dropped.
+            if body.len() != 36 {
+                return Err(SEND_INVALID_DATA);
+            }
+            reply.extend(NDR);
+            reply.extend(0u32.to_le_bytes());
+        } else if route == (TASK_PORT, TASK_GET_EXCEPTION_PORTS) || route == (TASK_PORT, 3415) {
+            // task_swap_exception_ports sets like the call above and returns the old handlers
+            // the way task_get_exception_ports does: there are none.
+            if body.len() != if message_id == 3415 { 36 } else { 12 } {
                 return Err(SEND_INVALID_DATA);
             }
             reply_bits |= 0x80000000;

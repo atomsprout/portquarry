@@ -294,6 +294,7 @@ pub struct Process {
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     /// Results of asynchronous I/O requests, by control block, until aio_return collects them.
     finished_aio: HashMap<u32, Result<u32, u32>>,
+    trace_files: bool,
     /// Started without SpringBoard: the app registers as its own system app.
     standalone: bool,
     can_forward_audio_queues: bool,
@@ -625,6 +626,7 @@ impl Process {
             audio_queues: None,
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             finished_aio: HashMap::new(),
+            trace_files: std::env::var_os("PQ_TRACE_FILES").is_some(),
             standalone,
             can_forward_audio_queues: crate::audio_queue::AudioQueues::supports(image),
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -3126,6 +3128,15 @@ impl Process {
                             .socket_wait(number as u32, args[..6].try_into().unwrap(), error)
                     {
                         action = Action::WaitSocket(wait);
+                    }
+                }
+            }
+            // PQ_TRACE_FILES=1 lists the files an app asked for and did not get: open, access,
+            // stat and lstat (with their 64-bit forms) that failed.
+            if let (Err(error), true) = (result, self.trace_files) {
+                if matches!(number, 5 | 33 | 188 | 190 | 338 | 340) {
+                    if let Ok(path) = bsd::guest_path(&self.cpu.mem, args[0]) {
+                        eprintln!("[files] {} {number} errno {error}: {}", self.mach.pid, path.display());
                     }
                 }
             }
