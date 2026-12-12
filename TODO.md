@@ -34,6 +34,12 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Done in 0.6.0
+
+- The version moves to 0.6.0 after 42 releases in the 0.5 series; later fixes are 0.6.1 and up.
+- The crash record's 30-second note says what iOS 6 apps played, by audio path (#67).
+- Checked before release: `make test`, `make game-sound-smoke` (Where's My Water, Minecraft PE 0.3.3); iPhone 14 (iOS 17.3.1) with and without JIT, Where's My Water at 59–60 fps with audio rendered; Pixel 6 with the release APK, Where's My Water menu, JIT lines in logcat, an active audio track, no crash.
+
 ## Done in 0.5.41
 
 - The crash prompt says where to send the report (Discord, Telegram or a GitHub issue).
