@@ -34,31 +34,50 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
-## Game survey (after 0.6.0, not released)
+## Game survey: open failures (0.6.1)
 
-- `make ipa-check` says which .ipa files can run (iOS 6 or lower, ARMv7/ARMv6, decrypted); `make game-survey` opens each app afresh on the Mac and writes `build/game-survey/report.md`. See `docs/game-survey.md`, which also lists about 100 candidate games. 27 packages surveyed so far, 19 different games: 18 running, 7 still picture, 1 quit, 1 test failure.
-- [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only; find which draw state triggers it so the game can be surveyed.
-- [ ] Temple Run 1.6 in the survey: the start screen shows the temple gate with no title or menu over it for 60 s; a tap starts a normal run. Compare with a phone to see whether an overlay is missing on the Mac.
-- [x] Fruit Ninja Lite 1.7.4 quitting after 2 s is the package's fault: `fileArciveFat.bin` is 0 bytes in the .ipa, so the game finds none of its resources and crashes in `strlen(NULL)` writing the error. Nothing to fix here; a guest fault now reports the registers and the top of the stack, which is how this was found.
-- [ ] Jetpack Joyride 1.3.5 never leaves its loading screen (network on or off). It keeps presenting frames, its HTTP thread idles, and its last system call of note is a failed lookup of `com.apple.itunesstored.xpc` (twice), after OFXStore 2.0.2 starts. Likely an `SKProductsRequest` that gets neither products nor an error. Next: answer that service (what iOS 6 StoreKit sends and expects has to be read from StoreKit and StoreServices), starting with "no products". Would help every game that asks the store at launch.
-- [ ] Temple Run's start screen (see above) could not be compared on the iPhone 14: the game is not installed there and the phone was at 20 % battery, off the cable (2026-12-11). An earlier test saved the same gate picture as its reference (`build/ios-save-touch-retest/temple-reference.png`), so this is probably how the game looks.
-- [ ] Waiting for more packages from the owner; we do not download games ourselves.
+100 games surveyed with 0.6.1 on the Mac: 51 running, 24 still picture, 5 blank, 18 quit, 1 test failure, 1 not run. Table: `docs/games.md`; tool: `docs/game-survey.md`. We do not download games ourselves; the owner collects packages.
 
-### Plan: survey 100 games
+Quit:
+- [ ] Badland 1.2: Everyplay's allocator fails to map memory, `task_swap_exception_ports` is not answered, then SIGABRT.
+- [ ] Mega Jump 21.0.4: start-up request fails offline, then nil is inserted into an array. Try with the network on.
+- [ ] Flight Control 1.9.1: assertion in `CreateTexture565` after "Error loading file: CC_Stat.bin"; also "initListenSocket: Operation not supported on socket".
+- [ ] Terraria 1.1.935: exception in `-[AVAssetWriterInput initWithMediaType:outputSettings:sourceFormatHint:]`.
+- [ ] Street Fighter IV 1.00.00: intro movie does not play; after a tap, NSRangeException removing the "status" observer from MPQueuePlayer.
+- [ ] Infinity Blade 7630.0: fault at 0xcb7e1c on thread 10 after MPAVController autoplay messages (movie player again).
+- [ ] Ridiculous Fishing 1.2.2, 植物大战僵尸长城版 1.9.12: "Terminating since there is no system app" before the first frame.
+- [ ] Chrono Trigger 1.0.0: `strlen(NULL)` from `std::string::operator=(const char*)`.
+- [ ] Reckless Racing 1.3.0 (fault 0x17d52c), GTA Chinatown Wars 1.1.0 (0x4998c4): both log "Couldn't connect to com.apple.audio.AudioQueueServer" first.
+- [ ] Faults in the game's own code, not yet read: Peggle 1.6 (0x2b8098), Plants vs Zombies 1.9 (0x1c5e90, thread 13), Real Racing 1.24 (0x71034), Real Racing 2 1.13.03 (0xfac62, thread 12), Super Hexagon 1.3 (0x1365cc), The Sims 3 1.3.86 (0x96c0).
+- [ ] Robot Unicorn Attack: the package we have is iPad only; needs an iPhone version.
 
-Goal: a compatibility table of 100 iOS 6-era games, and fixes for the failures most of them share. Not started; 17 of 100 surveyed so far.
+Blank:
+- [ ] Chaos Rings 1.0.0: matrix palette functions (`glCurrentPaletteMatrixOES`, `glMatrixIndexPointerOES`, `glWeightPointerOES`) not translated.
+- [ ] Plague Inc. 1.8.1, Pac-Man 2.4.1, GTA III 1.3.5: cause not found. GTA III and Shark Dash log MediaLibrary.sqlitedb errors.
 
-1. **Collect packages (owner).** Take games from the candidate list in `docs/game-survey.md` into `~/Desktop/PortQuarry Game IPA`, a version from before iOS 7 each. Small 2D games first, the large 3D ones last. Run `make ipa-check` on the folder and replace what it rejects. Substitutes are fine when a title cannot be found: the aim is 100 packages that pass the check, spread over the seven groups.
-2. **Survey in batches of about 20.** `make game-survey` after each batch, so problems in the tool or the runtime show early. Keep each batch's `report.md`.
-3. **Look at every picture.** The result column cannot tell a working menu from a broken one. For each game note by hand: menu right, picture wrong (what), or stuck (where).
-4. **Sort the failures by cause, not by game:** did not open or quit (missing system call, framework or entitlement: read `guest.log`), blank or wrong picture (GL functions not translated, shaders, texture formats), no sound although the game should have some (`sound played`), test failure on the Mac only (the macOS OpenGL driver, as with Dungeon Hunter 3: recheck on a phone before counting it).
-5. **Fix by reach.** A cause shared by five games comes before one game's own problem. Each fix gets the game that showed it as a test where the package is small enough to keep running locally.
-6. **Recheck on phones.** Every game that fails on the Mac but is not explained, and a sample of ten that pass, on the iPhone 14 and the Pixel 6, with touch: the survey never plays a game.
-7. **Publish.** The table goes into `docs/compatibility.md` (game, version, result, sound, notes), with the PortQuarry version it was made with. Rerun the whole survey before a release that changes graphics, audio or the kernel layer, and compare with the last table.
+Unsteady (also in 0.6.0):
+- [ ] Sword & Sworcery EP 1.06: audio thread reads past a buffer after 20 to 60 s (fault near 0x117b8c, thread 7); two of three runs.
+- [ ] Game Dev Story 1.0.0: one run in three quits with "incorrect checksum for freed object".
+- [ ] Shark Dash 1.1.1: sign-in notice in some runs, black in others.
 
-Done means: 100 packages surveyed and looked at, every failure has a cause written down, the shared causes are fixed or listed here as open items, and the table is published.
+Other:
+- [ ] GL functions many games import and we do not translate: `glRenderbufferStorageMultisampleAPPLE` and `glResolveMultisampleFramebufferAPPLE` (34 games), `glGetShaderSource` (15), `glCopyTexSubImage2D` (13), `glPointSizePointerOES` (12), `glGetFramebufferAttachmentParameterivOES` (11), `glGetPointerv` (5), `glCompressedTexSubImage2D` (5), `glCopyTexImage2D` (4).
+- [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only.
+- [ ] Jetpack Joyride 1.3.5 never leaves its loading screen; lookups of `com.apple.itunesstored.xpc` fail. 1.4.3 runs.
+- [ ] Temple Run 1.5 and 1.6: start screen shows the gate with no title or menu; a tap starts a normal run. Not compared on a phone yet.
+- [ ] Recheck on phones with touch: the unexplained failures and a sample of ten that pass. The survey never plays a game.
+- [ ] Rerun the whole survey before a release that changes graphics, audio or the kernel layer, and compare with `docs/games.md`.
 
-Known limits of the survey: it runs on the Mac (no phone frame rates, and macOS's OpenGL driver can abort where a phone would not), it does not play, and games that need their servers only show their start.
+## Done in 0.6.1
+
+- Survey tools: `make ipa-check`, `make game-survey`, `tools/fetch-ipas.py`; 100 games surveyed, every end picture looked at, table in `docs/games.md`.
+- System calls `getppid`, `sigaltstack`, `open_dprotected_np`, `sync`; `host_statistics`.
+- A keychain for each app, kept in its container.
+- `/Applications/Documents`, `/Applications/Library` and `/Applications/tmp` lead to the app's container.
+- 31 more OpenGL ES functions translated.
+- A guest fault reports thread, registers and stack.
+- Nine games that quit at start in 0.6.0 no longer do; none that ran in 0.6.0 got worse (the three that looked worse are unsteady in 0.6.0 too).
+- Fruit Ninja Lite 1.7.4 quitting is the package's fault (`fileArciveFat.bin` is 0 bytes).
 
 ## Done in 0.6.0
 

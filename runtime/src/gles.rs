@@ -651,7 +651,8 @@ impl Gles {
 pub(crate) fn untranslated_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
     let mut missing: Vec<String> = symbols
         .filter_map(|symbol| symbol.strip_prefix(b"_"))
-        .filter(|name| name.starts_with(b"gl"))
+        // An OpenGL name has a capital after "gl"; libc's glob and globfree do not.
+        .filter(|name| name.starts_with(b"gl") && name.get(2).is_some_and(u8::is_ascii_uppercase))
         .filter(|name| !names::NAMES.iter().any(|(known, _)| known.as_bytes() == *name))
         .map(|name| String::from_utf8_lossy(name).into_owned())
         .collect();
@@ -1769,7 +1770,7 @@ mod untranslated_tests {
 
     #[test]
     fn lists_only_untranslated_gl_imports() {
-        let symbols: [&[u8]; 5] = [b"_glGetFloatv", b"_glLogicOp", b"_objc_msgSend", b"_glLogicOp", b"_glClipPlanef"];
+        let symbols: [&[u8]; 6] = [b"_glGetFloatv", b"_glLogicOp", b"_objc_msgSend", b"_glLogicOp", b"_glClipPlanef", b"_globfree"];
         assert_eq!(untranslated_imports(symbols.into_iter()), ["glClipPlanef", "glLogicOp"]);
     }
 }

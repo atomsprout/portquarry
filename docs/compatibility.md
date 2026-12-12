@@ -1,5 +1,28 @@
 # Compatibility
 
+## PortQuarry 0.6.1 games
+
+We opened 100 iOS 6-era games one by one and fixed what stopped the most of them. The full table is in [games.md](games.md).
+
+| Result after 60 s | 0.6.0 | 0.6.1 |
+|---|---|---|
+| Running | 47 | 51 |
+| Still picture (a menu or a notice) | 23 | 24 |
+| Blank | 3 | 5 |
+| Quit | 27 | 18 |
+| Not surveyed (Mac driver abort; iPad-only package) | 1 | 2 |
+
+- **Now open:** Angry Birds Space 1.6.9, Bad Piggies 1.0.0, Bloons TD 5 2.12, Flow Free 1.9, Kingdom Rush 2.8.2, CSR Racing 1.0.5, Unblock Me 1.5.0 and geoDefense 1.4.9 quit at start in 0.6.0. Plague Inc. 1.8.1 no longer quits, but shows one colour.
+- **Keychain:** each app has its own keychain, kept with its data. Games that save a player ID or a purchase receipt there no longer fail.
+- **Old Unity games:** games that look for their data next to the app folder (`/Applications/Documents`, `Library`, `tmp`) now find their own container.
+- **System calls:** `getppid`, `sigaltstack`, `open_dprotected_np` and `sync` are answered. An app's crash reporter that sets up a signal stack no longer stops the app.
+- **Memory statistics:** `host_statistics` answers with the iPhone 4's memory. Games ask it to pick texture quality.
+- **OpenGL ES:** 31 more functions are translated: the fixed-point ES 1 calls (`glColor4x`, `glTranslatex`, `glTexEnvx`, `glLightx`, and the like), `glPointSize`, `glIsEnabled`, `glGetBooleanv`, `glUniform2f`, `glUniform2i` and `glValidateProgram`.
+- **IPA check:** packages made for iPad only are named as such instead of being opened.
+- **Still failing:** 18 games quit and 5 stay blank; each has its cause in the table. Three games are unsteady from run to run (Game Dev Story, Shark Dash, Sword & Sworcery), in 0.6.0 as well.
+
+The survey ran on a Mac, offline, without playing. On the Mac we also ran `make test` and `make game-sound-smoke`.
+
 ## PortQuarry 0.5.28 device motion and the magnetometer
 
 - **Device motion:** `CMMotionManager`'s device motion now reports attitude, gravity, user acceleration and rotation rate. Core Motion works these out inside the app from the accelerometer and gyroscope, and it reads the gyroscope 200 times a second. The runtime now wakes the app for each reading it is due, instead of only when something else woke it. Before, readings came too far apart and device motion delivered nothing.
