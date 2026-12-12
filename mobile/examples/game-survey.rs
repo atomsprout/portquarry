@@ -317,7 +317,10 @@ fn one(root: &Path, folder: &Path, package: &Path) -> io::Result<()> {
     let scratch = tempfile::Builder::new().prefix("device-").tempdir_in(folder)?;
     // Counting starts with the first call.
     portquarry_runtime::audio_summary();
-    let mut device = Device::unlocked_with(root, folder, scratch.path(), &[package.to_owned()])?;
+    // SURVEY_NETWORK=1 gives the apps this Mac's network connection, as on a phone that is online.
+    let network = std::env::var_os("SURVEY_NETWORK").is_some_and(|value| value == "1");
+    let mut device =
+        Device::unlocked_with_network(root, folder, scratch.path(), &[package.to_owned()], None, network)?;
     device.drag((280.0, 250.0), (40.0, 250.0), 20)?;
     device.run(Duration::from_millis(200))?;
     device.touch(portquarry_runtime::TouchPhase::Up, (40.0, 250.0));

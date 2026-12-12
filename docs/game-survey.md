@@ -38,7 +38,7 @@ Before a long download, `tools/fetch-ipas.py --verify urls.txt` checks the list 
 make game-survey FIRMWARE_ROOT=/path/to/extracted/firmware IPAS="'/path/to/folder with ipas'"
 ```
 
-`IPAS` takes files and folders. `SURVEY_OUTPUT` changes the output folder (`build/game-survey`). Each app takes about two minutes; packages that cannot run are skipped with the reason.
+`IPAS` takes files and folders. The apps run without a network connection; `SURVEY_NETWORK=1` in the environment gives them the Mac's. `SURVEY_OUTPUT` changes the output folder (`build/game-survey`). Each app takes about two minutes; packages that cannot run are skipped with the reason.
 
 For each app the survey starts a new iOS 6 with only that app installed, opens it from the Home screen and leaves it alone for 60 seconds. Then it taps the middle of the screen twice, which gets past "tap to start" screens but may also press a menu button.
 
@@ -62,8 +62,8 @@ On 2026-12-11 the 17 packages we have were surveyed with PortQuarry 0.6.0 on a M
 - Dungeon Hunter 3 1.4.0 ended the run with an abort inside macOS's own OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor`, from `glDrawArrays`). This is the Mac's OpenGL-on-Metal layer and does not happen on phones, where the game has been played; on the Mac the game cannot be surveyed until the draw that triggers it is found.
 - Added the same day: 乐动达人 (BeatMaster) 1.0.11: running, menu drawn with Chinese text right and loading spinners turning for song covers it cannot fetch; no sound on the menu.
 - Nine more packages found on this Mac were surveyed the same day: 6 running (SPY mouse 1.0.1, 1.0.3, 1.0.5 and 1.1.1, Flappy Bird 1.0 and 1.1), 2 still picture, 1 quit.
-  - Fruit Ninja Lite 1.7.4 (ARMv6 only) quits two seconds after it draws: the runtime reports a guest fault reading address 0 at 0x362d6d74. A real failure; 1.8.4 does not have it.
-  - Jetpack Joyride 1.3.5 stays on the Halfbrick loading screen ("Refuelling bad as hog…") for the whole 75 s, taps included. Its log ends at "Using OpenFeint version … https://api.openfeint.com/". A real failure; 1.4.3 reaches the game.
+  - Fruit Ninja Lite 1.7.4 (ARMv6 only) quits two seconds after it draws. The package is damaged, not PortQuarry: its `fileArciveFat.bin`, the index of the game's resource archive, is 0 bytes in the .ipa. The game then cannot find `xml/socialNetworks.xml`, and crashes in `strlen(NULL)` while writing the error message. Another copy of this version is needed.
+  - Jetpack Joyride 1.3.5 stays on the Halfbrick loading screen ("Refuelling bad as hog…") for the whole 75 s, taps included, with the network on or off. It keeps drawing frames and no thread is stuck; the last thing it does is look up `com.apple.itunesstored.xpc` (the App Store service, for in-app purchases through OFXStore 2.0.2), which PortQuarry does not provide, and it seems to wait for an answer that never comes. A real failure, not solved; 1.4.3 reaches the game.
   - Temple Run 1.5 shows the same start screen as 1.6, see above.
 - Flappy Bird and BuzzBee played no sound, which is right: both are silent until the first tap.
 

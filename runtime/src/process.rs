@@ -2421,10 +2421,21 @@ impl Process {
                     Stop::Count => {
                         io::Error::other(format!("instruction limit reached at {pc:#010x}"))
                     }
-                    Stop::Fault => io::Error::other(format!(
-                        "guest fault at {pc:#010x}: {:?}",
-                        self.cpu.last_fault
-                    )),
+                    Stop::Fault => {
+                        // The caller and the top of the stack tell where a fault in a
+                        // system library came from.
+                        let registers = self.cpu.st.r;
+                        let mut stack = [0; 96];
+                        let stack: Vec<_> = if self.cpu.mem.read_raw(registers[13], &mut stack) {
+                            (0..stack.len()).step_by(4).map(|at| word(&stack, at)).collect()
+                        } else {
+                            Vec::new()
+                        };
+                        io::Error::other(format!(
+                            "guest fault at {pc:#010x}: {:?}, thread {}, registers {registers:08x?}, stack {stack:08x?}",
+                            self.cpu.last_fault, self.scheduler.current.id
+                        ))
+                    }
                     _ => io::Error::other(format!("unexpected CPU stop {stop:?} at {pc:#010x}")),
                 });
             }
