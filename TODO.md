@@ -40,6 +40,22 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only; find which draw state triggers it so the game can be surveyed.
 - [ ] Waiting for more packages from the owner; we do not download games ourselves.
 
+### Plan: survey 100 games
+
+Goal: a compatibility table of 100 iOS 6-era games, and fixes for the failures most of them share. Not started; 17 of 100 surveyed so far.
+
+1. **Collect packages (owner).** Take games from the candidate list in `docs/game-survey.md` into `~/Desktop/PortQuarry Game IPA`, a version from before iOS 7 each. Small 2D games first, the large 3D ones last. Run `make ipa-check` on the folder and replace what it rejects. Substitutes are fine when a title cannot be found: the aim is 100 packages that pass the check, spread over the seven groups.
+2. **Survey in batches of about 20.** `make game-survey` after each batch, so problems in the tool or the runtime show early. Keep each batch's `report.md`.
+3. **Look at every picture.** The result column cannot tell a working menu from a broken one. For each game note by hand: menu right, picture wrong (what), or stuck (where).
+4. **Sort the failures by cause, not by game:** did not open or quit (missing system call, framework or entitlement: read `guest.log`), blank or wrong picture (GL functions not translated, shaders, texture formats), no sound although the game should have some (`sound played`), test failure on the Mac only (the macOS OpenGL driver, as with Dungeon Hunter 3: recheck on a phone before counting it).
+5. **Fix by reach.** A cause shared by five games comes before one game's own problem. Each fix gets the game that showed it as a test where the package is small enough to keep running locally.
+6. **Recheck on phones.** Every game that fails on the Mac but is not explained, and a sample of ten that pass, on the iPhone 14 and the Pixel 6, with touch: the survey never plays a game.
+7. **Publish.** The table goes into `docs/compatibility.md` (game, version, result, sound, notes), with the PortQuarry version it was made with. Rerun the whole survey before a release that changes graphics, audio or the kernel layer, and compare with the last table.
+
+Done means: 100 packages surveyed and looked at, every failure has a cause written down, the shared causes are fixed or listed here as open items, and the table is published.
+
+Known limits of the survey: it runs on the Mac (no phone frame rates, and macOS's OpenGL driver can abort where a phone would not), it does not play, and games that need their servers only show their start.
+
 ## Done in 0.6.0
 
 - The version moves to 0.6.0 after 42 releases in the 0.5 series; later fixes are 0.6.1 and up.
