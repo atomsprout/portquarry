@@ -543,6 +543,7 @@ dependencies = [
  "libc",
  "lzma-rust2",
  "plist",
+ "png",
  "portquarry-runtime",
  "ruzstd",
  "sha1",

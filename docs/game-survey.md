@@ -1,0 +1,64 @@
+# Game survey
+
+`make game-survey` opens many apps one after another on the Mac and writes a table of what happened. It answers "does it open, stay open, keep drawing and ask for sound", for as many apps as you give it. It does not tell whether a game plays well: for that, look at the pictures it saves, then try the game.
+
+## Which packages work
+
+PortQuarry runs the iPhone 4's iOS 6.0. A package can run if:
+
+- its `MinimumOSVersion` is 6.0 or lower. Most versions released before iOS 7 (September 2013) qualify; the latest version of a game usually does not.
+- its program has an ARMv7 or ARMv6 slice. Arm64-only builds cannot run.
+- it is decrypted. A copy straight from the App Store is encrypted.
+
+Check a folder before surveying it:
+
+```sh
+make ipa-check IPAS="'/path/to/folder with ipas'"
+```
+
+Each line starts with `ok` or the reason the package cannot run (`needs iOS 7.0`, `no ARMv7 or ARMv6 program`, `encrypted …`). A `*` after a slice marks it encrypted.
+
+We do not distribute games or link to copies of them. Use packages you have the right to use.
+
+## Running a survey
+
+```sh
+make game-survey FIRMWARE_ROOT=/path/to/extracted/firmware IPAS="'/path/to/folder with ipas'"
+```
+
+`IPAS` takes files and folders. `SURVEY_OUTPUT` changes the output folder (`build/game-survey`). Each app takes about two minutes; packages that cannot run are skipped with the reason.
+
+For each app the survey starts a new iOS 6 with only that app installed, opens it from the Home screen and leaves it alone for 60 seconds. Then it taps the middle of the screen twice, which gets past "tap to start" screens but may also press a menu button.
+
+`report.md` has one row per app:
+
+| Column | Meaning |
+|---|---|
+| Result | `running`: the picture kept changing in the 30 s before the taps. `still picture`: it did not, which is normal for a menu without animation. `blank`: one colour fills the screen. `quit: …`: the Home screen came back. `did not open`: the Home screen never left. `…, then quit after the taps`: it closed once tapped. `test failed …` or `test stopped …`: the runtime itself failed or hung. |
+| Sound played | What the app asked to play, by audio path, with how much of it was not silence. `none` for a silent menu is normal. |
+| GL functions not translated | OpenGL ES functions the app imports that PortQuarry ignores. |
+| Pictures | `end`: after 60 s untouched. `tapped`: after the taps. |
+
+Each app's folder also has `early.png` (20 s in), `guest.log` (what iOS 6 and the app printed) and `survey.log` (the runtime's own messages).
+
+## First run
+
+On 2026-12-11 the 17 packages we have were surveyed with PortQuarry 0.6.0 on a Mac: 11 running, 5 still picture, none blank, none quit, 1 test failure.
+
+- Still pictures, all as expected: Fruit Ninja Lite, Temple Run, Tekken Bowl and Minecraft PE 0.3.3 wait on a menu without animation, and Shark Dash asks for the player's age with the keyboard up.
+- Dungeon Hunter 3 1.4.0 ended the run with an abort inside macOS's own OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor`, from `glDrawArrays`). This is the Mac's OpenGL-on-Metal layer and does not happen on phones, where the game has been played; on the Mac the game cannot be surveyed until the draw that triggers it is found.
+- Flappy Bird and BuzzBee played no sound, which is right: both are silent until the first tap.
+
+## Candidates
+
+Games from the iOS 6 era worth surveying, beyond those already tested. Years are of first release and from memory. Games that need their servers (marked †) can only be checked up to their start.
+
+- **Casual and arcade:** Angry Birds (2009), Angry Birds Seasons (2010), Angry Birds Space (2012), Angry Birds Star Wars (2012), Bad Piggies (2012), Cut the Rope (2010), Cut the Rope: Experiments (2011), Doodle Jump (2009), Tiny Wings (2011), Fruit Ninja (2010), Plants vs. Zombies (2010), Peggle (2009), Bejeweled 2 (2008), Tetris (2008), Pac-Man (2008), Canabalt (2009), Flight Control (2009), Paper Toss (2009), Pocket God (2009), Tiny Tower (2011), Mega Jump (2010), Ski Safari (2012), Where's My Perry? (2012), Amazing Alex (2012), Candy Crush Saga† (2012)
+- **Runners and platformers:** Sonic the Hedgehog (2009, and the 2013 remaster), Sonic the Hedgehog 2 (2010), Sonic CD (2011), Sonic 4 Episode I (2010), Sonic Dash (2013), Temple Run 2 (2013), Temple Run: Brave (2012), Rayman Jungle Run (2012), Mirror's Edge (2010), Punch Quest (2012), Robot Unicorn Attack (2010), Monster Dash (2010), Mega Man X (2011), Limbo (2013), Badland (2013)
+- **Action, shooters and fighting:** Infinity Blade (2010), Infinity Blade II (2011), Street Fighter IV (2010), Dead Space (2011), Mass Effect Infiltrator (2012), N.O.V.A. (2009), N.O.V.A. 2 (2010), Modern Combat 3 (2011), Shadowgun (2011), Dead Trigger (2012), Rage HD (2010), Max Payne Mobile (2012), Grand Theft Auto III (2011), Grand Theft Auto: Vice City (2012), Grand Theft Auto: Chinatown Wars (2010)
+- **Racing and sports:** Real Racing (2009), Real Racing 2 (2010), Real Racing 3† (2013), Asphalt 6 (2010), Asphalt 7 (2012), Need for Speed Most Wanted (2012), Reckless Racing (2010), Riptide GP (2011), Hill Climb Racing (2012), CSR Racing† (2012), Bike Race (2012), FIFA 13 (2012), NBA Jam (2011), Flick Kick Football (2010), Touchgrind (2008)
+- **Tower defence, strategy, simulation and role-playing:** Fieldrunners (2008), Kingdom Rush (2011), Bloons TD 5 (2012), geoDefense (2009), Plague Inc. (2012), Game Dev Story (2010), The Sims 3 (2009), Pocket Planes (2012), Zenonia (2009), Chaos Rings (2010), Chrono Trigger (2011), Sword & Sworcery EP (2011), Terraria (2013), Minecraft PE 0.7 and 0.8 (2013), Scribblenauts Remix (2011)
+- **Puzzle, music and board games:** World of Goo (2011), Osmos (2010), Contre Jour (2011), Trainyard (2010), Flow Free (2012), Unblock Me (2009), Super Hexagon (2012), Ridiculous Fishing (2013), Cytus (2012), Tap Tap Revenge 4† (2010), Monopoly (2009)
+- **From China:** 捕鱼达人 (2011), 保卫萝卜 (2012), 找你妹 (2012), 植物大战僵尸长城版 (2012)
+
+Start with the small 2D games: they show what most people will meet. The large 3D games ask the most of the graphics bridge and will fail more often, which is what makes them useful.

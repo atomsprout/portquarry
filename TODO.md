@@ -34,6 +34,12 @@ PortQuarry can't get root on the phone itself: apps on iOS and Android are sandb
 - [ ] Install Cydia-era `.deb` packages for ARMv7 iOS 6: unpack into the guest data volume and run their scripts as root.
 - Limits: tweaks that need kernel patches or kernel extensions can't work (there is no real XNU kernel), and FairPlay-encrypted App Store IPAs still can't be decrypted (the keys are in real Apple hardware).
 
+## Game survey (after 0.6.0, not released)
+
+- `make ipa-check` says which .ipa files can run (iOS 6 or lower, ARMv7/ARMv6, decrypted); `make game-survey` opens each app afresh on the Mac and writes `build/game-survey/report.md`. See `docs/game-survey.md`, which also lists about 100 candidate games. The 17 packages on hand: 11 running, 5 still picture (menus, an age prompt), 1 test failure.
+- [ ] Dungeon Hunter 3 1.4.0 aborts the Mac runtime in macOS's OpenGL driver (`GLDContextRec::buildPipelineStateDescriptor` under `glDrawArrays`). Mac only; find which draw state triggers it so the game can be surveyed.
+- [ ] Waiting for more packages from the owner; we do not download games ourselves.
+
 ## Done in 0.6.0
 
 - The version moves to 0.6.0 after 42 releases in the 0.5 series; later fixes are 0.6.1 and up.

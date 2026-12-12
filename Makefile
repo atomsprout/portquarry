@@ -331,6 +331,23 @@ game-launch-smoke: | build
 	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-launch-smoke -- \
 		"$(FIRMWARE_ROOT)" build/game-launch $(or $(GAME_ROUNDS),3) $(GAME_IPAS)
 
+# Which .ipa files can run here: built for iOS 6 or earlier, ARMv7 or ARMv6, not encrypted.
+# IPAS lists files or folders, quoted for the shell if a path has spaces.
+.PHONY: ipa-check
+ipa-check:
+	@test -n "$(IPAS)" || { echo "Set IPAS to .ipa files or folders of them" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-survey -- check $(IPAS)
+
+# Opens every app in IPAS afresh from the Home screen, watches it for 75 s and writes
+# build/game-survey/report.md with a screenshot and the guest log of each: whether it opened,
+# stayed open, kept drawing and asked for sound. It does not tell whether a game plays well.
+.PHONY: game-survey
+game-survey: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	@test -n "$(IPAS)" || { echo "Set IPAS to .ipa files or folders of them" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example game-survey -- \
+		"$(FIRMWARE_ROOT)" $(or $(SURVEY_OUTPUT),build/game-survey) $(IPAS)
+
 # Flappy Bird 1.2 moves at its real speed: 60 game steps a second, each frame a new one (#66).
 # The guest clocks and the display link's vsyncs are also checked by the runtime's unit tests.
 # PQ_SLOW_HOST=N runs the guest about N times slower; every frame shown must still be new.

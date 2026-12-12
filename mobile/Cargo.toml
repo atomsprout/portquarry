@@ -34,3 +34,6 @@ jni = "0.21.1"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[dev-dependencies]
+png = "0.18.1"
