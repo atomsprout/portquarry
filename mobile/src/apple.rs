@@ -619,6 +619,37 @@ unsafe extern "C" fn pq_guest_uninstall_application(application: *const c_char) 
 type AppDetailsHandler = extern "C" fn(*mut c_void, *const u8, usize);
 
 #[no_mangle]
+unsafe extern "C" fn pq_app_files(
+    operation: *const c_char,
+    volume: *const c_char,
+    storage: *const c_char,
+    identifier: *const c_char,
+    path: *const c_char,
+    other: *const c_char,
+    callback: AppDetailsHandler,
+    context: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        let fields = crate::app_data::browser::command(
+            &text_from_c(operation), &path_from_c(volume)?, &path_from_c(storage)?,
+            &text_from_c(identifier), &text_from_c(path), &text_from_c(other),
+        )?;
+        let value = plist::Value::Array(fields.into_iter().map(plist::Value::String).collect());
+        let mut bytes = Vec::new();
+        value.to_writer_binary(&mut bytes).map_err(io::Error::other)?;
+        callback(context, bytes.as_ptr(), bytes.len());
+        Ok(())
+    })();
+    if let Err(reason) = result {
+        write_error(error, capacity, reason);
+        return false;
+    }
+    true
+}
+
+#[no_mangle]
 unsafe extern "C" fn pq_app_details(
     application: *const c_char,
     volume: *const c_char,

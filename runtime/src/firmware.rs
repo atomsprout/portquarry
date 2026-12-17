@@ -38,6 +38,7 @@ pub struct Firmware {
     /// before 4, for one) find those as "the bundle's folder/../Documents". Imported bundles are
     /// mounted in /Applications, so those names are looked up in the container instead.
     container: Option<PathBuf>,
+    pub(crate) settings: crate::AppSettings,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
@@ -160,6 +161,7 @@ impl Firmware {
             brightness: Rc::default(),
             wall_clock: Rc::default(),
             container: None,
+            settings: Default::default(),
             commpage,
             build,
             darwin,
@@ -505,12 +507,17 @@ impl Firmware {
     /// and applications that use the shared home.
     pub(crate) fn application_environment(&mut self, executable: &Path) -> io::Result<Vec<Vec<u8>>> {
         self.container = None;
+        self.settings = Default::default();
         let (Some(data), Some(identifier)) = (&self.data, self.mounted_application_identifier(executable)) else {
             return Ok(Vec::new());
         };
         let Some(home) = data.applications.borrow().prepare_container(identifier)? else {
             return Ok(Vec::new());
         };
+        if let Some(directory) = crate::application_data_home(&data.root, identifier)? {
+            self.settings = crate::AppSettings::read(&directory);
+            self.settings.prepare(&data.root, &directory)?;
+        }
         self.container = Some(home.clone());
         let home = home.as_os_str().as_bytes();
         Ok(vec![

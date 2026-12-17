@@ -1,3 +1,4 @@
+pub(crate) mod browser;
 use crate::bundle;
 use portquarry_runtime::{
     application_data_home, application_data_name, is_application_backup_path,
@@ -602,6 +603,118 @@ mod tests {
         fs::remove_dir_all(&data.home)?;
         symlink(data.root.path(), &data.home)?;
         assert!(data.change(Action::Clear).is_err());
+        Ok(())
+    }
+    #[test]
+    fn file_browser_roundtrip_conflicts_and_links() -> io::Result<()> {
+        let d = Data::new()?;
+        let call =
+            |op, path, other| browser::command(op, &d.volume, d.root.path(), ID, path, other);
+        fs::write(d.home.join("Documents/save"), b"progress")?;
+        call("mkdir", "Documents/nested", "")?;
+        call("copy", "Documents/nested/save", "Documents/save")?;
+        assert!(call("move", "Documents/save", "Documents/nested/save").is_err());
+        call("move", "Documents/nested/new", "Documents/nested/save")?;
+        let rows = call("list", "Documents/nested", "")?;
+        assert_eq!(&rows[0..3], ["f", "new", "8"]);
+        let out = d.root.path().join("out");
+        call("export", "Documents/nested/new", out.to_str().unwrap())?;
+        call("delete", "Documents/nested", "")?;
+        call("import", "Documents/again", out.to_str().unwrap())?;
+        assert_eq!(fs::read(d.home.join("Documents/again"))?, b"progress");
+        symlink(d.root.path(), d.home.join("Documents/link"))?;
+        for path in [
+            "Documents/link/out",
+            "Documents/../Library",
+            "/tmp/out",
+            "Documents",
+            "Library/Preferences",
+            GLOBAL,
+        ] {
+            assert!(call("delete", path, "").is_err(), "{path}");
+        }
+        assert!(call("mkdir", "Documents/link/new", "").is_err());
+        assert!(call("list", "Documents/link", "").is_err());
+        assert_eq!(fs::read(out)?, b"progress");
+        Ok(())
+    }
+
+    #[test]
+    fn named_snapshots_keep_multiple_saves_and_reject_partial_restore() -> io::Result<()> {
+        let d = Data::new()?;
+        let call = |op, path| browser::command(op, &d.volume, d.root.path(), ID, path, "");
+        let save = d.home.join("Documents/save");
+        fs::write(&save, b"one")?;
+        call("backup", "First")?;
+        fs::write(&save, b"two")?;
+        assert!(call("backup", "First").is_err());
+        call("backup", "Second")?;
+        assert_eq!(call("backups", "")?.len(), 8);
+        call("restore", "First")?;
+        assert_eq!(fs::read(&save)?, b"one");
+        fs::remove_dir_all(
+            d.root
+                .path()
+                .join("Backups")
+                .join(ID)
+                .join("Second/Library"),
+        )?;
+        let remaining = call("backups", "")?;
+        assert_eq!(remaining.len(), 4);
+        assert_eq!(remaining[1], "First");
+        assert!(call("restore", "Second").is_err());
+        assert_eq!(fs::read(save)?, b"one");
+        Ok(())
+    }
+
+    #[test]
+    fn offline_resources_stage_before_publish() -> io::Result<()> {
+        let d = Data::new()?;
+        let archive = d.root.path().join("resources.zip");
+        let run = |name: &str| -> io::Result<_> {
+            let mut zip = ZipWriter::new(File::create(&archive)?);
+            for item in ["cache/level", name] {
+                zip.start_file(item, SimpleFileOptions::default())?;
+                zip.write_all(b"content")?;
+            }
+            zip.finish()?;
+            browser::command(
+                "unzip",
+                &d.volume,
+                d.root.path(),
+                ID,
+                "Documents",
+                archive.to_str().unwrap(),
+            )
+        };
+        let folder = d.home.join("Documents");
+        fs::write(folder.join("save"), b"old")?;
+        assert!(run("save").is_err());
+        assert!(run("../other").is_err());
+        assert!(!folder.join("cache").exists());
+        run("more")?;
+        assert_eq!(fs::read(folder.join("save"))?, b"old");
+        assert_eq!(fs::read(folder.join("cache/level"))?, b"content");
+        Ok(())
+    }
+
+    #[test]
+    fn firmware_is_read_only_and_system_edits_stay_in_media() -> io::Result<()> {
+        let d = Data::new()?;
+        let firmware = d.root.path().join("firmware");
+        fs::create_dir(&firmware)?;
+        fs::write(firmware.join("test"), b"firmware")?;
+        fs::create_dir_all(d.volume.join("mobile/Media"))?;
+        symlink(&firmware, d.volume.join("mobile/Media/link"))?;
+        let call = |id, op, path| browser::command(op, &d.volume, &firmware, id, path, "");
+        assert_eq!(call("/firmware", "list", "")?[1], "test");
+        assert!(call("/firmware", "delete", "test").is_err());
+        assert!(call("/data", "delete", "mobile/Media/link/test").is_err());
+        assert!(call("/data", "delete", "mobile/Applications").is_err());
+        assert!(call("/data", "list", "../firmware").is_err());
+        call("/data", "mkdir", "mobile/Media/new")?;
+        assert_eq!(call("/data", "list", "mobile/Media")?[1], "new");
+        assert_eq!(fs::read(firmware.join("test"))?, b"firmware");
         Ok(())
     }
 }

@@ -27,8 +27,8 @@ pub(crate) fn prepare_hexagon(identifier: Option<&str>, memory: &mut Memory) -> 
         && memory.write_raw(PENDING_ROTATION + 4, &0xea00000au32.to_le_bytes())
 }
 
-pub(crate) fn apply(identifier: &str, memory: &mut Memory, vm: &mut Vm) {
-    if identifier == RIO_BUNDLE && rio_matches(memory) {
+pub(crate) fn apply(identifier: &str, memory: &mut Memory, vm: &mut Vm, disable_rio: bool) {
+    if !disable_rio && identifier == RIO_BUNDLE && rio_matches(memory) {
         let Ok(address) = vm.allocate(memory, IPHONE_MODEL.len() as u32, 1) else {
             return;
         };
@@ -119,10 +119,17 @@ mod tests {
     }
 
     #[test]
+    fn disabling_rio_keeps_the_original_function() {
+        let mut cpu = fixture();
+        apply(RIO_BUNDLE, &mut cpu.mem, &mut Vm::default(), true);
+        assert!(rio_matches(&cpu.mem));
+    }
+
+    #[test]
     fn rio_patch_passes_the_guest_model_to_the_constructor() {
         let mut cpu = fixture();
         assert!(rio_matches(&cpu.mem));
-        apply(RIO_BUNDLE, &mut cpu.mem, &mut Vm::default());
+        apply(RIO_BUNDLE, &mut cpu.mem, &mut Vm::default(), false);
         state_reg_write(
             &mut cpu.st,
             REG_PC_INTERWORK,
@@ -150,7 +157,7 @@ mod tests {
             }
             let mut before = [0; RIO_FUNCTION.len()];
             assert!(cpu.mem.read_raw(RIO_GET_MODEL, &mut before));
-            apply(identifier, &mut cpu.mem, &mut Vm::default());
+            apply(identifier, &mut cpu.mem, &mut Vm::default(), false);
             let mut after = [0; RIO_FUNCTION.len()];
             assert!(cpu.mem.read_raw(RIO_GET_MODEL, &mut after));
             assert_eq!(before, after);

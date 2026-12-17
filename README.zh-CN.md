@@ -36,6 +36,8 @@
 
 公开发布的 IPA 和 APK 不含 Apple 固件。归档格式见[固件导入指南](docs/ios-app.md#firmware-and-app-import)。
 
+[管理应用文件、离线资源、备份和单个游戏的设置](docs/app-management.md)
+
 ## 现在能做什么
 
 <p align="center">

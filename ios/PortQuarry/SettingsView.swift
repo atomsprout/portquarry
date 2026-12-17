@@ -115,6 +115,16 @@ struct SettingsView: View {
             } footer: {
                 Text("BuzzBee comes with PortQuarry. Add a decrypted .ipa built for iOS 6 or earlier; added apps also appear on the second Home page the next time the Home screen starts.")
             }
+            if session.firmware != nil {
+                Section("Guest Files") {
+                    NavigationLink("Firmware (Read Only)") {
+                        GuestFilesView(identifier: "/firmware", backups: false)
+                    }
+                    NavigationLink("Guest Data") {
+                        GuestFilesView(identifier: "/data", backups: false)
+                    }
+                }
+            }
             Section("Options") {
                 TextField("Safari address", text: $safariAddress)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()

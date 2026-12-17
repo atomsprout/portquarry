@@ -1,6 +1,8 @@
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
 mod audio_queue;
 mod app_homes;
+mod app_settings;
+pub use app_settings::AppSettings;
 mod audio_session;
 mod audio_tap;
 mod battery;

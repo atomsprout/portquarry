@@ -934,6 +934,29 @@ final class GuestSession: ObservableObject {
         }
     }
 
+    func fileOperation(writing: Bool, network: Bool, sound: Bool,
+                       work: @escaping () throws -> [String], finished: @escaping (Result<[String], Error>) -> Void) {
+        guard !isChangingAppData, !hasPendingStart else {
+            finished(.failure(AppDataError("iOS 6 is busy")))
+            return
+        }
+        let restart = writing && rustGuest != nil
+        isChangingAppData = true
+        let run = {
+            let result = Result { try work() }
+            DispatchQueue.main.async {
+                self.isChangingAppData = false
+                if restart { self.runHome(network: network, sound: sound) }
+                finished(result)
+            }
+        }
+        if writing {
+            afterGuestStops { DispatchQueue.global(qos: .userInitiated).async { run() } }
+        } else {
+            readAppData(run)
+        }
+    }
+
     func changeAppData(_ action: AppDataAction, identifier: String, network: Bool, sound: Bool,
                        finished: @escaping (Result<String, AppDataError>) -> Void) {
         guard !isChangingAppData, !hasPendingStart else {

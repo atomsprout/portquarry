@@ -137,6 +137,10 @@ impl Input {
         }
     }
 
+    pub(crate) fn set_frame_pacing(&mut self, enabled: bool) {
+        self.frame_paced_moves = enabled;
+    }
+
     pub(crate) fn open_url(&mut self, url: &str) -> bool {
         let target = url
             .strip_prefix("http://")

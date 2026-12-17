@@ -581,6 +581,42 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeUninstallAppl
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAppFiles<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass,
+    operation: JString,
+    volume: JString,
+    storage: JString,
+    identifier: JString,
+    path: JString,
+    other: JString,
+) -> JObjectArray<'local> {
+    let result = (|| {
+        let operation = string(&mut env, &operation)?;
+        let volume = string(&mut env, &volume)?;
+        let storage = string(&mut env, &storage)?;
+        let fields = crate::app_data::browser::command(
+            &operation, Path::new(&volume), Path::new(&storage), &string(&mut env, &identifier)?,
+            &string(&mut env, &path)?, &string(&mut env, &other)?,
+        )?;
+        let output = env.new_object_array(fields.len() as jint, "java/lang/String", JObject::null())
+            .map_err(io::Error::other)?;
+        for (index, field) in fields.iter().enumerate() {
+            let value = env.new_string(field).map_err(io::Error::other)?;
+            env.set_object_array_element(&output, index as jint, &value).map_err(io::Error::other)?;
+        }
+        Ok(output)
+    })();
+    match result {
+        Ok(output) => output,
+        Err(error) => {
+            report(&mut env, error);
+            JObjectArray::from(JObject::null())
+        }
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAppDetails<'local>(
     mut env: JNIEnv<'local>,
     _: JClass,

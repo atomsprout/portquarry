@@ -31,6 +31,7 @@ import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
@@ -462,6 +463,11 @@ public final class MainActivity extends Activity {
             });
             panel.addView(windowServer, new LinearLayout.LayoutParams(-1, -2));
         }
+        if (firmwareRoot() != null) {
+            addHeading(panel, "Guest files");
+            addAction(panel, "Firmware (Read Only)", null, v -> new GuestFiles("/firmware", false));
+            addAction(panel, "Guest Data", null, v -> new GuestFiles("/data", false));
+        }
         addHeading(panel, "Your apps");
         for (File application : importedApplications()) {
             String name = application.getName().replaceFirst("(?i)\\.ipa$", "");
@@ -691,6 +697,13 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == IMPORT_FILE || request == EXPORT_FILE || request == IMPORT_ZIP || request == IMPORT_TREE) {
+            GuestFiles owner = picker;
+            picker = null;
+            if (owner != null && result == RESULT_OK && data != null && data.getData() != null)
+                owner.selected(request, data.getData());
+            return;
+        }
         if (request == EXPORT_LOG && result == RESULT_OK && data != null && data.getData() != null) {
             exportLog(data.getData());
             return;
@@ -1001,6 +1014,278 @@ public final class MainActivity extends Activity {
         return directory == null ? "" : directory.getAbsolutePath();
     }
 
+    private static final int IMPORT_FILE = 5, EXPORT_FILE = 6, IMPORT_ZIP = 7, IMPORT_TREE = 8;
+    private GuestFiles picker;
+
+    private final class GuestFiles {
+        private final String id;
+        private final boolean snapshots;
+        private final LinearLayout panel = new LinearLayout(MainActivity.this);
+        private final AlertDialog dialog;
+        private String path = "", source, operation, exportPath;
+
+        private final String version;
+
+        GuestFiles(String identifier, boolean backups) { this(identifier, backups, null); }
+
+        GuestFiles(String identifier, boolean backups, String appVersion) {
+            version = appVersion;
+            id = identifier;
+            snapshots = backups;
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setPadding(dp(20), dp(8), dp(20), dp(6));
+            ScrollView scroll = new ScrollView(MainActivity.this);
+            scroll.addView(panel);
+            dialog = new AlertDialog.Builder(MainActivity.this)
+                .setTitle(id.equals("/firmware") ? "Firmware" : id.equals("/data") ? "Guest Data" : version != null ? "Compatibility" : backups ? "Backups" : "App Files").setView(scroll)
+                .setPositiveButton("Done", null).show();
+            read();
+        }
+
+        private void read() { run(version != null ? "settings" : snapshots ? "backups" : "list", path, "", null); }
+
+        private String child(String name) { return path.isEmpty() ? name : path + "/" + name; }
+
+        private void prompt(String title, String initial, String action) {
+            EditText input = new EditText(MainActivity.this);
+            input.setSingleLine(true);
+            input.setText(initial);
+            input.selectAll();
+            new AlertDialog.Builder(MainActivity.this).setTitle(title).setView(input)
+                .setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty() || name.contains("/") || name.equals(".") || name.equals("..")) {
+                        Toast.makeText(MainActivity.this, "Invalid name", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    run(action, child(name), source == null ? "" : source, null);
+                }).show();
+        }
+
+        private void confirm(String title, Runnable task) {
+            new AlertDialog.Builder(MainActivity.this).setTitle(title)
+                .setMessage("Changes restart iOS 6.").setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue", (d, w) -> task.run()).show();
+        }
+
+        // A document provider can return arbitrary names or deep hierarchies.
+        // Stage the entire selection privately before handing it to the guest.
+        private void stageTree(Uri tree, String parentId, File destination, int depth, int[] remaining)
+                throws IOException {
+            if (depth > 64 || !destination.mkdir()) throw new IOException("Cannot stage folder");
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
+            String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
+            try (Cursor entries = getContentResolver().query(children, columns, null, null, null)) {
+                if (entries == null) throw new IOException("Cannot read folder");
+                while (entries.moveToNext()) {
+                    String childId = entries.getString(0);
+                    String name = entries.getString(1);
+                    if (--remaining[0] < 0 || !validName(name) || childId == null)
+                        throw new IOException("Invalid or oversized folder");
+                    File child = new File(destination, name);
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(entries.getString(2))) {
+                        stageTree(tree, childId, child, depth+1, remaining);
+                    } else {
+                        if (!child.createNewFile()) throw new IOException("Duplicate filename");
+                        Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, childId);
+                        copyArchive(getContentResolver().openInputStream(doc), child);
+                    }
+                }
+                Bundle extras = entries.getExtras();
+                if (extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+                        || extras.containsKey(DocumentsContract.EXTRA_ERROR)))
+                    throw new IOException("The provider has not finished loading the folder");
+            }
+        }
+
+        private boolean validName(String name) {
+            return name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..")
+                && !name.contains("/") && !name.contains("\\") && name.indexOf(0) < 0;
+        }
+
+        private void discardStage(File file) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) discardStage(child);
+            file.delete();
+        }
+
+        private void pick(int code, String name) {
+            Intent intent = new Intent(code == EXPORT_FILE ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(code == IMPORT_ZIP ? "application/zip" : "*/*");
+            if (code == EXPORT_FILE) {
+                intent.putExtra(Intent.EXTRA_TITLE, name);
+                exportPath = child(name);
+            }
+            if (code == IMPORT_TREE) intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            picker = this;
+            try { startActivityForResult(intent, code); }
+            catch (ActivityNotFoundException error) {
+                picker = null;
+                Toast.makeText(MainActivity.this, "No document picker available", Toast.LENGTH_LONG).show();
+            }
+        }
+
+        void selected(int request, Uri uri) {
+            if (!dialog.isShowing()) return;
+            if (request == EXPORT_FILE) { run("export", exportPath, "", uri); return; }
+            String name = null;
+            Uri selected = request == IMPORT_TREE
+                ? DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)) : uri;
+            try (Cursor cursor = getContentResolver().query(selected, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+            } catch (RuntimeException ignored) {}
+            if (!validName(name)) {
+                Toast.makeText(MainActivity.this, "Invalid document name", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String target = request == IMPORT_ZIP ? path : child(name);
+            confirm("Import " + name + " into " + path + "?",
+                () -> run(request == IMPORT_ZIP ? "unzip" : "import", target, request == IMPORT_TREE ? "folder" : "", uri));
+        }
+
+        private void choices(String title, String[] labels, String[] values, int index, String[] settings) {
+            int current = java.util.Arrays.asList(values).indexOf(settings[index]);
+            String label = current >= 0 ? labels[current] : settings[index];
+            addAction(panel, title + " · " + label, null, v -> new AlertDialog.Builder(MainActivity.this)
+                .setTitle(title).setSingleChoiceItems(labels, current, (d, selected) -> {
+                    d.dismiss();
+                    settings[index] = values[selected];
+                    showOptions(settings, null);
+                }).setNegativeButton("Cancel", null).show());
+        }
+
+        private void showOptions(String[] settings, String error) {
+            panel.removeAllViews();
+            if (error != null) addAppDetail(panel, error);
+            if (settings.length != 4) return;
+            String[] languages = {"","en","zh-Hans","zh-Hant","ja","ko","fr","de","es","it","pt","ru","nl","pl","tr","sv","ar"};
+            String[] names = {"System","English","简体中文","繁體中文","日本語","한국어","Français","Deutsch","Español",
+                "Italiano","Português","Русский","Nederlands","Polski","Türkçe","Svenska","العربية"};
+            choices("Language", names, languages, 0, settings);
+            String[] codes = Locale.getISOCountries();
+            String[] regions = new String[codes.length+1];
+            String[] labels = new String[regions.length];
+            regions[0] = "";
+            labels[0] = "System";
+            for (int i = 0; i < codes.length; i++) {
+                regions[i+1] = codes[i];
+                labels[i+1] = new Locale("", codes[i]).getDisplayCountry();
+            }
+            choices("Region", labels, regions, 1, settings);
+            choices("Frame-paced Touch", new String[]{"Automatic","On","Off"}, new String[]{"","on","off"}, 2, settings);
+            if (id.equals("com.rovio.angrybirdsrio") && version.equals("2.4.0"))
+                choices("Rio 2.4.0 HD Textures", new String[]{"On","Off"}, new String[]{"","off"}, 3, settings);
+            addAppDetail(panel, "System follows iOS 6 settings. Automatic touch pacing is on for Minecraft PE. Saving restarts iOS 6.");
+            addAction(panel, "Save", null, v -> run("configure", "", android.text.TextUtils.join("|", settings), null));
+            addAction(panel, "Reset to Defaults", null, v -> run("configure", "", "|||", null));
+        }
+
+        private void showRows(String[] rows, String message) {
+            if (!dialog.isShowing()) return;
+            panel.removeAllViews();
+            if (version != null) { showOptions(rows, message); return; }
+            if (message != null) addAppDetail(panel, message);
+            boolean writable = !id.equals("/firmware") && (!id.equals("/data") ||
+                path.equals("mobile/Media") || path.startsWith("mobile/Media/") || path.equals("tmp") || path.startsWith("tmp/"));
+            if (id.equals("/data") && !writable) addAppDetail(panel, "Edit files in mobile/Media or tmp.");
+            if (snapshots) {
+                addAction(panel, "Create Backup", null, v -> prompt("Backup name", "", "backup"));
+            } else if (!path.isEmpty()) {
+                addAppDetail(panel, path);
+                addAction(panel, "Up One Folder", null, v -> {
+                    path = path.substring(0, Math.max(0, path.lastIndexOf('/')));
+                    read();
+                });
+                if (writable) {
+                    addAction(panel, "New Folder", null, v -> prompt("Folder name", "", "mkdir"));
+                    addAction(panel, "Import File", null, v -> pick(IMPORT_FILE, null));
+                    addAction(panel, "Import Folder", null, v -> pick(IMPORT_TREE, null));
+                    addAction(panel, "Extract ZIP Here", null, v -> pick(IMPORT_ZIP, null));
+                    if (source != null) {
+                        addAction(panel, "Paste " + new File(source).getName(), null,
+                            v -> prompt("Paste as", new File(source).getName(), operation));
+                        addAction(panel, "Cancel Paste", null, v -> { source = null; read(); });
+                    }
+                }
+            }
+            if (rows.length == 0 && message == null) addAppDetail(panel, snapshots ? "No backups" : "Empty folder");
+            for (int i = 0; i < rows.length; i += 4) {
+                boolean folder = rows[i].equals("d");
+                String name = rows[i+1];
+                String key = child(name);
+                String size = android.text.format.Formatter.formatFileSize(MainActivity.this, Long.parseLong(rows[i+2]));
+                if (snapshots) {
+                    addAction(panel, name + " · " + size, null, v -> confirm("Replace current data with " + name + "?",
+                        () -> run("restore", name, "", null)));
+                    addAppDetail(panel, java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(Long.parseLong(rows[i+3])*1000L)));
+                } else {
+                    addAction(panel, folder ? name + "/" : name + " · " + size, null, v -> {
+                        if ((path.isEmpty() || !writable) && folder) { path = key; read(); return; }
+                        if (!writable) return;
+                        String[] options = {folder ? "Open" : "Export", "Copy", "Move", "Delete"};
+                        new AlertDialog.Builder(MainActivity.this).setTitle(name).setItems(options, (d, index) -> {
+                            if (index == 0) {
+                                if (folder) { path = key; read(); } else pick(EXPORT_FILE, name);
+                            } else if (index == 3) {
+                                confirm("Delete " + name + " and its contents?", () -> run("delete", key, "", null));
+                            } else {
+                                source = key;
+                                operation = index == 1 ? "copy" : "move";
+                                read();
+                            }
+                        }).show();
+                    });
+                }
+            }
+        }
+
+        private void run(String op, String item, String other, Uri uri) {
+            if (busy) { addAppDetail(panel, "iOS 6 is busy"); return; }
+            String current = path;
+            boolean writing = !op.equals("settings") && !op.equals("list") && !op.equals("backups") && !op.equals("export");
+            panel.removeAllViews();
+            addAppDetail(panel, "Working…");
+            Runnable task = () -> {
+                String error = null;
+                File temp = null;
+                try {
+                    if (uri != null) {
+                        temp = new File(getCacheDir(), UUID.randomUUID().toString());
+                        if (other.equals("folder")) stageTree(uri, DocumentsContract.getTreeDocumentId(uri), temp, 0, new int[]{50000});
+                        else if (!op.equals("export")) copyArchive(getContentResolver().openInputStream(uri), temp);
+                    }
+                    if (writing || uri != null) NativeRuntime.nativeAppFiles(op, deviceDataPath(), appDataStorage(), id,
+                        item, temp == null ? other : temp.getAbsolutePath());
+                    if (op.equals("export")) {
+                        try (InputStream in = new java.io.FileInputStream(temp);
+                             OutputStream out = getContentResolver().openOutputStream(uri)) {
+                            if (out == null) throw new IOException("Cannot write document");
+                            byte[] buffer = new byte[65536];
+                            for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                        }
+                    }
+                } catch (IOException | RuntimeException problem) { error = problem.toString(); }
+                finally { if (temp != null) discardStage(temp); }
+                String failure = error;
+                try {
+                    String[] rows = NativeRuntime.nativeAppFiles(version != null ? "settings" : snapshots ? "backups" : "list",
+                        deviceDataPath(), id.equals("/firmware") ? firmwareRoot().getAbsolutePath() : appDataStorage(), id, current, "");
+                    onUi(() -> {
+                        if (failure == null && writing) source = null;
+                        showRows(rows, failure);
+                    });
+                } catch (IOException problem) { onUi(() -> showRows(new String[0], problem.getMessage())); }
+            };
+            File root = firmwareRoot();
+            if (writing && running && root != null) {
+                boolean network = preferences.getBoolean(NETWORK_KEY, false);
+                startGuest("iOS 6", () -> { task.run(); openHomeGuest(root, network); });
+            } else worker.post(() -> { if (writing) closeGuest(); task.run(); });
+        }
+    }
+
     private void showAppDetails(AlertDialog settings, File application, String name) {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -1060,6 +1345,9 @@ public final class MainActivity extends Activity {
                 if (details != null) {
                     boolean hasData = !details[4].isEmpty();
                     boolean canImport = hasData && Boolean.parseBoolean(details[5]);
+                    addAction(panel, "Compatibility", null, v -> new GuestFiles(details[1], false, details[2])).setEnabled(hasData);
+                    addAction(panel, "App Files", null, v -> new GuestFiles(details[1], false)).setEnabled(hasData);
+                    addAction(panel, "Backups", null, v -> new GuestFiles(details[1], true)).setEnabled(hasData);
                     addAction(panel, "Export Data", null, view ->
                         changeAppData(settings, dialog, panel, application, details[1], EXPORT_DATA))
                         .setEnabled(hasData);

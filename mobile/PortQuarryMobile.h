@@ -84,6 +84,9 @@ bool pq_guest_install_application(const char *application, const char *scratch, 
 bool pq_guest_uninstall_application(const char *application);
 typedef void (*pq_app_details_handler)(void *context, const uint8_t *bytes, size_t length);
 bool pq_validate_ipa(const char *application, char *error, size_t capacity);
+bool pq_app_files(const char *operation, const char *volume, const char *storage,
+                  const char *identifier, const char *path, const char *other,
+                  pq_app_details_handler callback, void *context, char *error, size_t capacity);
 bool pq_app_details(const char *application, const char *volume, const char *storage,
                     pq_app_details_handler callback, void *context, char *error, size_t capacity);
 bool pq_app_data_change(uint32_t action, const char *volume, const char *storage,

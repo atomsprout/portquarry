@@ -522,11 +522,15 @@ impl Process {
         let identifier = firmware.as_ref().and_then(|firmware| {
             firmware.main_executable_identifier(Path::new(OsStr::from_bytes(args[0])))
         });
-        let input = Input::for_application(identifier);
+        let settings = firmware.as_ref().map(|f| &f.settings);
+        let mut input = Input::for_application(identifier);
+        if let Some(enabled) = settings.and_then(|s| s.touch) {
+            input.set_frame_pacing(enabled);
+        }
         let overlay_probe = OverlayProbe::new(identifier);
         let super_hexagon = crate::game_patches::prepare_hexagon(identifier, &mut cpu.mem);
         if let Some(identifier) = identifier {
-            crate::game_patches::apply(identifier, &mut cpu.mem, &mut vm);
+            crate::game_patches::apply(identifier, &mut cpu.mem, &mut vm, settings.is_some_and(|s| s.disable_rio));
         }
         #[cfg(any(target_vendor = "apple", target_os = "android"))]
         let mut fmod_output = None;
