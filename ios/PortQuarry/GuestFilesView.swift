@@ -190,10 +190,16 @@ struct GuestFilesView: View {
             do {
                 let fields = try result.get()
                 if listing {
-                    rows = stride(from: 0, to: fields.count, by: 4).map { i in
-                        GuestEntry(directory: fields[i] == "d", name: fields[i+1], size: Int64(fields[i+2]) ?? 0,
-                                   modified: Date(timeIntervalSince1970: Double(fields[i+3]) ?? 0))
+                    var parsed: [GuestEntry] = []
+                    parsed.reserveCapacity(fields.count / 4)
+                    for i in stride(from: 0, to: fields.count, by: 4) {
+                        let directory: Bool = fields[i] == "d"
+                        let name: String = fields[i+1]
+                        let size: Int64 = Int64(fields[i+2]) ?? 0
+                        let modified: Date = Date(timeIntervalSince1970: Double(fields[i+3]) ?? 0)
+                        parsed.append(GuestEntry(directory: directory, name: name, size: size, modified: modified))
                     }
+                    rows = parsed
                 } else if op == "export" {
                     export = GuestExport(url: URL(fileURLWithPath: other))
                 } else {
