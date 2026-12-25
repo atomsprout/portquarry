@@ -18,7 +18,8 @@ reason rules it out.
   `jit-call-speed` exposes dispatcher/prologue overhead: about 730 M/s
   before the frame change below versus multi-G/s for batched loops. The
   `jit-readonly-speed` benchmark adds read-only cached-register operands to
-  measure exit-flush cost.
+  measure exit-flush cost, and `jit-writeonly-speed` defines cached
+  destinations before reading them to measure prologue-load pruning.
 - Use the existing `PQ_JIT_PROFILE` counters (`probes`, `calls`, `partial`,
   `retired`, compilations, compile time, resets) but make a low-volume,
   always-available or opt-in summary that can be read during an unlock drag.
@@ -144,6 +145,14 @@ reason rules it out.
   `jit-readonly-speed` benchmark (read-only r6/r7/r8 in three blocks per
   iteration) measured 732.5-733.0 to 752.9-753.1 M/s (+2.8% mean); the other
   four benchmarks stayed unchanged and 84 JIT unit tests pass.
+- Prologue register loads now use a sequential read-before-first-definition
+  mask for the same conservative integer-op whitelist. Unused over-claimed
+  operands (for example the destination field of a compare) are no longer
+  loaded, while predicated writes still load the old value for the exit flush.
+  Same-runner A/B: `jit-readonly-speed` 1030.8-1032.3 to 1152.6-1155.4 M/s
+  (+11.9% mean); `interpreter-speed`, `jit-wide-speed`, `jit-call-speed` and
+  `jit-writeonly-speed` stayed within their normal runner/process noise.
+  84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 

@@ -290,6 +290,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     });
     let cached = cached_register_mask(ops);
     let flush = cached_write_mask(ops).map_or(cached, |writes| cached & writes);
+    let load = cached_load_mask(ops).map_or(cached, |needed| cached & needed);
     let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
     // still reuse the most recent value in w4 instead of reading it back from State.
@@ -324,7 +325,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         }
     }
     for (guest, host) in CACHED_REGS.iter().enumerate() {
-        if cached & (1 << guest) == 0 {
+        if load & (1 << guest) == 0 {
             continue;
         }
         code.push(memory_word(
@@ -1918,62 +1919,109 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
 /// Registers that a block can actually modify. Returning None asks the caller
 /// to flush the full cached mask; this keeps writeback/vector/rare opcodes
 /// conservatively handled without duplicating their emitter semantics here.
+fn cached_bit(register: u8) -> u16 {
+    if usize::from(register) < CACHED_REGS.len() {
+        1u16 << register
+    } else {
+        0
+    }
+}
+
+fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
+    let (mut reads, mut writes) = (0, 0);
+    match i.op {
+        Op::Nop | Op::B | Op::Bl | Op::BlxImm | Op::It => {}
+        Op::Bx | Op::BlxReg => reads |= cached_bit(i.rm),
+        Op::Cbz => reads |= cached_bit(i.rn),
+        Op::Mcr if i.rn == 13 => reads |= cached_bit(i.rd),
+        Op::Mcr if i.rn == 7 => {}
+        Op::Mul => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Mla | Op::Mls => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm) | cached_bit(i.rs);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd) | cached_bit(i.rs);
+        }
+        Op::Adr | Op::Mrc => writes |= cached_bit(i.rd),
+        Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
+            reads |= cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::MovReg => {
+            reads |= cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => writes |= cached_bit(i.rd),
+        Op::Extend => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::AddReg => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Bfi | Op::Bfc => {
+            reads |= cached_bit(i.rd) | cached_bit(i.rn);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Ubfx | Op::Sbfx => {
+            reads |= cached_bit(i.rn);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Pkh => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::CmpReg => reads |= cached_bit(i.rn) | cached_bit(i.rm),
+        Op::CmpImm => reads |= cached_bit(i.rn),
+        Op::AddImm | Op::SubImm | Op::AddImmFlags | Op::SubImmFlags => {
+            reads |= cached_bit(i.rn);
+            writes |= cached_bit(i.rd);
+        }
+        Op::LoadWord => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::StoreWord => reads |= cached_bit(i.rd) | cached_bit(i.rn) | cached_bit(i.rm),
+        _ => return None,
+    }
+    Some((reads, writes))
+}
+
 fn cached_write_mask(ops: &[(u32, Inst)]) -> Option<u16> {
     let mut mask = 0u16;
-    let mut add = |register: u8| {
-        if usize::from(register) < CACHED_REGS.len() {
-            mask |= 1u16 << register;
-        }
-    };
     for (_, i) in ops {
-        match i.op {
-            Op::Nop
-            | Op::B
-            | Op::Bl
-            | Op::BlxImm
-            | Op::Bx
-            | Op::BlxReg
-            | Op::Cbz
-            | Op::It
-            | Op::StoreWord
-            | Op::CmpReg
-            | Op::CmpImm
-            | Op::Mcr => {}
-            Op::LoadWord
-            | Op::Mul
-            | Op::Mla
-            | Op::Mls
-            | Op::Adr
-            | Op::Mrc
-            | Op::Clz
-            | Op::Rbit
-            | Op::Rev
-            | Op::Rev16
-            | Op::Revsh
-            | Op::MovReg
-            | Op::MovImm
-            | Op::MovImmFlags
-            | Op::Movw
-            | Op::Movt
-            | Op::Extend
-            | Op::AddReg
-            | Op::Bfi
-            | Op::Bfc
-            | Op::Ubfx
-            | Op::Sbfx
-            | Op::Pkh
-            | Op::AddImm
-            | Op::SubImm
-            | Op::AddImmFlags
-            | Op::SubImmFlags => add(i.rd),
-            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
-                add(i.rd);
-                add(i.rs);
-            }
-            _ => return None,
-        }
+        mask |= cached_op_masks(i)?.1;
     }
     Some(mask)
+}
+
+fn cached_load_mask(ops: &[(u32, Inst)]) -> Option<u16> {
+    let (mut needed, mut defined) = (0u16, 0u16);
+    for (index, (_, i)) in ops.iter().enumerate() {
+        if matches!(
+            i.op,
+            Op::B | Op::Bl | Op::BlxImm | Op::Bx | Op::BlxReg | Op::Cbz | Op::It
+        ) && index + 1 != ops.len()
+        {
+            return None;
+        }
+        let (reads, writes) = cached_op_masks(i)?;
+        needed |= reads & !defined;
+        if i.cond == 14 {
+            defined |= writes;
+        } else {
+            // A predicated destination may keep its old value, which is still
+            // live for the exit flush if the condition is false.
+            needed |= writes & !defined;
+        }
+    }
+    Some(needed)
 }
 
 fn operand(code: &mut Vec<u32>, host: u32, guest: u8, recent: Option<u8>) -> u32 {

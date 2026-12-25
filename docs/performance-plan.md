@@ -160,6 +160,13 @@ blocks per iteration. Flushing only registers that a conservative ops whitelist 
 written raised it from 732.5-733.0 to 752.9-753.1 M instructions/s (+2.8% mean); the other four
 loop/call benchmarks stayed unchanged. Writeback/vector/rare opcodes still flush the full mask.
 
+Prologue loads now use a sequential read-before-first-definition mask on the same whitelist.
+This drops over-claimed operands such as a compare's unused destination and definitions that
+overwrite a register before it is read, while predicated writes keep the old value for the exit
+flush. Same-runner A/B: `jit-readonly-speed` 1030.8-1032.3 to 1152.6-1155.4 M instructions/s
+(+11.9% mean); the loop/call benchmarks and the noisy new `jit-writeonly-speed` stayed within
+noise.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
