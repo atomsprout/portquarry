@@ -104,7 +104,7 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Mul => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.s <= S_OUTSIDE_IT,
             Op::Mla => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s <= S_YES,
             Op::Mls => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s == S_NO,
-            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal | Op::Umaal => {
                 i.rd < 14
                     && i.rs < 14
                     && i.rd != i.rs
@@ -525,28 +525,37 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 store_reg(&mut code, destination, i.rd);
                 recent = Some(i.rd);
             }
-            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal | Op::Umaal => {
                 let left = operand(&mut code, LEFT, i.rn, recent);
                 let right = operand(&mut code, RIGHT, i.rm, recent);
-                if matches!(i.op, Op::Umlal | Op::Smlal) {
+                if i.op == Op::Umaal {
                     let high = CACHED_REGS[usize::from(i.rd)];
                     let low = CACHED_REGS[usize::from(i.rs)];
-                    code.push(0xd340_0000 | 32 << 16 | 31 << 10 | high << 5 | ENTRY); // lsl x6,xHigh,#32
-                    code.push(reg3(0xaa00_0000, ENTRY, ENTRY, low)); // orr x6,x6,xLow
-                }
-                let base = match i.op {
-                    Op::Umull => 0x9ba0_7c00,
-                    Op::Smull => 0x9b20_7c00,
-                    Op::Umlal => 0x9ba0_0000,
-                    Op::Smlal => 0x9b20_0000,
-                    _ => unreachable!(),
-                };
-                let accumulator = if matches!(i.op, Op::Umlal | Op::Smlal) {
-                    ENTRY << 10
+                    code.push(reg3(0x8b00_0000, ENTRY, high, low)); // add x6,xHigh,xLow
+                    code.push(
+                        0x9ba0_0000 | ENTRY << 10 | right << 16 | left << 5 | ENTRY,
+                    ); // umaddl x6,wLeft,wRight,x6
                 } else {
-                    0
-                };
-                code.push(base | accumulator | right << 16 | left << 5 | ENTRY);
+                    if matches!(i.op, Op::Umlal | Op::Smlal) {
+                        let high = CACHED_REGS[usize::from(i.rd)];
+                        let low = CACHED_REGS[usize::from(i.rs)];
+                        code.push(0xd340_0000 | 32 << 16 | 31 << 10 | high << 5 | ENTRY); // lsl x6,xHigh,#32
+                        code.push(reg3(0xaa00_0000, ENTRY, ENTRY, low)); // orr x6,x6,xLow
+                    }
+                    let base = match i.op {
+                        Op::Umull => 0x9ba0_7c00,
+                        Op::Smull => 0x9b20_7c00,
+                        Op::Umlal => 0x9ba0_0000,
+                        Op::Smlal => 0x9b20_0000,
+                        _ => unreachable!(),
+                    };
+                    let accumulator = if matches!(i.op, Op::Umlal | Op::Smlal) {
+                        ENTRY << 10
+                    } else {
+                        0
+                    };
+                    code.push(base | accumulator | right << 16 | left << 5 | ENTRY);
+                }
                 code.push(
                     0xd340_0000 | 32 << 16 | 63 << 10 | ENTRY << 5 | SHIFTED,
                 ); // lsr x8,x6,#32
@@ -1838,7 +1847,7 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rm);
                 add(i.rs);
             }
-            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal | Op::Umaal => {
                 add(i.rd);
                 add(i.rn);
                 add(i.rm);
@@ -1950,10 +1959,17 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             reads |= cached_bit(i.rn) | cached_bit(i.rm) | cached_bit(i.rs);
             writes |= cached_bit(i.rd);
         }
-        Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
-            reads |= cached_bit(i.rn) | cached_bit(i.rm);
-            writes |= cached_bit(i.rd) | cached_bit(i.rs);
-        }
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+                reads |= cached_bit(i.rn) | cached_bit(i.rm);
+                writes |= cached_bit(i.rd) | cached_bit(i.rs);
+            }
+            Op::Umaal => {
+                reads |= cached_bit(i.rn)
+                    | cached_bit(i.rm)
+                    | cached_bit(i.rd)
+                    | cached_bit(i.rs);
+                writes |= cached_bit(i.rd) | cached_bit(i.rs);
+            }
         Op::Adr | Op::Mrc => writes |= cached_bit(i.rd),
         Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
             reads |= cached_bit(i.rm);

@@ -2353,3 +2353,37 @@ fn compiled_pack_halfword_matches_interpreter_and_preserves_flags() {
         assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     }
 }
+
+#[test]
+fn compiled_umaal_matches_interpreter() {
+    // umaal r2,r3,r0,r1; umaal r5,r6,r0,r1; mov r7,r2; svc
+    let bytes = arm(&[0xe043_2190, 0xe046_5190, 0xe1a0_7002, 0xef00_0000]);
+    for (a, b, high) in [
+        (u32::MAX, 2, 5u32),
+        (0x8000_0000, 3, 0x1234_5678),
+        (0, 0, 0xffff_fffe),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = a;
+            cpu.st.r[1] = b;
+            cpu.st.r[2] = high;
+            cpu.st.r[3] = 0x89ab_cdef;
+            cpu.st.r[5] = !high;
+            cpu.st.r[6] = 0x1357_9bdf;
+            cpu.st.n = true;
+            cpu.st.v = true;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}

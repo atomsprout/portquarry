@@ -193,7 +193,10 @@ Raising it once more to 1,048,576 gave about +0.03% on `interpreter-speed` and +
 `jit-wide-speed`. This is strongly diminishing; future increases need interrupt-latency
 measurements rather than throughput alone.
 
-These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
+`umaal` is now JIT-compiled for cached, distinct high/low destinations (64-bit add plus
+`umaddl`); existing benchmarks do not use it and stayed unchanged.
+
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 85 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
 iterations, plus an unconditional forward branch reaching its label in the same block.
