@@ -1983,11 +1983,67 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             reads |= cached_bit(i.rn);
             writes |= cached_bit(i.rd);
         }
-        Op::LoadWord => {
-            reads |= cached_bit(i.rn) | cached_bit(i.rm);
-            writes |= cached_bit(i.rd);
+        Op::LoadWord | Op::StoreWord => {
+            reads |= cached_bit(i.rn);
+            if i.f & F_REG != 0 {
+                reads |= cached_bit(i.rm);
+            }
+            if i.op == Op::LoadWord {
+                writes |= cached_bit(i.rd);
+            } else {
+                reads |= cached_bit(i.rd);
+            }
         }
-        Op::StoreWord => reads |= cached_bit(i.rd) | cached_bit(i.rn) | cached_bit(i.rm),
+        Op::Load => {
+            reads |= cached_bit(i.rn);
+            if i.f & F_REG != 0 {
+                reads |= cached_bit(i.rm);
+            }
+            writes |= cached_bit(i.rd);
+            if i.f & F_WBACK != 0 {
+                writes |= cached_bit(i.rn);
+            }
+        }
+        Op::Store => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rd);
+            if i.f & F_REG != 0 {
+                reads |= cached_bit(i.rm);
+            }
+            if i.f & F_WBACK != 0 {
+                writes |= cached_bit(i.rn);
+            }
+        }
+        Op::Ldrd | Op::Strd => {
+            reads |= cached_bit(i.rn);
+            if i.f & F_REG != 0 {
+                reads |= cached_bit(i.rm);
+            }
+            if i.op == Op::Ldrd {
+                writes |= cached_bit(i.rd) | cached_bit(i.rs);
+            } else {
+                reads |= cached_bit(i.rd) | cached_bit(i.rs);
+            }
+            if i.f & F_WBACK != 0 {
+                writes |= cached_bit(i.rn);
+            }
+        }
+        Op::Ldm | Op::Stm => {
+            reads |= cached_bit(i.rn);
+            let mut list = i.imm & 0x3fff;
+            while list != 0 {
+                let register = list.trailing_zeros() as u8;
+                list &= list - 1;
+                if i.op == Op::Stm {
+                    reads |= cached_bit(register);
+                } else {
+                    writes |= cached_bit(register);
+                }
+            }
+            if i.f & F_WBACK != 0 {
+                writes |= cached_bit(i.rn);
+            }
+        }
+        Op::VfpMemory => reads |= cached_bit(i.rn),
         Op::Dp => {
             reads |= cached_bit(i.rn) | cached_bit(i.rm);
             if i.k == K_SHIFT_REG {
@@ -2011,7 +2067,9 @@ fn cached_write_mask(ops: &[(u32, Inst)]) -> Option<u16> {
 }
 
 fn cached_load_mask(ops: &[(u32, Inst)]) -> Option<u16> {
+    let all_writes = cached_write_mask(ops)?;
     let (mut needed, mut defined) = (0u16, 0u16);
+    let mut protected_writes = false;
     for (index, (_, i)) in ops.iter().enumerate() {
         if matches!(
             i.op,
@@ -2019,6 +2077,23 @@ fn cached_load_mask(ops: &[(u32, Inst)]) -> Option<u16> {
         ) && index + 1 != ops.len()
         {
             return None;
+        }
+        let faulting = matches!(
+            i.op,
+            Op::LoadWord
+                | Op::Load
+                | Op::StoreWord
+                | Op::Store
+                | Op::Ldrd
+                | Op::Strd
+                | Op::Ldm
+                | Op::Stm
+        );
+        if faulting && !protected_writes {
+            // Any cached destination written later in the block has not been
+            // committed yet if this guard exits; load its old value up front.
+            needed |= all_writes & !defined;
+            protected_writes = true;
         }
         let (reads, writes) = cached_op_masks(i)?;
         needed |= reads & !defined;

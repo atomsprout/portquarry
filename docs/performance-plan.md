@@ -172,6 +172,11 @@ call-heavy `jit-dp-speed` benchmark (three blocks per iteration, read-only r6/r7
 go from 529.9-530.4 to 568.1-568.5 M instructions/s (+7.2% mean), with the other four
 benchmarks unchanged.
 
+Extending them further to generic byte/word loads/stores, block transfers, writeback and
+`VfpMemory` required loading every not-yet-defined cached destination up front before the first
+possible memory-guard fault. The new three-block `jit-byte-speed` benchmark measured 498.9-499.3
+to 514.8-515.0 M instructions/s (+3.2% mean), with the other five benchmarks unchanged.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed

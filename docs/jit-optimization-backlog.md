@@ -21,7 +21,8 @@ reason rules it out.
   measure exit-flush cost, and `jit-writeonly-speed` defines cached
   destinations before reading them to measure prologue-load pruning. The
   `jit-dp-speed` benchmark uses generic shifted-operand data processing
-  instructions across three blocks per iteration.
+  instructions across three blocks per iteration. The `jit-byte-speed`
+  benchmark uses generic byte loads/stores across three blocks per iteration.
 - Use the existing `PQ_JIT_PROFILE` counters (`probes`, `calls`, `partial`,
   `retired`, compilations, compile time, resets) but make a low-volume,
   always-available or opt-in summary that can be read during an unlock drag.
@@ -159,6 +160,13 @@ reason rules it out.
   processing (with MOV/compare/test destination and shift-register read rules).
   Same-runner A/B: `jit-dp-speed` 529.9-530.4 to 568.1-568.5 M/s (+7.2% mean);
   the other four benchmarks stayed unchanged and 84 JIT unit tests pass.
+- Cache masks now cover generic `Load`/`Store` (including register offsets
+  and writeback), `LoadWord`/`StoreWord` with no false index-register read,
+  `Ldrd`/`Strd`, `Ldm`/`Stm` register lists/writeback and `VfpMemory` base
+  reads. Across the first possible memory-guard fault, every later cached
+  destination is loaded up front so fault exits preserve old register values.
+  Same-runner A/B on new `jit-byte-speed`: 498.9-499.3 to 514.8-515.0 M/s
+  (+3.2% mean); other five benchmarks unchanged; 84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 
