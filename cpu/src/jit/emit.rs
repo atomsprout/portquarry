@@ -249,6 +249,16 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     let loop_flags_preserved = loop_chain
         .then(|| loop_head_preserved_flags(ops, loop_entry_index))
         .flatten();
+    let loop_deferred_writer = if loop_chain && loop_flags_preserved.is_none() {
+        loop_head_deferred_writer(ops, loop_entry_index)
+    } else {
+        None
+    };
+    let loop_deferred_slot = loop_deferred_writer.is_some_and(|writer| {
+        ops[loop_entry_index..writer]
+            .iter()
+            .any(|(_, instruction)| memory_guard_op(instruction))
+    });
     let cached = cached_register_mask(ops);
     let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
@@ -267,11 +277,16 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     }
     let extra_cached = cached & EXTRA_CACHED_MASK != 0;
     let frame = if loop_chain {
-        if extra_cached { 80 } else { 32 }
+        if extra_cached { 96 } else { 48 }
     } else if extra_cached {
         64
     } else {
         16
+    };
+    let flags_slot = if loop_chain {
+        if extra_cached { 80 } else { 32 }
+    } else {
+        0
     };
     adjust_sp(&mut code, frame, true); // sub sp, sp, #frame
     if loop_chain {
@@ -311,6 +326,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         mov32(&mut code, LOOP_RETIRED, loop_entry_index as u32);
     }
     let mut loop_head = code.len();
+    let mut deferred_exit_pending: Option<PendingFlags> = None;
     for (index, &(pc, i)) in ops.iter().enumerate() {
         let loop_entry = loop_chain && index == loop_entry_index;
         if loop_entry || !labels[index].is_empty() {
@@ -331,7 +347,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 fix_unconditional_branch(&mut code, branch, here);
             }
             if loop_entry {
-                loop_head = here;
+                if loop_deferred_slot {
+                    emit_state_flags_to_slot(&mut code, flags_slot);
+                }
+                loop_head = code.len();
             }
         }
         if i.op == Op::It {
@@ -410,6 +429,11 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         if terminates(&i) && !loads_pc(&i) && !pop_pc {
             debug_assert_eq!(index + 1, ops.len());
             if loop_chain {
+                let early_deferred =
+                    loop_deferred_slot && pending.native == NZCV && pending.constants == 0;
+                if early_deferred {
+                    deferred_exit_pending = Some(pending);
+                }
                 emit_loop_branch(
                     &mut code,
                     pc,
@@ -422,6 +446,8 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     adjusted,
                     cached,
                     loop_flags_preserved,
+                    early_deferred,
+                    flags_slot,
                 );
                 break;
             }
@@ -679,7 +705,18 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             fix_forward_branch(&mut code, cross_page, exit);
         }
         fix_forward_branch(&mut code, slow_page, exit);
-        pending.store(&mut code);
+        let early_deferred = deferred_exit_pending.is_some_and(|_| {
+            loop_deferred_writer.is_some_and(|writer| {
+                count >= loop_entry_index as u32 && count < writer as u32
+            })
+        });
+        if early_deferred {
+            load_sp_word(&mut code, ENTRY, flags_slot);
+            code.push(0xd51b_4200 | ENTRY); // msr nzcv, x6
+            deferred_exit_pending.unwrap().store(&mut code);
+        } else {
+            pending.store(&mut code);
+        }
         if it != 0 {
             // Resume at the guarded access with the IT mask for this arm.
             // Earlier arms have committed and must not be executed twice.
@@ -712,12 +749,14 @@ fn emit_loop_branch(
     adjusted: bool,
     cached: u16,
     flags_preserved: Option<u8>,
+    early_deferred: bool,
+    flags_slot: u32,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     let native_condition = i.op == Op::Cbz
         || pending.native & condition_flags(i.cond) == condition_flags(i.cond);
     let defer_flags = flags_preserved.is_some() && native_condition;
-    if !defer_flags {
+    if !defer_flags && !early_deferred {
         pending.store(code);
     } else if let Some(mask) = flags_preserved {
         if mask != 0 {
@@ -731,9 +770,18 @@ fn emit_loop_branch(
         branch
     } else {
         let needed = condition_flags(i.cond);
-        skip_predicated(code, i.cond, defer_flags || pending.native & needed == needed)
+        skip_predicated(
+            code,
+            i.cond,
+            defer_flags || early_deferred || pending.native & needed == needed,
+        )
     };
-    if defer_flags {
+    if early_deferred {
+        // Save the old NZCV where loop-head memory-guard exits can find it. The
+        // normal loop-back path does not write flag bytes to State.
+        code.push(0xd53b_4200 | ENTRY); // mrs x6, nzcv
+        store_sp_word(code, ENTRY, flags_slot);
+    } else if defer_flags {
         // Counter arithmetic below clobbers host NZCV. Keep the old flags for the
         // budget-exhausted exit; the loop-back path keeps only the preserved subset.
         code.push(0xd53b_4200 | ENTRY); // mrs x6, nzcv
@@ -751,7 +799,7 @@ fn emit_loop_branch(
     code.push(0x5400_0000 | 13); // b.le <loop head>
     fix_branch(code, again, loop_head);
     // The per-call budget is exhausted after a taken iteration.
-    if defer_flags {
+    if defer_flags || early_deferred {
         code.push(0xd51b_4200 | ENTRY); // msr nzcv, x6
         pending.store(code);
     }
@@ -760,7 +808,7 @@ fn emit_loop_branch(
     let fallthrough = code.len();
     fix_forward_branch(code, skip, fallthrough);
     // Branch not taken: the current iteration also retires the branch itself.
-    if defer_flags {
+    if defer_flags || early_deferred {
         pending.store(code);
     }
     return_to_host_loop(code, next, retired, adjusted, cached, true);
@@ -957,20 +1005,41 @@ fn loop_head_preserved_flags(ops: &[(u32, Inst)], start: usize) -> Option<u8> {
             }
             return None;
         }
-        if matches!(
-            i.op,
-            Op::Load
-                | Op::Store
-                | Op::LoadWord
-                | Op::StoreWord
-                | Op::Ldrd
-                | Op::Strd
-                | Op::Ldm
-                | Op::Stm
-                | Op::Simd
-                | Op::VfpMemory
-        ) || terminates(i)
-        {
+        if memory_guard_op(i) || terminates(i) {
+            return None;
+        }
+    }
+    None
+}
+
+fn memory_guard_op(i: &Inst) -> bool {
+    matches!(
+        i.op,
+        Op::Load
+            | Op::Store
+            | Op::LoadWord
+            | Op::StoreWord
+            | Op::Ldrd
+            | Op::Strd
+            | Op::Ldm
+            | Op::Stm
+            | Op::Simd
+            | Op::VfpMemory
+    )
+}
+
+/// First full-NZCV writer reached without a flag consumer or terminating
+/// branch; memory guard exits before it are allowed and force the old flags
+/// to be kept for those exceptional exits.
+fn loop_head_deferred_writer(ops: &[(u32, Inst)], start: usize) -> Option<usize> {
+    for (index, (_, i)) in ops.iter().enumerate().skip(start) {
+        if i.op == Op::It || i.cond != 14 {
+            return None;
+        }
+        if writes_flags(i) {
+            return writes_all_flags(i).then_some(index);
+        }
+        if terminates(i) {
             return None;
         }
     }
@@ -1885,6 +1954,40 @@ fn load_pair(code: &mut Vec<u32>, first: u32, second: u32, offset: u32) {
     code.push(0xa940_0000 | (offset / 8) << 15 | second << 10 | 31 << 5 | first);
 }
 
+fn store_sp_word(code: &mut Vec<u32>, register: u32, offset: u32) {
+    assert!(offset / 4 < 4096 && offset.is_multiple_of(4));
+    code.push(0xb900_0000 | (offset / 4) << 10 | 31 << 5 | register);
+}
+
+fn load_sp_word(code: &mut Vec<u32>, register: u32, offset: u32) {
+    assert!(offset / 4 < 4096 && offset.is_multiple_of(4));
+    code.push(0xb940_0000 | (offset / 4) << 10 | 31 << 5 | register);
+}
+
+fn shift_left_immediate(code: &mut Vec<u32>, register: u32, amount: u32) {
+    assert!(amount < 32);
+    if amount != 0 {
+        code.push(
+            0x5300_0000 | (32 - amount) << 16 | (31 - amount) << 10 | register << 5 | register,
+        );
+    }
+}
+
+fn emit_state_flags_to_slot(code: &mut Vec<u32>, slot: u32) {
+    mov32(code, ENTRY, 0);
+    for (flag_offset, shift) in [
+        (offset_of!(State, n), 31),
+        (offset_of!(State, z), 30),
+        (offset_of!(State, c), 29),
+        (offset_of!(State, v), 28),
+    ] {
+        load_flag_register(code, flag_offset, RIGHT);
+        shift_left_immediate(code, RIGHT, shift);
+        code.push(reg3(0x2a00_0000, ENTRY, ENTRY, RIGHT));
+    }
+    store_sp_word(code, ENTRY, slot);
+}
+
 fn restore_frame(code: &mut Vec<u32>, cached: u16, loop_chain: bool) {
     let extra = cached & EXTRA_CACHED_MASK != 0;
     if loop_chain {
@@ -1895,7 +1998,7 @@ fn restore_frame(code: &mut Vec<u32>, cached: u16, loop_chain: bool) {
             load_pair(code, 25, 26, 48);
             load_pair(code, 27, 28, 64);
         }
-        adjust_sp(code, if extra { 80 } else { 32 }, false);
+        adjust_sp(code, if extra { 96 } else { 48 }, false);
     } else {
         load_pair(code, 21, 22, 0);
         if extra {

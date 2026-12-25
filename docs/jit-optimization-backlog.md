@@ -83,6 +83,13 @@ reason rules it out.
   provably dead way, the pending flag store before the branch is skipped (or
   only preserved bits are stored). Same-run A/B: `interpreter-speed`
   3021-3022 to 3512-3515 M/s (+16.2%), `jit-wide-speed` unchanged within noise.
+- Loop heads with memory guards before their first full-NZCV writer now keep
+  only a packed NZCV snapshot in a stack slot at the back-edge instead of
+  storing flag bytes every iteration. Loop-entry fallthrough packs the current
+  State flags once; early memory-guard exit stubs restore the snapshot and
+  write flags only on the exceptional exit. The batched-loop fault test
+  exercises this path. Same-run A/B: `interpreter-speed` 3510-3512 to
+  4015-4018 M/s (+14.4%), `jit-wide-speed` unchanged within noise.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 80 JIT unit tests pass.
 
@@ -150,8 +157,11 @@ of each iteration.
 Status: implemented for loop heads that begin with an unconditional full-NZCV
 writer or a partial NZ-only writer, with no flag consumer, IT/predicated
 instruction or memory/branch exit before it. The full-writer path drops all
-NZCV stores; partial writers preserve only C/V. The next open extension is
-early exits before the first writer and flag liveness at ordinary branch joins.
+NZCV stores; partial writers preserve only C/V. Early memory-guard exits before
+a full writer keep a packed NZCV stack snapshot instead of storing flags on
+every loop iteration. Forward branch joins and branch sites also use
+successor liveness. The remaining open extension is liveness across more
+complex multi-block CFGs.
 
 ### F. Higher-coverage loop batching
 
