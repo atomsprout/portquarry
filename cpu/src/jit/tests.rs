@@ -2535,3 +2535,43 @@ fn compiled_ssat_usat_saturate_and_set_q() {
         assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     }
 }
+
+#[test]
+fn compiled_qadd_family_saturates_and_sets_q() {
+    // qadd r2,r0,r1; qsub r3,r0,r1; qdadd r4,r0,r1; qdsub r5,r0,r1; svc
+    let bytes = arm(&[
+        0xe101_2050,
+        0xe121_3050,
+        0xe141_4050,
+        0xe161_5050,
+        0xef00_0000,
+    ]);
+    for (r0, r1) in [
+        (0x7fff_ffffu32, 1u32),
+        (0x8000_0000, 1),
+        (0x4000_0000, 0x4000_0000),
+        (0xffff_ffff, 1),
+        (0x1234_5678, 0),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = r0;
+            cpu.st.r[1] = r1;
+            cpu.st.r[2] = 0;
+            cpu.st.r[3] = 0;
+            cpu.st.r[4] = 0;
+            cpu.st.r[5] = 0;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 16, 4))
+        );
+        assert_eq!(reference.run(64, CODE + 16), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}

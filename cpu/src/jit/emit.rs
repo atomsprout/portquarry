@@ -165,6 +165,7 @@ pub(super) fn supports(i: &Inst) -> bool {
                     && matches!(i.rs, SH_LSL | SH_ASR)
                     && i.b <= 32
             }
+            Op::Qadd => i.rd < 15 && i.rn < 15 && i.rm < 15,
             Op::Dp => pc_arithmetic(i) || supports_data_processing(i),
             Op::Load | Op::Store => loads_pc(i) || memory_access(i).is_some(),
             Op::Ldrd | Op::Strd => supports_dual(i),
@@ -522,6 +523,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             }
             Op::Ssat | Op::Usat => {
                 emit_saturate(&mut code, &i, &mut pending);
+                recent = None;
+            }
+            Op::Qadd => {
+                emit_qadd(&mut code, &i, &mut pending);
                 recent = None;
             }
             Op::Mls => {
@@ -1470,6 +1475,66 @@ fn emit_saturate(code: &mut Vec<u32>, i: &Inst, pending: &mut PendingFlags) {
     }
 }
 
+fn emit_qadd(code: &mut Vec<u32>, i: &Inst, pending: &mut PendingFlags) {
+    pending.store(code);
+    *pending = PendingFlags::default();
+    let x = operand(code, LEFT, i.rm, None);
+    let y = operand(code, RIGHT, i.rn, None);
+    let mut y_value = y;
+    if i.a & 2 != 0 {
+        code.push(reg3(0x2a00_0000, ADDRESS, ZERO, y));
+        code.push(reg3(0x2b00_0000, ADDRESS, ADDRESS, ADDRESS)); // adds w7,w7,w7
+        let double_overflow = code.len();
+        code.push(0x5400_0006); // b.vs double_overflow
+        let after_double = code.len();
+        code.push(0x1400_0000);
+        let double_saturated = code.len();
+        fix_branch(code, double_overflow, double_saturated);
+        mov32(code, SHIFTED, 1);
+        store_flag_register(code, offset_of!(State, q), SHIFTED);
+        code.push(reg3(0x6b00_0000, ZERO, y, ZERO)); // cmp y,#0
+        let negative = code.len();
+        code.push(0x5400_000b); // b.lt negative
+        mov32(code, ADDRESS, 0x7fff_ffff);
+        let clamp_done = code.len();
+        code.push(0x1400_0000);
+        let negative_target = code.len();
+        fix_branch(code, negative, negative_target);
+        mov32(code, ADDRESS, 0x8000_0000);
+        let after_clamp = code.len();
+        fix_unconditional_branch(code, clamp_done, after_clamp);
+        fix_unconditional_branch(code, after_double, after_clamp);
+        y_value = ADDRESS;
+    }
+    code.push(reg3(
+        if i.a & 1 != 0 { 0x6b00_0000 } else { 0x2b00_0000 },
+        RESULT,
+        x,
+        y_value,
+    ));
+    let overflow = code.len();
+    code.push(0x5400_0006); // b.vs overflow
+    let join = code.len();
+    code.push(0x1400_0000);
+    let saturated = code.len();
+    fix_branch(code, overflow, saturated);
+    mov32(code, SHIFTED, 1);
+    store_flag_register(code, offset_of!(State, q), SHIFTED);
+    code.push(reg3(0x6b00_0000, ZERO, x, ZERO)); // cmp x,#0
+    let negative = code.len();
+    code.push(0x5400_000b);
+    mov32(code, RESULT, 0x7fff_ffff);
+    let clamp_done = code.len();
+    code.push(0x1400_0000);
+    let negative_target = code.len();
+    fix_branch(code, negative, negative_target);
+    mov32(code, RESULT, 0x8000_0000);
+    let end = code.len();
+    fix_unconditional_branch(code, clamp_done, end);
+    fix_unconditional_branch(code, join, end);
+    store_reg(code, RESULT, i.rd);
+}
+
 fn supports_data_processing(i: &Inst) -> bool {
     matches!(
         i.a,
@@ -2074,6 +2139,11 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rd);
                 add(i.rn);
             }
+            Op::Qadd => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+            }
             Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => add(i.rd),
             Op::AddReg | Op::Bfi | Op::Bfc | Op::Ubfx | Op::Sbfx => {
                 add(i.rd);
@@ -2207,6 +2277,10 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
         }
         Op::Ssat | Op::Usat => {
             reads |= cached_bit(i.rn);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Qadd => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
             writes |= cached_bit(i.rd);
         }
         Op::CmpReg => reads |= cached_bit(i.rn) | cached_bit(i.rm),
