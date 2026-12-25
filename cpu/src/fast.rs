@@ -118,6 +118,10 @@ enum Kind {
     AddImmFlags,
     SubImmFlags,
     SubRegFlags,
+    LogicRegFlags,
+    LogicRegFlagsBranch,
+    MovShiftFlags,
+    MovShiftFlagsBranch,
     CmpImm,
     CmpReg,
     BranchIf,
@@ -196,6 +200,16 @@ pub(crate) fn prepare(inst: Inst, pc: u32, thumb: bool, it: u8) -> Fast {
             fast.kind = Kind::SubRegFlags;
             Action::SubRegFlags
         }
+        Op::Dp if register && inst.s != S_NO && inst.rd != 15 && inst.rn != 15 && inst.rm != 15
+            && matches!(inst.a, DP_AND | DP_EOR | DP_ORR | DP_BIC | DP_MVN | DP_TST | DP_TEQ) => {
+            fast.kind = Kind::LogicRegFlags;
+            Action::Data
+        }
+        Op::Dp if inst.a == DP_MOV && inst.s != S_NO && inst.rd != 15 && inst.rn != 15 && inst.rm != 15
+            && ((inst.k == K_SHIFT_IMM && !register) || (inst.k == K_SHIFT_REG && inst.rs != 15)) => {
+            fast.kind = Kind::MovShiftFlags;
+            Action::Data
+        }
         Op::MovImmFlags => { fast.kind = Kind::MovImmFlags; Action::MovImmFlags },
         Op::AddImmFlags => { fast.kind = Kind::AddImmFlags; Action::AddImmFlags },
         Op::SubImmFlags => { fast.kind = Kind::SubImmFlags; Action::SubImmFlags },
@@ -255,6 +269,12 @@ pub(crate) fn prepare(inst: Inst, pc: u32, thumb: bool, it: u8) -> Fast {
 /// Fuses a flag-setting immediate operation with the conditional branch that follows it.
 pub(crate) fn fuse(previous: &mut Fast, branch: &Fast) {
     if branch.kind != Kind::BranchIf {
+        return;
+    }
+    if matches!(previous.kind, Kind::LogicRegFlags | Kind::MovShiftFlags) {
+        previous.kind = if previous.kind == Kind::LogicRegFlags { Kind::LogicRegFlagsBranch } else { Kind::MovShiftFlagsBranch };
+        previous.target = branch.target;
+        previous.cond = branch.inst.cond;
         return;
     }
     previous.run = match previous.kind {
@@ -542,8 +562,86 @@ fn store_word(cpu: &mut Cpu, fast: &Fast) -> Flow {
 /// Data processing outside an IT block, with no operand or result in the PC.
 fn data(cpu: &mut Cpu, fast: &Fast) -> Flow {
     cpu.in_it = false;
-    let _ = cpu.data_processing(&fast.inst);
+    match fast.kind {
+        Kind::LogicRegFlags => logic_reg_flags(cpu, fast),
+        Kind::LogicRegFlagsBranch => logic_reg_flags_branch(cpu, fast),
+        Kind::MovShiftFlags => mov_shift_flags(cpu, fast),
+        Kind::MovShiftFlagsBranch => mov_shift_flags_branch(cpu, fast),
+        _ => {
+            let _ = cpu.data_processing(&fast.inst);
+            NEXT
+        }
+    }
+}
+
+#[inline(never)]
+fn logic_reg_flags(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let i = &fast.inst;
+    let (rd, rn, rm) = regs!(fast);
+    let (x, y) = (cpu.st.r[rn], cpu.st.r[rm]);
+    let result = match i.a {
+        DP_AND | DP_TST => x & y,
+        DP_EOR | DP_TEQ => x ^ y,
+        DP_ORR => x | y,
+        DP_BIC => x & !y,
+        DP_MVN => !y,
+        _ => unreachable!(),
+    };
+    if !matches!(i.a, DP_TST | DP_TEQ) {
+        cpu.st.r[rd] = result;
+    }
+    set_nz(cpu, result);
     NEXT
+}
+
+#[inline(never)]
+fn logic_reg_flags_branch(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let i = &fast.inst;
+    let (rd, rn, rm) = regs!(fast);
+    let (x, y) = (cpu.st.r[rn], cpu.st.r[rm]);
+    let result = match i.a {
+        DP_AND | DP_TST => x & y,
+        DP_EOR | DP_TEQ => x ^ y,
+        DP_ORR => x | y,
+        DP_BIC => x & !y,
+        DP_MVN => !y,
+        _ => unreachable!(),
+    };
+    if !matches!(i.a, DP_TST | DP_TEQ) {
+        cpu.st.r[rd] = result;
+    }
+    set_nz(cpu, result);
+    take(cpu, fast)
+}
+
+#[inline(never)]
+fn mov_shift_flags(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let i = &fast.inst;
+    let (rd, _, rm) = regs!(fast);
+    let (result, carry) = if i.k == K_SHIFT_IMM {
+        crate::cpu::shift_c(cpu.st.r[rm], i.rs, u32::from(i.b), cpu.st.c)
+    } else {
+        crate::cpu::shift_c(cpu.st.r[rm], i.b, cpu.st.r[usize::from(i.rs) & 15] & 0xff, cpu.st.c)
+    };
+    cpu.st.r[rd] = result;
+    set_nz(cpu, result);
+    cpu.st.c = carry;
+    NEXT
+}
+
+#[inline(never)]
+fn mov_shift_flags_branch(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let i = &fast.inst;
+    let (rd, _, rm) = regs!(fast);
+    let (result, carry) = if i.k == K_SHIFT_IMM {
+        crate::cpu::shift_c(cpu.st.r[rm], i.rs, u32::from(i.b), cpu.st.c)
+    } else {
+        crate::cpu::shift_c(cpu.st.r[rm], i.b, cpu.st.r[usize::from(i.rs) & 15] & 0xff, cpu.st.c)
+    };
+    cpu.st.r[rd] = result;
+    set_nz(cpu, result);
+    cpu.st.c = carry;
+    take(cpu, fast)
 }
 
 #[inline(always)]

@@ -467,3 +467,24 @@ fn fused_flag_setters_take_and_skip_their_branch() {
         assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
     }
 }
+
+#[test]
+fn fused_logical_and_shift_instructions_preserve_their_results() {
+    // ands r0,r1; beq over the next instruction; movs r2,#7; svc 0
+    for (left, right, branch_taken) in [(0xf0, 0x0f, true), (0xff, 0x0f, false)] {
+        let mut cpu = machine(&halves(&[0x4008, 0xd000, 0x2207, 0xdf00]), true);
+        (cpu.st.r[0], cpu.st.r[1]) = (left, right);
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[2]), (left & right, if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+
+    // lsls r0,r1,#1; beq over the next instruction; movs r2,#7; svc 0
+    for (value, result, branch_taken) in [(0x8000_0000u32, 0, true), (0x4000_0000, 0x8000_0000, false)] {
+        let mut cpu = machine(&halves(&[0x0048, 0xd000, 0x2207, 0xdf00]), true);
+        cpu.st.r[1] = value;
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[2]), (result, if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+}

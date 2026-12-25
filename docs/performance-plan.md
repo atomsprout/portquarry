@@ -101,3 +101,40 @@ The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps,
 | Stage 1b | about 9.5 ms |
 | Stages 2 and 3 | about 6 to 7 ms |
 | Stage 4 | unchanged, with 20 to 30 ms less delay |
+
+## Update after 0.9.3: direct dispatch and fused branches
+
+The block interpreter used to call every decoded handler through a function pointer. The
+`perf/iphone13pro` branch instead stores a one-byte `Action` in each decoded instruction, and the
+run loop executes it through one switch. The decoded record fell from 40 to 28 bytes and an
+indirect call per interpreted instruction disappeared. Flag-setting immediate and register forms
+of `movs`, `adds` and `subs` also fuse with the conditional branch after them. Their dedicated
+handlers stay out of line so that the common loop does not grow. Plain register forms of `ands`,
+`eors`, `orrs`, `bics`, `mvns`, `tst` and `teq`, and moves shifted by an immediate or register, go
+through dedicated `Data` dispatch instead of the general data-processing path. They fuse with a
+following branch in the same way.
+
+On a Windows x86-64 host (Rust 1.101, release build, median of five processes, each the best of
+five runs), the CPU crate's synthetic loops changed as follows. These are interpreter microbenchmark
+results, not phone measurements:
+
+| Loop | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `interpreter-speed`: loads, arithmetic, compare and branch | 568.4 M instructions/s | 613.7 M instructions/s | +8.0% |
+| `interpreter-speed-flags`: flag-setting register arithmetic and moves | 465.6 M instructions/s | 565.9 M instructions/s | +21.5% |
+| `interpreter-speed-logic`: flag-setting logic and immediate shifts | 311.4 M instructions/s | 378.8 M instructions/s | +21.6% |
+
+The CPU tests pass, including 999 generated Thumb programs comparing whole runs with single
+steps, and the crate checks for `aarch64-apple-ios` with and without the JIT feature. There is no
+iPhone measurement of this change yet.
+
+The next steps, in order:
+
+1. On the iPhone 13 Pro, first check whether the fps badge says `JIT`. The JIT remains several
+   times faster than the interpreter; Gnoix's built-in JIT and StikDebug's `universal.js` are the
+   two ways to get it on iOS. The interpreter results above only matter when JIT is unavailable.
+2. Use the profile build's action counts to pick the remaining `Dp` forms worth specializing, such
+   as register-shifted operands and the carry-taking arithmetic modes that still use `Data`.
+3. Recheck the on-device frame time before considering a second guest core or GPU compositing.
+   The guest still runs at 60 Hz; raising the host pacing above 60 Hz would not speed its
+   animations.
