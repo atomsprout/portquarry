@@ -94,6 +94,10 @@ reason rules it out.
   (40-instruction loop, beyond the old limit) shows 3408-3411 to 6493-6506
   M/s (+90.6%) on the same-runner A/B; `interpreter-speed` and
   `jit-wide-speed` are unchanged. 80 JIT unit tests still pass.
+- `BLOCK_LIMIT` rises further to 128. A new `jit-longer-speed` example
+  (80-instruction loop, beyond the 64 limit) shows 3612-3617 to 6911-6912
+  M/s (+91.2%) on same-runner A/B; the three existing benchmarks are
+  unchanged and all 80 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 80 JIT unit tests pass.
 
@@ -254,9 +258,10 @@ Status: r8-r13 are now cached with conditional saved-pair frames. r14/LR is
 the only remaining GPR and is left in State because there is no free
 callee-saved host register without adding another frame slot; evaluate if
 profile shows LR-heavy straight-line code.
-- Larger `BLOCK_LIMIT` than 64: benchmark code size, i-cache, exits and compile
-  time first. The 64-instruction limit covers the 40-instruction long-loop
-  benchmark; start at 32 vs 64 A/B numbers recorded above.
+- Larger `BLOCK_LIMIT` than 128: the TBZ/TBNZ memory-guard exit stubs must
+  reach within 8192 host instructions, and 128 already covers the new
+  80-instruction benchmark. Longer limits would need long-range exit
+  trampolines and measured i-cache/compile-time checks first.
 - Superblocks/traces across multiple basic blocks: high payoff, high
   correctness cost; revisit after block linking and coverage data.
 - Changing interpreter path or no-JIT behavior: out of scope. This inventory

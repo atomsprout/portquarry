@@ -140,6 +140,11 @@ the limit to 64 lets its backward branch batch as one loop block: same-runner A/
 3408-3411 to 6493-6506 M instructions/s (+90.6%), while the two older shorter-loop benchmarks
 stayed unchanged.
 
+The 80-instruction `jit-longer-speed` example is likewise beyond the 64-instruction limit. Raising
+the limit to 128 measured 3612-3617 to 6911-6912 M instructions/s (+91.2%) on a same-runner A/B,
+with the existing benchmarks unchanged. Limits above 128 are left open only after solving the
+short-range memory-guard exit stub distance and code-size/i-cache costs.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 80 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
