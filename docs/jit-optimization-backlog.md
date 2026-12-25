@@ -181,6 +181,12 @@ reason rules it out.
   `interpreter-speed` 4029.8-4033.2 to 4033.5-4035.0 M/s (+0.08%),
   `jit-wide-speed` 7288.2-7290.2 to 7296.9-7298.9 M/s (+0.12%);
   call-heavy unchanged. 84 JIT unit tests pass.
+- Loop batch budget rises again from 262,144 to 1,048,576. Same-runner A/B:
+  `interpreter-speed` 4033.8-4035.5 to 4035.6-4035.7 M/s (+0.025%),
+  `jit-wide-speed` 7298.5-7302.1 to 7310.3-7311.8 M/s (+0.14%);
+  call-heavy within noise. 84 JIT unit tests pass. Further increases are
+  strongly diminishing and should not be pursued without interrupt-latency
+  measurements.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 

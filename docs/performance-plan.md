@@ -189,6 +189,10 @@ Raising that budget again to 262,144 gave another small positive: `interpreter-s
 4029.8-4033.2 to 4033.5-4035.0 M/s (+0.08%) and `jit-wide-speed` 7288.2-7290.2 to
 7296.9-7298.9 M/s (+0.12%), with call-heavy flat.
 
+Raising it once more to 1,048,576 gave about +0.03% on `interpreter-speed` and +0.14% on
+`jit-wide-speed`. This is strongly diminishing; future increases need interrupt-latency
+measurements rather than throughput alone.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
