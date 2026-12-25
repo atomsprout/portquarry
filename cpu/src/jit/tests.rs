@@ -2575,3 +2575,36 @@ fn compiled_qadd_family_saturates_and_sets_q() {
         assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     }
 }
+
+#[test]
+fn compiled_sel_uses_ge_byte_masks() {
+    // sel r2,r0,r1; sel r3,r0,r1; mov r7,r2; svc
+    let bytes = arm(&[0xe680_2fb1, 0xe680_3fb1, 0xe1a0_7002, 0xef00_0000]);
+    for (x, y) in [
+        (0x1122_3344u32, 0x5566_7788u32),
+        (0xffff_ffff, 0),
+        (0, 0xffff_ffff),
+    ] {
+        for ge in [0u8, 1, 2, 4, 8, 0xa, 0xf] {
+            let mut candidate = machine(&bytes, false);
+            let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+            let mut reference = machine(&bytes, false);
+            reference.disable_jit_for_test();
+            for cpu in [&mut candidate, &mut reference] {
+                cpu.st.r[0] = x;
+                cpu.st.r[1] = y;
+                cpu.st.ge = ge;
+                cpu.st.n = true;
+                cpu.st.c = true;
+                cpu.st.r[15] = CODE;
+            }
+            assert_eq!(
+                jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+                Some((CODE + 12, 3))
+            );
+            assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+            assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+            assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+        }
+    }
+}

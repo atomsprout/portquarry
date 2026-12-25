@@ -124,7 +124,7 @@ reason rules it out.
 - JIT coverage adds ARM/Thumb `pkh` (`pkhbt`/`pkhtb`), composing the shifted
   upper operand with BFI and preserving flags. Shift kinds/amounts are
   validated, including alias-safe `RESULT` handling; a dedicated interpreter
-  comparison test passes and 91 JIT unit tests pass.
+  comparison test passes and 92 JIT unit tests pass.
 - Selective callee-saved JIT stack frames: non-loop blocks that use only
   host caller-saved cached registers (r0-r5) now have no stack frame at all;
   blocks using r6+ save only the pairs actually needed, and loop blocks skip
@@ -147,7 +147,7 @@ reason rules it out.
   writeback/vector/rare opcodes keep flushing the full cached mask. A new
   `jit-readonly-speed` benchmark (read-only r6/r7/r8 in three blocks per
   iteration) measured 732.5-733.0 to 752.9-753.1 M/s (+2.8% mean); the other
-  four benchmarks stayed unchanged and 91 JIT unit tests pass.
+  four benchmarks stayed unchanged and 92 JIT unit tests pass.
 - Prologue register loads now use a sequential read-before-first-definition
   mask for the same conservative integer-op whitelist. Unused over-claimed
   operands (for example the destination field of a compare) are no longer
@@ -155,51 +155,51 @@ reason rules it out.
   Same-runner A/B: `jit-readonly-speed` 1030.8-1032.3 to 1152.6-1155.4 M/s
   (+11.9% mean); `interpreter-speed`, `jit-wide-speed`, `jit-call-speed` and
   `jit-writeonly-speed` stayed within their normal runner/process noise.
-  91 JIT unit tests pass.
+  92 JIT unit tests pass.
 - Cache read/write masks now also cover generic `Op::Dp` shifted-operand data
   processing (with MOV/compare/test destination and shift-register read rules).
   Same-runner A/B: `jit-dp-speed` 529.9-530.4 to 568.1-568.5 M/s (+7.2% mean);
-  the other four benchmarks stayed unchanged and 91 JIT unit tests pass.
+  the other four benchmarks stayed unchanged and 92 JIT unit tests pass.
 - Cache masks now cover generic `Load`/`Store` (including register offsets
   and writeback), `LoadWord`/`StoreWord` with no false index-register read,
   `Ldrd`/`Strd`, `Ldm`/`Stm` register lists/writeback and `VfpMemory` base
   reads. Across the first possible memory-guard fault, every later cached
   destination is loaded up front so fault exits preserve old register values.
   Same-runner A/B on new `jit-byte-speed`: 498.9-499.3 to 514.8-515.0 M/s
-  (+3.2% mean); other five benchmarks unchanged; 91 JIT unit tests pass.
+  (+3.2% mean); other five benchmarks unchanged; 92 JIT unit tests pass.
 - Cache read/write masks now also cover contiguous `Simd` structure
   instructions (base/index reads and base writeback, including the constant
   post-index form) and treat `NeonFloat`/`NeonLogic`/`VfpFlags` as not
   touching cached GPRs. `Simd`/`VfpMemory` are treated as possible fault
   points for preserving later cached destinations. The existing benchmarks
-  contain no SIMD and stayed unchanged; 91 JIT unit tests pass.
+  contain no SIMD and stayed unchanged; 92 JIT unit tests pass.
 - Loop batch budget rises from 16,384 to 65,536 retired instructions per
   host return. Same-runner A/B: `interpreter-speed` 4023.0-4024.0 to
   4031.3-4031.7 M/s (+0.2%), `jit-wide-speed` 7262.8-7265.9 to 7288.1-7290.4
-  M/s (+0.35%); call-heavy unchanged. 91 JIT unit tests pass.
+  M/s (+0.35%); call-heavy unchanged. 92 JIT unit tests pass.
 - Loop batch budget rises again from 65,536 to 262,144. Same-runner A/B:
   `interpreter-speed` 4029.8-4033.2 to 4033.5-4035.0 M/s (+0.08%),
   `jit-wide-speed` 7288.2-7290.2 to 7296.9-7298.9 M/s (+0.12%);
-  call-heavy unchanged. 91 JIT unit tests pass.
+  call-heavy unchanged. 92 JIT unit tests pass.
 - Loop batch budget rises again from 262,144 to 1,048,576. Same-runner A/B:
   `interpreter-speed` 4033.8-4035.5 to 4035.6-4035.7 M/s (+0.025%),
   `jit-wide-speed` 7298.5-7302.1 to 7310.3-7311.8 M/s (+0.14%);
-  call-heavy within noise. 91 JIT unit tests pass. Further increases are
+  call-heavy within noise. 92 JIT unit tests pass. Further increases are
   strongly diminishing and should not be pursued without interrupt-latency
   measurements.
 - JIT coverage adds `umaal` when both 64-bit result halves are cached and
   distinct: `rd + rs + rn * rm` using a zero-extended 64-bit add and
   `umaddl`. It reads the old high/low halves as accumulator inputs and
   preserves flags. A dedicated interpreter-comparison test covers boundary
-  values; 91 JIT unit tests pass.
+  values; 92 JIT unit tests pass.
 - JIT coverage adds `sxtb16` with no addend (both zero and nonzero rotations),
   using byte sign extension/masking and halfword composition. Dedicated tests
-  compare boundaries and rotations with the interpreter; 91 JIT unit tests
+  compare boundaries and rotations with the interpreter; 92 JIT unit tests
   pass. Existing benchmarks contain none of these and stayed unchanged.
 - JIT coverage adds `clrex`, clearing `State.excl_valid` directly; it is
   modeled as GPR-cache-neutral so surrounding cached code still prunes its
   loads/flushes. Dedicated tests compare the monitor clear with the
-  interpreter; 91 JIT unit tests pass.
+  interpreter; 92 JIT unit tests pass.
 - JIT coverage adds addend forms of `sxtb16`/`uxtb16` with rotated byte-pair
   extraction and independent halfword-wise wrapping additions (masking low
   half before shifting the high half, preserving carry isolation). Dedicated
@@ -207,18 +207,22 @@ reason rules it out.
   JIT unit tests pass; existing benchmarks stayed unchanged.
 - JIT coverage adds `mrs` APSR reads (N/Z/C/V/Q/GE composition) and `msr`
   flag/immediate/register updates with pending-flag synchronization. Dedicated
-  tests cover MRS/MSR roundtrips and GE/Q fields; 91 JIT unit tests pass and
+  tests cover MRS/MSR roundtrips and GE/Q fields; 92 JIT unit tests pass and
   existing benchmarks stayed unchanged.
 - JIT coverage adds `ssat`/`usat` immediate-shift saturation for widths 0-32,
   setting `State.q` on any clamp and committing pending guest flags before
   host comparisons. Dedicated tests cover signed/unsigned boundary and
-  negative-to-zero semantics; 91 JIT unit tests pass, benchmarks unchanged.
+  negative-to-zero semantics; 92 JIT unit tests pass, benchmarks unchanged.
 - JIT coverage adds `qadd`/`qsub`/`qdadd`/`qdsub` with 32-bit signed
   saturation, doubled-operand clamping, and sticky `State.q`; branches are
   generated for overflow and sign-based clamp selection. Dedicated tests
-  cover boundary pairs; 91 JIT unit tests pass and benchmarks stayed flat.
+  cover boundary pairs; 92 JIT unit tests pass and benchmarks stayed flat.
+- JIT coverage adds `sel`, expanding the four `State.ge` bits into byte masks
+  (multiply-shift-spread plus 0xff multiply) and selecting byte lanes; CPSR
+  flags are preserved. Dedicated tests cover all GE bit patterns; 92 JIT unit
+  tests pass and benchmarks stayed unchanged.
 - Random differential test: 200 conditional/unconditional forward-branch
-Thumb programs; 91 JIT unit tests pass.
+Thumb programs; 92 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 

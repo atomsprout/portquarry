@@ -166,6 +166,7 @@ pub(super) fn supports(i: &Inst) -> bool {
                     && i.b <= 32
             }
             Op::Qadd => i.rd < 15 && i.rn < 15 && i.rm < 15,
+            Op::Sel => i.rd < 15 && i.rn < 15 && i.rm < 15,
             Op::Dp => pc_arithmetic(i) || supports_data_processing(i),
             Op::Load | Op::Store => loads_pc(i) || memory_access(i).is_some(),
             Op::Ldrd | Op::Strd => supports_dual(i),
@@ -528,6 +529,22 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             Op::Qadd => {
                 emit_qadd(&mut code, &i, &mut pending);
                 recent = None;
+            }
+            Op::Sel => {
+                let x = operand(&mut code, LEFT, i.rn, None);
+                let y = operand(&mut code, RIGHT, i.rm, None);
+                load_flag_register(&mut code, offset_of!(State, ge), ADDRESS);
+                mov32(&mut code, SHIFTED, 0x0020_4081);
+                code.push(reg3(0x1b00_7c00, ADDRESS, ADDRESS, SHIFTED));
+                mov32(&mut code, SHIFTED, 0x0101_0101);
+                code.push(reg3(0x0a00_0000, ADDRESS, ADDRESS, SHIFTED));
+                mov32(&mut code, SHIFTED, 0xff);
+                code.push(reg3(0x1b00_7c00, ADDRESS, ADDRESS, SHIFTED));
+                code.push(reg3(0x4a00_0000, RESULT, x, y));
+                code.push(reg3(0x0a00_0000, RESULT, RESULT, ADDRESS));
+                code.push(reg3(0x4a00_0000, RESULT, RESULT, y));
+                store_reg(&mut code, RESULT, i.rd);
+                recent = Some(i.rd);
             }
             Op::Mls => {
                 let left = operand(&mut code, LEFT, i.rn, recent);
@@ -2144,6 +2161,11 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rn);
                 add(i.rm);
             }
+            Op::Sel => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+            }
             Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => add(i.rd),
             Op::AddReg | Op::Bfi | Op::Bfc | Op::Ubfx | Op::Sbfx => {
                 add(i.rd);
@@ -2280,6 +2302,10 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             writes |= cached_bit(i.rd);
         }
         Op::Qadd => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Sel => {
             reads |= cached_bit(i.rn) | cached_bit(i.rm);
             writes |= cached_bit(i.rd);
         }
