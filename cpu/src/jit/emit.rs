@@ -316,7 +316,13 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         if loop_entry || !labels[index].is_empty() {
             // Both paths into a label must agree on the host state. Flush the fallthrough
             // path's pending state and reload it on demand after the join.
-            pending.store(&mut code);
+            if let Some(mask) = loop_head_preserved_flags(ops, index) {
+                if mask != 0 {
+                    pending.store_mask(&mut code, mask);
+                }
+            } else {
+                pending.store(&mut code);
+            }
             pending = PendingFlags::default();
             recent = None;
             float_masks_loaded = false;

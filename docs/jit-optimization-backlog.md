@@ -74,6 +74,10 @@ reason rules it out.
   multiplies that update NZ but preserve C/V) now store only C/V at the loop
   back-edge and drop the overwritten NZ stores. A test verifies C/V survive a
   TST-controlled loop; 80 JIT unit tests pass.
+- Forward branch-join labels use the same flag-liveness analysis for the
+  fallthrough pending state: full writers skip the join store, partial NZ
+  writers store only C/V. Same-run A/B: `interpreter-speed` 2643-2645 to
+  3020-3022 M/s (+14.3%), `jit-wide-speed` unchanged within noise.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 80 JIT unit tests pass.
 
