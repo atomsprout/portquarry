@@ -159,6 +159,12 @@ pub(super) fn supports(i: &Inst) -> bool {
                     && matches!(i.rs, SH_LSL | SH_ASR)
                     && (if i.rs == SH_LSL { i.b < 32 } else { i.b <= 32 })
             }
+            Op::Ssat | Op::Usat => {
+                i.rd < 15
+                    && i.rn < 15
+                    && matches!(i.rs, SH_LSL | SH_ASR)
+                    && i.b <= 32
+            }
             Op::Dp => pc_arithmetic(i) || supports_data_processing(i),
             Op::Load | Op::Store => loads_pc(i) || memory_access(i).is_some(),
             Op::Ldrd | Op::Strd => supports_dual(i),
@@ -513,6 +519,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     arithmetic_imm(&mut code, ZERO, destination, 0, true, true);
                 }
                 recent = Some(i.rd);
+            }
+            Op::Ssat | Op::Usat => {
+                emit_saturate(&mut code, &i, &mut pending);
+                recent = None;
             }
             Op::Mls => {
                 let left = operand(&mut code, LEFT, i.rn, recent);
@@ -1380,6 +1390,86 @@ fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     store_reg(code, destination, i.rd);
 }
 
+fn emit_saturate(code: &mut Vec<u32>, i: &Inst, pending: &mut PendingFlags) {
+    pending.store(code);
+    *pending = PendingFlags::default();
+    let source = operand(code, RIGHT, i.rn, None);
+    let value = if i.b == 0 {
+        source
+    } else {
+        shift_immediate(code, source, i.rs, u32::from(i.b));
+        SHIFTED
+    };
+    let destination = cached_result(i.rd);
+    let signed = i.op == Op::Ssat;
+    let width = if signed {
+        u32::from(i.imm) + 1
+    } else {
+        u32::from(i.imm)
+    };
+    if width >= 32 {
+        code.push(reg3(0x2a00_0000, destination, ZERO, value));
+        return;
+    }
+    let maximum = if signed {
+        (1u32 << (width - 1)) - 1
+    } else {
+        (1u32 << width) - 1
+    };
+    mov32(code, ADDRESS, maximum);
+    code.push(reg3(0x6b00_0000, ZERO, value, ADDRESS)); // cmp value, maximum
+    if signed {
+        let minimum = (!0u32) << (width - 1);
+        mov32(code, LEFT, minimum);
+        let high = code.len();
+        code.push(0x5400_000c); // b.gt high
+        code.push(reg3(0x6b00_0000, ZERO, value, LEFT)); // cmp value, minimum
+        let low = code.len();
+        code.push(0x5400_000b); // b.lt low
+        code.push(reg3(0x2a00_0000, destination, ZERO, value));
+        let join = code.len();
+        code.push(0x1400_0000);
+        let high_target = code.len();
+        fix_branch(code, high, high_target);
+        code.push(reg3(0x2a00_0000, destination, ZERO, ADDRESS));
+        let to_saturated = code.len();
+        code.push(0x1400_0000);
+        let low_target = code.len();
+        fix_branch(code, low, low_target);
+        code.push(reg3(0x2a00_0000, destination, ZERO, LEFT));
+        let saturated = code.len();
+        fix_unconditional_branch(code, to_saturated, saturated);
+        mov32(code, RIGHT, 1);
+        store_flag_register(code, offset_of!(State, q), RIGHT);
+        let end = code.len();
+        fix_unconditional_branch(code, join, end);
+    } else {
+        code.push(reg3(0x6b00_0000, ZERO, value, ZERO)); // cmp value,#0
+        let negative = code.len();
+        code.push(0x5400_000b); // b.lt negative
+        code.push(reg3(0x6b00_0000, ZERO, value, ADDRESS));
+        let high = code.len();
+        code.push(0x5400_0008); // b.hi high
+        code.push(reg3(0x2a00_0000, destination, ZERO, value));
+        let join = code.len();
+        code.push(0x1400_0000);
+        let negative_target = code.len();
+        fix_branch(code, negative, negative_target);
+        mov32(code, destination, 0);
+        let to_saturated = code.len();
+        code.push(0x1400_0000);
+        let high_target = code.len();
+        fix_branch(code, high, high_target);
+        code.push(reg3(0x2a00_0000, destination, ZERO, ADDRESS));
+        let saturated = code.len();
+        fix_unconditional_branch(code, to_saturated, saturated);
+        mov32(code, RIGHT, 1);
+        store_flag_register(code, offset_of!(State, q), RIGHT);
+        let end = code.len();
+        fix_unconditional_branch(code, join, end);
+    }
+}
+
 fn supports_data_processing(i: &Inst) -> bool {
     matches!(
         i.a,
@@ -1980,6 +2070,10 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rn);
                 add(i.rm);
             }
+            Op::Ssat | Op::Usat => {
+                add(i.rd);
+                add(i.rn);
+            }
             Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => add(i.rd),
             Op::AddReg | Op::Bfi | Op::Bfc | Op::Ubfx | Op::Sbfx => {
                 add(i.rd);
@@ -2109,6 +2203,10 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
         }
         Op::Pkh => {
             reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Ssat | Op::Usat => {
+            reads |= cached_bit(i.rn);
             writes |= cached_bit(i.rd);
         }
         Op::CmpReg => reads |= cached_bit(i.rn) | cached_bit(i.rm),
