@@ -13,8 +13,10 @@ reason rules it out.
   builds), so compare two binaries built and timed in one job.
 - Existing microbenchmarks: `interpreter-speed` (10-instruction loop, forward
   branch and memory), `jit-wide-speed` (22 straight-line instructions per
-  iteration). Both are loop heavy after loop batching; add a flat code and a
-  call-heavy benchmark so regressions in cold/straight-line code are visible.
+  iteration), `jit-long-speed`, `jit-longer-speed` and the new call-heavy
+  `jit-call-speed` (BL/BX, three three-instruction blocks per iteration).
+  `jit-call-speed` exposes dispatcher/prologue overhead: about 730 M/s
+  before the frame change below versus multi-G/s for batched loops.
 - Use the existing `PQ_JIT_PROFILE` counters (`probes`, `calls`, `partial`,
   `retired`, compilations, compile time, resets) but make a low-volume,
   always-available or opt-in summary that can be read during an unlock drag.
@@ -113,6 +115,12 @@ reason rules it out.
   no-ops, so blocks containing these no longer stop before them. Dedicated
   tests compare the TLS write and barrier path with the interpreter; 83 JIT
   unit tests pass.
+- Selective callee-saved JIT stack frames: non-loop blocks that use only
+  host caller-saved cached registers (r0-r5) now have no stack frame at all;
+  blocks using r6+ save only the pairs actually needed, and loop blocks skip
+  unused callee-saved pair stores/loads. Same-run A/B on the call-heavy
+  `jit-call-speed`: 711-751 to 816-817 M/s (+11.6% mean); existing loop
+  benchmarks unchanged and 83 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 83 JIT unit tests pass.
 

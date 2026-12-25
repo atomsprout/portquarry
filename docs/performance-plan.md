@@ -145,6 +145,11 @@ the limit to 128 measured 3612-3617 to 6911-6912 M instructions/s (+91.2%) on a 
 with the existing benchmarks unchanged. Limits above 128 are left open only after solving the
 short-range memory-guard exit stub distance and code-size/i-cache costs.
 
+The call-heavy `jit-call-speed` benchmark runs three three-instruction blocks per iteration
+(`BL`/`BX` and a return block). Selective callee-saved frame slots (no frame for r0-r5-only
+non-loop blocks, only used pairs for r6+) raised it from 711-751 to 816-817 M instructions/s
+(+11.6% mean) in a same-runner A/B, while the loop benchmarks stayed unchanged.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 83 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed

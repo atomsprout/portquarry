@@ -297,31 +297,23 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     if adjusted {
         mov32(&mut code, RETIRED_ADJUST, 0);
     }
-    let extra_cached = cached & EXTRA_CACHED_MASK != 0;
-    let frame = if loop_chain {
-        if extra_cached { 96 } else { 48 }
-    } else if extra_cached {
-        64
-    } else {
-        16
-    };
-    let flags_slot = if loop_chain {
-        if extra_cached { 80 } else { 32 }
-    } else {
-        0
-    };
-    adjust_sp(&mut code, frame, true); // sub sp, sp, #frame
+    let layout = frame_layout(cached, loop_chain);
+    let frame = layout.frame;
+    let flags_slot = layout.flags_slot;
+    if frame != 0 {
+        adjust_sp(&mut code, frame, true); // sub sp, sp, #frame
+    }
     if loop_chain {
         store_pair(&mut code, 19, 20, 0);
-        store_pair(&mut code, 21, 22, 16);
-    } else {
-        store_pair(&mut code, 21, 22, 0);
     }
-    if extra_cached {
-        let base = if loop_chain { 32 } else { 16 };
-        store_pair(&mut code, 23, 24, base);
-        store_pair(&mut code, 25, 26, base + 16);
-        store_pair(&mut code, 27, 28, base + 32);
+    if let Some(offset) = layout.low {
+        store_pair(&mut code, 21, 22, offset);
+    }
+    for (pair, offset) in layout.extra.iter().enumerate() {
+        if let Some(offset) = offset {
+            let first = 23 + 2 * pair as u32;
+            store_pair(&mut code, first, first + 1, *offset);
+        }
     }
     for (guest, host) in CACHED_REGS.iter().enumerate() {
         if cached & (1 << guest) == 0 {
@@ -2099,25 +2091,69 @@ fn emit_state_flags_to_slot(code: &mut Vec<u32>, slot: u32) {
     store_sp_word(code, ENTRY, slot);
 }
 
+struct FrameLayout {
+    frame: u32,
+    low: Option<u32>,
+    extra: [Option<u32>; 3],
+    flags_slot: u32,
+}
+
+fn frame_layout(cached: u16, loop_chain: bool) -> FrameLayout {
+    if loop_chain {
+        let extra = cached & EXTRA_CACHED_MASK != 0;
+        let mut offsets = [None; 3];
+        for (pair, slot) in offsets.iter_mut().enumerate() {
+            if cached & (3 << (8 + 2 * pair)) != 0 {
+                *slot = Some(32 + 16 * pair as u32);
+            }
+        }
+        FrameLayout {
+            frame: if extra { 96 } else { 48 },
+            low: (cached & 0x00c0 != 0).then_some(16),
+            extra: offsets,
+            flags_slot: if extra { 80 } else { 32 },
+        }
+    } else {
+        let mut frame = 0;
+        let low = if cached & 0x00c0 != 0 {
+            let offset = frame;
+            frame += 16;
+            Some(offset)
+        } else {
+            None
+        };
+        let mut offsets = [None; 3];
+        for (pair, slot) in offsets.iter_mut().enumerate() {
+            if cached & (3 << (8 + 2 * pair)) != 0 {
+                *slot = Some(frame);
+                frame += 16;
+            }
+        }
+        FrameLayout {
+            frame,
+            low,
+            extra: offsets,
+            flags_slot: 0,
+        }
+    }
+}
+
 fn restore_frame(code: &mut Vec<u32>, cached: u16, loop_chain: bool) {
-    let extra = cached & EXTRA_CACHED_MASK != 0;
+    let layout = frame_layout(cached, loop_chain);
     if loop_chain {
         load_pair(code, 19, 20, 0);
-        load_pair(code, 21, 22, 16);
-        if extra {
-            load_pair(code, 23, 24, 32);
-            load_pair(code, 25, 26, 48);
-            load_pair(code, 27, 28, 64);
+    }
+    if let Some(offset) = layout.low {
+        load_pair(code, 21, 22, offset);
+    }
+    for (pair, offset) in layout.extra.iter().enumerate() {
+        if let Some(offset) = offset {
+            let first = 23 + 2 * pair as u32;
+            load_pair(code, first, first + 1, *offset);
         }
-        adjust_sp(code, if extra { 96 } else { 48 }, false);
-    } else {
-        load_pair(code, 21, 22, 0);
-        if extra {
-            load_pair(code, 23, 24, 16);
-            load_pair(code, 25, 26, 32);
-            load_pair(code, 27, 28, 48);
-        }
-        adjust_sp(code, if extra { 64 } else { 16 }, false);
+    }
+    if layout.frame != 0 {
+        adjust_sp(code, layout.frame, false);
     }
 }
 
