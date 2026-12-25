@@ -377,13 +377,14 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 } else {
                     ZERO
                 };
-                code.push(reg3(0x1b00_0000 | accumulator << 10, RESULT, left, right));
-                store_reg(&mut code, RESULT, i.rd);
+                let destination = cached_result(i.rd);
+                code.push(reg3(0x1b00_0000 | accumulator << 10, destination, left, right));
+                store_reg(&mut code, destination, i.rd);
                 if multiply_writes_flags(&i) {
                     // Host CMP supplies the guest N/Z only. Save any previous
                     // guest C/V before overwriting the host's flag register.
                     pending.replace_native(&mut code, NZ);
-                    arithmetic_imm(&mut code, ZERO, RESULT, 0, true, true);
+                    arithmetic_imm(&mut code, ZERO, destination, 0, true, true);
                 }
                 recent = Some(i.rd);
             }
@@ -394,14 +395,16 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 } else {
                     base.wrapping_sub(i.imm)
                 };
-                mov32(&mut code, RESULT, address);
-                store_reg(&mut code, RESULT, i.rd);
+                let destination = cached_result(i.rd);
+                mov32(&mut code, destination, address);
+                store_reg(&mut code, destination, i.rd);
                 recent = Some(i.rd);
             }
             Op::Mrc => {
                 let offset = tls_offset(&i).expect("validated TLS access");
-                code.push(memory_word(0xb940_0000, RESULT, STATE, offset));
-                store_reg(&mut code, RESULT, i.rd);
+                let destination = cached_result(i.rd);
+                code.push(memory_word(0xb940_0000, destination, STATE, offset));
+                store_reg(&mut code, destination, i.rd);
                 recent = Some(i.rd);
             }
             Op::MovReg => {
@@ -414,8 +417,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 recent = Some(i.rd);
             }
             Op::MovImm | Op::MovImmFlags | Op::Movw => {
-                mov32(&mut code, RESULT, i.imm);
-                store_reg(&mut code, RESULT, i.rd);
+                let destination = cached_result(i.rd);
+                mov32(&mut code, destination, i.imm);
+                store_reg(&mut code, destination, i.rd);
                 recent = Some(i.rd);
                 if i.op == Op::MovImmFlags {
                     let values =
@@ -436,14 +440,14 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 let left = operand(&mut code, LEFT, i.rn, recent);
                 let right = operand(&mut code, RIGHT, i.rm, recent);
                 let (operation, destination) = match i.op {
-                    Op::AddReg => (0x0b00_0000, RESULT), // add
+                    Op::AddReg => (0x0b00_0000, cached_result(i.rd)), // add
                     _ => (0x6b00_0000, ZERO),            // subs wzr (cmp)
                 };
                 code.push(reg3(operation, destination, left, right));
                 if i.op == Op::CmpReg {
                     pending.replace_native(&mut code, NZCV);
                 } else {
-                    store_reg(&mut code, RESULT, i.rd);
+                    store_reg(&mut code, destination, i.rd);
                     recent = Some(i.rd);
                 }
             }
@@ -464,10 +468,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 let left = operand(&mut code, LEFT, i.rn, recent);
                 let subtract = matches!(i.op, Op::SubImm | Op::SubImmFlags | Op::CmpImm);
                 let flags = matches!(i.op, Op::AddImmFlags | Op::SubImmFlags | Op::CmpImm);
-                let destination = if i.op == Op::CmpImm { ZERO } else { RESULT };
+                let destination = if i.op == Op::CmpImm { ZERO } else { cached_result(i.rd) };
                 arithmetic_imm(&mut code, destination, left, i.imm, subtract, flags);
                 if i.op != Op::CmpImm {
-                    store_reg(&mut code, RESULT, i.rd);
+                    store_reg(&mut code, destination, i.rd);
                     recent = Some(i.rd);
                 }
                 if flags {
@@ -511,8 +515,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     let value = operand(&mut code, LEFT, i.rd, recent);
                     code.push(kind | ENTRY << 5 | value);
                 } else {
-                    code.push(kind | ENTRY << 5 | RESULT);
-                    store_reg(&mut code, RESULT, i.rd);
+                    let destination = cached_result(i.rd);
+                    code.push(kind | ENTRY << 5 | destination);
+                    store_reg(&mut code, destination, i.rd);
                     recent = Some(i.rd);
                 }
                 // On a fault, the guard exits before updating either guest register. An
@@ -800,7 +805,7 @@ fn emit_bitfield(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     let width = u32::from(i.b);
     let (op, source, rotate, end, destination) = if i.op == Op::Ubfx {
         let source = operand(code, LEFT, i.rn, recent);
-        (0x5300_0000, source, lsb, lsb + width - 1, RESULT) // UBFM (UBFX)
+        (0x5300_0000, source, lsb, lsb + width - 1, cached_result(i.rd)) // UBFM (UBFX)
     } else {
         let mut source = if i.op == Op::Bfc {
             ZERO
@@ -855,9 +860,10 @@ fn pc_arithmetic(i: &Inst) -> bool {
 
 fn emit_pc_arithmetic(code: &mut Vec<u32>, i: &Inst, pc: u32, recent: Option<u8>) {
     let subtract = i.a == DP_SUB;
+    let destination = cached_result(i.rd);
     if i.k == K_IMM {
         let value = if subtract { pc.wrapping_sub(i.imm) } else { pc.wrapping_add(i.imm) };
-        mov32(code, RESULT, value);
+        mov32(code, destination, value);
     } else {
         let (left, right) = if i.rn == 15 {
             mov32(code, LEFT, pc);
@@ -867,9 +873,9 @@ fn emit_pc_arithmetic(code: &mut Vec<u32>, i: &Inst, pc: u32, recent: Option<u8>
             mov32(code, RIGHT, pc);
             (left, RIGHT)
         };
-        code.push(reg3(if subtract { 0x4b00_0000 } else { 0x0b00_0000 }, RESULT, left, right));
+        code.push(reg3(if subtract { 0x4b00_0000 } else { 0x0b00_0000 }, destination, left, right));
     }
-    store_reg(code, RESULT, i.rd);
+    store_reg(code, destination, i.rd);
 }
 
 fn supports_extend(i: &Inst) -> bool {
@@ -884,6 +890,7 @@ fn supports_extend(i: &Inst) -> bool {
 
 fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     let source = operand(code, LEFT, i.rm, recent);
+    let destination = cached_result(i.rd);
     let rotate = u32::from(i.b);
     let (width, signed) = match i.a {
         EXT_SXTH => (16, true),
@@ -895,7 +902,7 @@ fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
 
     if i.rn == 15 && i.a != EXT_UXTB16 && rotate + width <= 32 {
         let op = if signed { 0x1300_0000 } else { 0x5300_0000 };
-        code.push(op | rotate << 16 | (rotate + width - 1) << 10 | source << 5 | RESULT);
+        code.push(op | rotate << 16 | (rotate + width - 1) << 10 | source << 5 | destination);
     } else {
         let source = if rotate == 0 {
             source
@@ -904,18 +911,18 @@ fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
             LEFT
         };
         if i.a == EXT_UXTB16 {
-            code.push(0x1200_9c00 | source << 5 | RESULT); // and w4, source, #0x00ff00ff
+            code.push(0x1200_9c00 | source << 5 | destination); // and wD, source, #0x00ff00ff
         } else if i.rn == 15 {
             // A rotated halfword can straddle the end of the original word.
             let op = if signed { 0x1300_0000 } else { 0x5300_0000 };
-            code.push(op | (width - 1) << 10 | source << 5 | RESULT);
+            code.push(op | (width - 1) << 10 | source << 5 | destination);
         } else {
             let addend = operand(code, RIGHT, i.rn, recent);
             let option = u32::from(signed) << 2 | u32::from(width == 16);
-            code.push(reg3(0x0b20_0000 | option << 13, RESULT, addend, source));
+            code.push(reg3(0x0b20_0000 | option << 13, destination, addend, source));
         }
     }
-    store_reg(code, RESULT, i.rd);
+    store_reg(code, destination, i.rd);
 }
 
 fn supports_data_processing(i: &Inst) -> bool {
@@ -980,6 +987,7 @@ fn data_processing(
 ) -> bool {
     let flags = i.s != S_NO;
     let compare = matches!(i.a, DP_CMP | DP_CMN | DP_TST | DP_TEQ);
+    let result = cached_result(i.rd);
     let left = if matches!(i.a, DP_MOV | DP_MVN) {
         ZERO
     } else {
@@ -996,7 +1004,7 @@ fn data_processing(
         let operation = (if add { 0x0b00_0000 } else { 0x4b00_0000 }) | u32::from(flags) << 29;
         code.push(reg3(
             operation,
-            if compare { ZERO } else { RESULT },
+            if compare { ZERO } else { result },
             left,
             right,
         ));
@@ -1012,7 +1020,7 @@ fn data_processing(
             DP_ORN | DP_MVN => 0x2a20_0000,
             _ => unreachable!(),
         };
-        let destination = if compare { ADDRESS } else { RESULT };
+        let destination = if compare { ADDRESS } else { result };
         code.push(reg3(operation, destination, left, right));
         if flags {
             if i.k == K_IMM && i.b != 0 {
@@ -1023,7 +1031,7 @@ fn data_processing(
         }
     }
     if !compare {
-        store_reg(code, RESULT, i.rd);
+        store_reg(code, result, i.rd);
     }
     !compare
 }
@@ -1440,6 +1448,16 @@ fn reg3(op: u32, destination: u32, left: u32, right: u32) -> u32 {
 fn memory_word(op: u32, register: u32, base: u32, byte_offset: usize) -> u32 {
     debug_assert!(byte_offset.is_multiple_of(4) && byte_offset / 4 < 4096);
     op | (byte_offset as u32 / 4) << 10 | base << 5 | register
+}
+
+/// Host destination for a guest write. Cached registers can be written in place;
+/// everything else uses the shared RESULT temporary and is committed by `store_reg`.
+fn cached_result(guest: u8) -> u32 {
+    if usize::from(guest) < CACHED_REGS.len() {
+        CACHED_REGS[usize::from(guest)]
+    } else {
+        RESULT
+    }
 }
 
 fn operand(code: &mut Vec<u32>, host: u32, guest: u8, _recent: Option<u8>) -> u32 {

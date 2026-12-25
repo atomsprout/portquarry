@@ -114,19 +114,26 @@ limit rises from 16 to 32.
 
 On an ARM64 Linux host, alternating the baseline and optimized builds on the same runner gave:
 
-| JIT loop | Baseline | Forward branches | + r0-r5 cache and loop batching |
+| JIT loop | Baseline | Forward branches | + r0-r7 cache, batching and direct destinations |
 | --- | ---: | ---: | ---: |
-| `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | 2445 M instructions/s |
-| `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | 4374 M instructions/s |
+| `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | 3881 M instructions/s |
+| `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | 6040 M instructions/s |
 
-The last column comes from a later ARM64 runner run after the follow-up cache/loop change, and is
-not an alternating same-run A/B against the earlier column. It shows the relative magnitude, not
-a controlled percentage for a phone. Guest r0-r7 now stay in host registers for a whole generated
-block (r6/r7 use saved callee-saved registers), and a backward conditional loop branch re-enters the
-generated loop for a bounded batch (up to 16,384 instructions) instead of returning to the Rust
-dispatcher every iteration. Exact retired counts include skipped
-instructions, earlier loop iterations and memory-guard exits; the budget is checked at loop
-headers so a batch never overshoots.
+The last column comes from later ARM64 runner runs and is not an alternating same-run A/B against
+the earlier columns; it shows the relative magnitude, not a controlled percentage for a phone.
+Guest r0-r7 stay in host registers for a whole generated block (r6/r7 use saved callee-saved
+registers), and a backward conditional loop branch re-enters the generated loop for a bounded batch
+(up to 16,384 instructions) instead of returning to the Rust dispatcher every iteration. Exact
+retired counts include skipped instructions, earlier loop iterations and memory-guard exits; the
+budget is checked at loop headers so a batch never overshoots. Cached destinations are written
+directly by most arithmetic, move, extend, bitfield and load emitters, eliminating a result MOV per
+guest write.
+
+A same-runner A/B of the build just before and after the direct-destination change measured
+3823-3824 to 3881-3883 M instructions/s for `interpreter-speed` (+1.5%) and 4101-4102 to 6040 M
+instructions/s for `jit-wide-speed` (+47%). A separate A/B of the six- and eight-register caches
+showed no measurable difference on these two loops, which do not use r6/r7; the larger cache
+targets general code.
 
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 76 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken

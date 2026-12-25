@@ -1,0 +1,201 @@
+# JIT optimization backlog
+
+This is the working inventory for the JIT-enabled ARMv7 path. It is deliberately
+established before choosing the next implementation, so changes are compared
+against a complete list rather than picked one at a time. Status is for this
+effort; an item leaves the list only after measurement or a concrete technical
+reason rules it out.
+
+## Measurement and diagnostics (do before judging a change)
+
+- Same-runner alternating A/B. Cross-run ARM64 runner speeds vary by tens of
+  percent (observed 1060 M vs 1639 M instructions/s on nominally identical
+  builds), so compare two binaries built and timed in one job.
+- Existing microbenchmarks: `interpreter-speed` (10-instruction loop, forward
+  branch and memory), `jit-wide-speed` (22 straight-line instructions per
+  iteration). Both are loop heavy after loop batching; add a flat code and a
+  call-heavy benchmark so regressions in cold/straight-line code are visible.
+- Use the existing `PQ_JIT_PROFILE` counters (`probes`, `calls`, `partial`,
+  `retired`, compilations, compile time, resets) but make a low-volume,
+  always-available or opt-in summary that can be read during an unlock drag.
+- Needed counters: guest instructions executed in JIT vs interpreter, block
+  exits by reason, unsupported/IT/breakpoint/budget fallback, block size
+  distribution, cache occupancy, compile time. This is necessary to diagnose
+  the 15 fps first-unlock sample without guessing.
+- Profile real scenarios separately: first unlock after boot, already-warm
+  lock/unlock, Home drag, Settings scroll, app launch, and each game.
+- Every code-generator change must keep the ARM64 unit suite, randomized
+  differential programs, and all other CPU integration tests green.
+
+## Already implemented (keep as baseline)
+
+- Forward conditional branches (`b<cond>`, Thumb `cbz`/`cbnz`) become labels
+  in the block; skipped instructions are tracked with `w11`.
+- Block limit raised from 16 to 32.
+- Pruning loop made monotonic (a trailing unresolved forward branch stays as
+  the terminator; only a suffix after an unresolved branch is dropped).
+- Guest r0-r5 cached in host registers across a block.
+- Backward conditional branches to the block head run a bounded batch inside
+  generated code (up to 16,384 retired instructions) with exact retired/budget
+  accounting; x19/x20 are saved host loop counters.
+- Guest r6/r7 cached in saved x21/x22 with a host stack frame; all return
+  paths restore the frame. Same-run A/B against r0-r5: neutral on the two
+  existing loop benchmarks, targeting flat code that uses r6/r7.
+- Unconditional forward `b` targets that are decoded in the block also become
+  labels and retire through the same skipped-instruction accounting.
+- Direct cached destinations for arithmetic, logical, moves, extend, bitfield,
+  multiply, MRC and simple loads. Same-run A/B against the preceding build:
+  `interpreter-speed` +1.5% (3823-3824 to 3881-3883 M/s), `jit-wide-speed`
+  +47% (4101-4102 to 6040 M/s).
+- Random differential test: 200 conditional/unconditional forward-branch
+  Thumb programs; 76 JIT unit tests pass.
+
+## High-priority, high-confidence opportunities
+
+### A. Direct cached destination in code generation
+
+Most arithmetic/logical/move/load operations currently write host `RESULT`
+(w4), then `store_reg` emits a MOV into the cached register (or a STR to
+`State`). Let the operation write a cached destination directly when its guest
+destination is r0-r7. This removes one MOV from nearly every guest
+instruction that writes a cached register (`jit-wide-speed` is a worst-case
+demonstration), while keeping the existing guard/exit ordering and flags
+logic. Need alias checks: source and destination may be the same cached host
+register; comparison operations write no guest destination.
+
+Status: implemented for the common codegen families and measured positive.
+
+### B. Direct destination for memory loads and other specialized emitters
+
+After the common destination mechanism exists, make LDR/LDRB/LDRH, multiply,
+extend, bitfield and NEON-result paths write the destination host register
+directly where safe. Loads must still commit only after the guard succeeds;
+slow exits must see the old cached value. Combine with A as one code-generator
+refactor, but validate each family separately.
+
+Status: simple LDR/LDRB/LDRH, MRC, multiply, extend, bitfield and UBFX are done.
+Still open: LDRD/LDM/push-pop, SIMD structure results and any remaining
+specialised result paths.
+
+### C. Selective register-cache load/store
+
+Every block currently loads/stores all eight cached registers even if it uses
+none or one. Compute a conservative used-register set per block and only load
+used registers, only flush those that may have been written on each exit.
+This reduces flat-code overhead and makes extending the cache to more
+registers affordable. Need accurate operand scanning including LDM/STM lists,
+VFP/NEON bases, PC arithmetic and unusual encodings; keep tests for missed
+operands.
+
+### D. Restore a correct last-result cache
+
+The previous `recent: Option<u8>` shortcut was hard-coded to w4 and was
+disabled for the cache work. Replace it with a real host-register mapping
+(cache register or RESULT per destination) so a dependent non-cached operand
+can reuse the value in its actual host register, not always RESULT.
+
+### E. Flag-store liveness at loop heads and joins
+
+At a loop back-edge the generated code commits pending NZ flags to `State`
+before branching. If the first flag consumer on every path through the loop
+head is preceded by an unconditional flag writer, the old flags are dead and
+the store can be removed. Start with a conservative linear liveness test over
+the loop block and fall back to the current store on any doubt. This targets
+short flag-setting loops where a flag-store plus byte store is a large share
+of each iteration.
+
+### F. Higher-coverage loop batching
+
+- Backward conditional branches whose target is an earlier instruction that
+  is not index 0 (loop header inside a larger block); create a label at the
+  target and reset/join pending flags carefully.
+- Unconditional backward branches need a bounded batch plus a way for the
+  host to stop normally (they can run forever); only useful with budget,
+  breakpoint and stop checks.
+- Loop shapes with an `IT` group, a conditional ARM instruction, or a memory
+  guard in the header. Current batching allows forward local branches inside
+  the body, but the header must be the block start. Measure coverage before
+  deciding whether the added complexity pays.
+
+### G. Block linking / dispatcher round trips
+
+Each non-batched block return goes through the Rust `run_cached_jit` loop,
+including a cache lookup, epoch check, and call. Options:
+
+- inline direct branch target as a function pointer slot patched after
+  publication (block-to-block chain);
+- a small generated assembly/Rust dispatch loop that decrements budget and
+  directly calls linked blocks;
+- function call/return block chaining or a return inline cache.
+
+This is the largest remaining structural win for call-heavy/Cocoa code, but
+requires invalidation, epoch, stop, budget, and `until` safety. Measure how
+many dispatches remain after F before building it.
+
+### H. Tune JIT warm-up and batch limits for cold UI
+
+`HOT_VISITS` is 32. First unlock/SpringBoard startup may spend its slow
+seconds in interpreter code that has not become hot yet. Measure compile
+threshold versus first-frame latency and code-cache pressure. The loop batch
+cap is 16,384 instructions: measure larger/smaller limits against host
+stop-request latency. Do not trade a large flat-code regression for a tiny
+startup gain.
+
+## Instruction coverage and specialized code generation
+
+- Profile unsupported/partially supported ops by frequency in UI and games.
+  Candidate expansions visible in `supports`: more `Dp`/flag forms, non-uniform
+  IT, VFP arithmetic, more NEON/load-store forms, dual and multiple transfers,
+  ARM/Thumb interworking returns, conditional moves/instructions.
+- Add fast paths for frequent instruction shapes only after profile evidence;
+  unsupported instructions also fall back to the interpreter at block ends.
+- Structure/SIMD paths: avoid redundant address arithmetic and leverage direct
+  destinations where applicable.
+
+## Memory-access optimization
+
+- Guard cost: each load/store redoes a page-table lookup, offset mask, and
+  guard branches. Reuse a translated host page pointer across adjacent
+  accesses with the same base/page only while the epoch/guard remains valid;
+  a write/page change must force reload. Measure guard share first.
+- Cross-page and slow-path exit stubs: ensure cold paths are out of line
+  (already attempted) and inspect code size/cache effects from large blocks.
+- Explore block-level proof that a sequence of accesses stays in one page and
+  use one guard plus direct offsets.
+
+## Native/host boundary (outside replaceable JIT codegen)
+
+- Lock-screen 15 fps needs controlled data: the one logged sample occurred
+  during SpringBoard boot with `thermal serious` and previous sample 0 fps.
+  Reproduce warm lock/unlock before attributing it to JIT.
+- If warm lock screen is still slow, profile render-server guest instructions,
+  wallpaper/CPBitmap blits, CoreAnimation layer commits, touch coalescing, and
+  host main-thread presentation; add native routine coverage only for proven
+  hotspots. JIT cannot accelerate host rasterization or thermal throttling.
+- JIT excludes breakpoints, marked entries and code pages; verify whether
+  lock-screen code is falling back because of these rather than instruction
+  support.
+
+## Not yet pursued / explicitly deferred
+
+- Caching r8-r14 in additional callee-saved registers: each needs save/restore
+  and per-block loads/stores; measure after selective caching (C), otherwise
+  the flat-code overhead may exceed the benefit.
+- Larger `BLOCK_LIMIT` than 32: benchmark code size, i-cache, exits and compile
+  time first.
+- Superblocks/traces across multiple basic blocks: high payoff, high
+  correctness cost; revisit after block linking and coverage data.
+- Changing interpreter path or no-JIT behavior: out of scope. This inventory
+  is only for JIT-enabled guest execution.
+
+## Decision order
+
+1. Finish measurement plumbing and establish baselines/regression gates.
+2. A/B direct cached destination (highest expected uniform codegen gain).
+3. C selective cache loads/stores, then D last-result mapping.
+4. F loop batching coverage, then G block linking/trampoline according to
+   measured remaining dispatch share.
+5. E flag liveness and memory guard reuse based on profile.
+6. Instruction coverage expansions only from measured unsupported-op shares.
+7. H warm-up/batch tuning, then repeat profiling until no candidate shows a
+   measurable positive change.
