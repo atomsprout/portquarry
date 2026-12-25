@@ -108,8 +108,13 @@ reason rules it out.
   `umaddl`/`smaddl` in-place accumulation, and flag-setting forms set NZ from
   the 64-bit result while preserving C/V. Dedicated boundary-value and
   flag-preservation tests pass; 82 JIT unit tests pass.
+- JIT coverage adds `mcr` TLS-RW stores (`p15,0,rD,c13,c0,2`) and treats
+  the interpreter-accepted legacy CP15 cache/barrier writes (`CRn=7`) as
+  no-ops, so blocks containing these no longer stop before them. Dedicated
+  tests compare the TLS write and barrier path with the interpreter; 83 JIT
+  unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
-Thumb programs; 82 JIT unit tests pass.
+Thumb programs; 83 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 

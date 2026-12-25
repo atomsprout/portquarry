@@ -117,6 +117,12 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Cbz => i.rn < 15 && i.cond == 14,
             Op::Adr => i.rd < 15,
             Op::Mrc => tls_offset(i).is_some(),
+            Op::Mcr => {
+                i.rs == 15
+                    && i.a == 0
+                    && (i.rn == 7
+                        || (i.rn == 13 && i.rm == 0 && i.b == 2 && i.rd < 15))
+            }
             Op::MovReg => i.rd < 15 && i.rm < 15,
             Op::Extend => supports_extend(i),
             Op::MovImm | Op::MovImmFlags | Op::Movw => i.rd < 15,
@@ -568,6 +574,19 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 code.push(memory_word(0xb940_0000, destination, STATE, offset));
                 store_reg(&mut code, destination, i.rd);
                 recent = Some(i.rd);
+            }
+            Op::Mcr => {
+                if i.rn == 13 {
+                    let value = operand(&mut code, LEFT, i.rd, recent);
+                    code.push(memory_word(
+                        0xb900_0000,
+                        value,
+                        STATE,
+                        offset_of!(State, tls_rw),
+                    ));
+                }
+                // Legacy CP15 cache/barrier operations (CRn=7) are no-ops,
+                // matching the interpreter and the emulated memory model.
             }
             Op::MovReg => {
                 let value = operand(&mut code, RESULT, i.rm, recent);
@@ -1799,6 +1818,7 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rs);
             }
             Op::Adr | Op::Mrc => add(i.rd),
+            Op::Mcr if i.rn == 13 => add(i.rd),
             Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
                 add(i.rd);
                 add(i.rm);

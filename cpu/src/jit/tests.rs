@@ -2284,3 +2284,33 @@ fn compiled_long_multiplies_match_interpreter_and_preserve_flags() {
     assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
     assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
 }
+
+#[test]
+fn compiled_mcr_tls_write_and_cp15_barriers_match_interpreter() {
+    // mcr p15,0,r1,c13,c0,2; mcr p15,0,r0,c7,c10,4; mcr p15,0,r0,c7,c10,4; svc
+    let bytes = arm(&[
+        0xee0d_1f50,
+        0xee07_0f9a,
+        0xee07_0f9a,
+        0xef00_0000,
+    ]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.r[0] = u32::MAX;
+        cpu.st.r[1] = 0x1234_5678;
+        cpu.st.tls_rw = 0xdead_beef;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    assert_eq!(candidate.st.tls_rw, 0x1234_5678);
+    assert_eq!(candidate.st.tls_rw, reference.st.tls_rw);
+}
