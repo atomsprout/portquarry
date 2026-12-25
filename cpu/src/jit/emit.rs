@@ -242,6 +242,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         .and_then(|target| ops.iter().position(|&(address, _)| address == target));
     let loop_chain = loop_target.is_some();
     let loop_entry_index = loop_target.unwrap_or(0);
+    let loop_flags_dead = loop_chain && loop_head_kills_flags(ops, loop_entry_index);
     let cached = cached_register_mask(ops);
     let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
@@ -292,6 +293,15 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     }
     if loop_chain {
         code.push(reg3(0x2a00_0000, LOOP_LIMIT, ZERO, 2)); // mov w19, w2
+        arithmetic_imm(
+            &mut code,
+            LOOP_LIMIT,
+            LOOP_LIMIT,
+            (ops.len() - loop_entry_index) as u32,
+            true,
+            false,
+        );
+        code.push(reg3(0x4b00_0000, LOOP_LIMIT, ZERO, LOOP_LIMIT)); // neg w19
         mov32(&mut code, LOOP_RETIRED, loop_entry_index as u32);
     }
     let mut loop_head = code.len();
@@ -374,6 +384,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     loop_head,
                     adjusted,
                     cached,
+                    loop_flags_dead,
                 );
                 break;
             }
@@ -663,9 +674,15 @@ fn emit_loop_branch(
     loop_head: usize,
     adjusted: bool,
     cached: u16,
+    flags_dead_at_head: bool,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
-    pending.store(code);
+    let native_condition = i.op == Op::Cbz
+        || pending.native & condition_flags(i.cond) == condition_flags(i.cond);
+    let defer_flags = flags_dead_at_head && native_condition;
+    if !defer_flags {
+        pending.store(code);
+    }
     let skip = if i.op == Op::Cbz {
         let input = operand(code, LEFT, i.rn, recent);
         let branch = code.len();
@@ -673,8 +690,13 @@ fn emit_loop_branch(
         branch
     } else {
         let needed = condition_flags(i.cond);
-        skip_predicated(code, i.cond, pending.native & needed == needed)
+        skip_predicated(code, i.cond, defer_flags || pending.native & needed == needed)
     };
+    if defer_flags {
+        // Counter arithmetic below clobbers host NZCV. Keep the old flags for the
+        // budget-exhausted exit; the loop-back path intentionally drops them.
+        code.push(0xd53b_4200 | ENTRY); // mrs x6, nzcv
+    }
 
     // Taken path: add the completed iteration to the retired count and reset its
     // skipped-instruction adjustment for the next pass through the loop head.
@@ -683,17 +705,23 @@ fn emit_loop_branch(
         code.push(reg3(0x4b00_0000, LOOP_RETIRED, LOOP_RETIRED, RETIRED_ADJUST));
         mov32(code, RETIRED_ADJUST, 0);
     }
-    arithmetic_imm(code, LOOP_LIMIT, LOOP_LIMIT, retired, true, false);
-    arithmetic_imm(code, ZERO, LOOP_LIMIT, retired, true, true);
+    arithmetic_imm(code, LOOP_LIMIT, LOOP_LIMIT, retired, false, true);
     let again = code.len();
-    code.push(0x5400_0000 | 2); // b.hs <loop head>
+    code.push(0x5400_0000 | 13); // b.le <loop head>
     fix_branch(code, again, loop_head);
     // The per-call budget is exhausted after a taken iteration.
+    if defer_flags {
+        code.push(0xd51b_4200 | ENTRY); // msr nzcv, x6
+        pending.store(code);
+    }
     return_to_host_loop(code, start_pc, 0, adjusted, cached, true);
 
     let fallthrough = code.len();
     fix_forward_branch(code, skip, fallthrough);
     // Branch not taken: the current iteration also retires the branch itself.
+    if defer_flags {
+        pending.store(code);
+    }
     return_to_host_loop(code, next, retired, adjusted, cached, true);
 }
 
@@ -861,6 +889,45 @@ fn writes_flags(i: &Inst) -> bool {
         Op::MovImmFlags | Op::CmpReg | Op::CmpImm | Op::AddImmFlags | Op::SubImmFlags | Op::VfpFlags
     ) || i.op == Op::Dp && i.s != S_NO
         || multiply_writes_flags(i)
+}
+
+fn writes_all_flags(i: &Inst) -> bool {
+    matches!(
+        i.op,
+        Op::CmpReg | Op::CmpImm | Op::AddImmFlags | Op::SubImmFlags | Op::VfpFlags
+    ) || (i.op == Op::Dp && i.s != S_NO && arithmetic_dp(i.a))
+}
+
+/// Whether the flags carried by a taken loop back-edge can be dropped because
+/// every path through the loop head overwrites all of NZCV before any flag
+/// consumer or observable exit. Any memory, branch, IT or predication before
+/// that writer makes the old flags live.
+fn loop_head_kills_flags(ops: &[(u32, Inst)], start: usize) -> bool {
+    for (_, i) in &ops[start..] {
+        if i.op == Op::It || i.cond != 14 {
+            return false;
+        }
+        if writes_flags(i) {
+            return writes_all_flags(i);
+        }
+        if matches!(
+            i.op,
+            Op::Load
+                | Op::Store
+                | Op::LoadWord
+                | Op::StoreWord
+                | Op::Ldrd
+                | Op::Strd
+                | Op::Ldm
+                | Op::Stm
+                | Op::Simd
+                | Op::VfpMemory
+        ) || terminates(i)
+        {
+            return false;
+        }
+    }
+    false
 }
 
 fn multiply_writes_flags(i: &Inst) -> bool {
