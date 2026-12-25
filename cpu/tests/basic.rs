@@ -411,3 +411,59 @@ fn pop_pc_interworks_and_commits_only_after_all_reads() {
         assert_eq!(cpu.st.thumb, thumb);
     }
 }
+
+#[test]
+fn fused_flag_setters_take_and_skip_their_branch() {
+    // adds r0,#1; beq over the next instruction; movs r1,#7; svc 0
+    for (input, branch_taken) in [(u32::MAX, true), (0, false)] {
+        let mut cpu = machine(&halves(&[0x3001, 0xd000, 0x2107, 0xdf00]), true);
+        cpu.st.r[0] = input;
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (input.wrapping_add(1), if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+
+    // subs r0,#1; bne over the next instruction; movs r1,#7; svc 0
+    for (input, branch_taken) in [(2, true), (1, false)] {
+        let mut cpu = machine(&halves(&[0x3801, 0xd100, 0x2107, 0xdf00]), true);
+        cpu.st.r[0] = input;
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (input - 1, if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+
+    // movs r0,#0; beq over the next instruction; movs r1,#7; svc 0
+    for (value, branch_taken) in [(0u32, true), (5, false)] {
+        let mut cpu = machine(&halves(&[0x2000 | value as u16, 0xd000, 0x2107, 0xdf00]), true);
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (value, if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+
+    // adds r0,r0,r1; beq over the next instruction; movs r2,#7; svc 0
+    for (left, right, branch_taken) in [(u32::MAX, 1, true), (0, 0, true), (0, 1, false)] {
+        let mut cpu = machine(&halves(&[0x1840, 0xd000, 0x2207, 0xdf00]), true);
+        (cpu.st.r[0], cpu.st.r[1]) = (left, right);
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[2]), (left.wrapping_add(right), if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+
+    // subs r0,r0,r1; bne over the next instruction; movs r2,#7; svc 0
+    for (left, right, branch_taken) in [(2, 1, true), (1, 1, false)] {
+        let mut cpu = machine(&halves(&[0x1a40, 0xd100, 0x2207, 0xdf00]), true);
+        (cpu.st.r[0], cpu.st.r[1]) = (left, right);
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.r[0], cpu.st.r[2]), (left - right, if branch_taken { 0 } else { 7 }));
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+
+    // lsls r2,r3,#0 (movs r2,r3); beq over the next instruction; movs r2,#7; svc 0
+    for (value, branch_taken) in [(0u32, true), (5, false)] {
+        let mut cpu = machine(&halves(&[0x001a, 0xd000, 0x2207, 0xdf00]), true);
+        cpu.st.r[3] = value;
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!(cpu.st.r[2], if branch_taken { 0 } else { 7 });
+        assert_eq!(cpu.executed, if branch_taken { 3 } else { 4 });
+    }
+}
