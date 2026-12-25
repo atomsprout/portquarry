@@ -2360,7 +2360,12 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             reads |= cached_bit(i.rm);
             writes |= cached_bit(i.rd);
         }
-        Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => writes |= cached_bit(i.rd),
+        Op::MovImm | Op::MovImmFlags | Op::Movw => writes |= cached_bit(i.rd),
+        Op::Movt => {
+            // MOVT only replaces the upper half and preserves the old low half.
+            reads |= cached_bit(i.rd);
+            writes |= cached_bit(i.rd);
+        }
         Op::Extend => {
             reads |= cached_bit(i.rn) | cached_bit(i.rm);
             writes |= cached_bit(i.rd);

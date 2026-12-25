@@ -2639,3 +2639,25 @@ fn compiled_ssat16_usat16_saturate_both_lanes() {
         assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     }
 }
+
+#[test]
+fn compiled_movt_preserves_low_half_at_block_start() {
+    // movt r2,#0x1234; movt r3,#0x5678; mov r7,r2; svc
+    let bytes = arm(&[0xe341_2234, 0xe345_3678, 0xe1a0_7002, 0xef00_0000]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.r[2] = 0x0000_beef;
+        cpu.st.r[3] = 0x0000_cafe;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+}
