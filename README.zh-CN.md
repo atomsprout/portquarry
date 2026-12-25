@@ -6,6 +6,8 @@
 
 **PortQuarry 是一个实验项目**，目前能运行 iOS 6 并打开部分原版 App，操作流畅度和应用兼容性仍有限。
 
+iOS 版应用界面提供英文和简体中文，跟随系统语言或 iOS 设置中为 PortQuarry 单独选择的语言。
+
 [项目网站](https://atomsprout.com/portquarry/) · [iOS 演示](https://youtube.com/shorts/G2QIQL0eIkU) · [安卓演示](https://www.youtube.com/shorts/O1Oxu7FRfY8) · [报告问题](https://github.com/atomsprout/portquarry/issues)
 
 ## 下载

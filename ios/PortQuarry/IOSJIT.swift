@@ -43,17 +43,17 @@ final class IOSJIT: ObservableObject {
     }
 
     var actionTitle: String {
-        if case .attached = request { return "Prepare JIT with Attached StikDebug" }
-        return "Enable JIT with StikDebug"
+        if case .attached = request { return L("Prepare JIT with Attached StikDebug") }
+        return L("Enable JIT with StikDebug")
     }
 
     var status: String {
         switch request {
-        case .idle where Self.available: return "JIT is available for this launch. It appears next to fps once the guest runs compiled code."
-        case .idle: return "JIT is off. StikDebug uses universal.js to prepare JIT for this launch."
-        case .attached: return "A debugger is attached. Continue only if you selected universal.js for this PortQuarry process in StikDebug. Otherwise, end that debug session and try again."
-        case .waiting: return "Waiting for StikDebug. Confirm the request if prompted, then return to PortQuarry."
-        case .ready: return "JIT is ready for this launch. It appears next to fps once the guest runs compiled code."
+        case .idle where Self.available: return L("JIT is available for this launch. It appears next to fps once the guest runs compiled code.")
+        case .idle: return L("JIT is off. StikDebug uses universal.js to prepare JIT for this launch.")
+        case .attached: return L("A debugger is attached. Continue only if you selected universal.js for this PortQuarry process in StikDebug. Otherwise, end that debug session and try again.")
+        case .waiting: return L("Waiting for StikDebug. Confirm the request if prompted, then return to PortQuarry.")
+        case .ready: return L("JIT is ready for this launch. It appears next to fps once the guest runs compiled code.")
         case .failed(let message): return message
         }
     }
@@ -111,7 +111,7 @@ final class IOSJIT: ObservableObject {
         let getTaskAllow: UInt32 = 0x00000004 // CS_GET_TASK_ALLOW
         guard Self.signingFlags() & getTaskAllow != 0 else {
             Self.log("StikDebug request rejected: development signing does not grant get-task-allow")
-            request = .failed("This installation cannot be debugged. Sign PortQuarry with a development profile that grants get-task-allow.")
+            request = .failed(L("This installation cannot be debugged. Sign PortQuarry with a development profile that grants get-task-allow."))
             return
         }
         if Self.traced() {
@@ -160,7 +160,7 @@ final class IOSJIT: ObservableObject {
                 }
                 guard await application.open(url) else {
                     Self.log("iOS could not open the StikDebug request URL")
-                    request = .failed("Could not open StikDebug. Install StikDebug and complete its device setup first.")
+                    request = .failed(L("Could not open StikDebug. Install StikDebug and complete its device setup first."))
                     return
                 }
                 Self.log("iOS accepted the StikDebug request URL")
@@ -198,10 +198,10 @@ final class IOSJIT: ObservableObject {
                     request = .ready
                 } else {
                     Self.log("StikDebug attached without running universal.js")
-                    request = .failed("StikDebug attached without running its script, so JIT is still off. In StikDebug, turn on Settings → Behavior → Always Run Scripts, then choose Enable JIT with StikDebug here again.")
+                    request = .failed(L("StikDebug attached without running its script, so JIT is still off. In StikDebug, turn on Settings → Behavior → Always Run Scripts, then choose Enable JIT with StikDebug here again."))
                 }
             } else {
-                request = .failed("JIT is still off. Check the connection and script in StikDebug, then try again from this PortQuarry session.")
+                request = .failed(L("JIT is still off. Check the connection and script in StikDebug, then try again from this PortQuarry session."))
             }
         }
     }

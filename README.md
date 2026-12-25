@@ -6,6 +6,8 @@ Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android 
 
 **PortQuarry is an experimental project** that runs iOS 6 and can open some of its original apps, with limited performance and app compatibility.
 
+The iOS app interface is available in English and Simplified Chinese. It follows the system language, or PortQuarry's language in iOS Settings.
+
 [Project website](https://atomsprout.com/portquarry/) · [iOS demo](https://youtube.com/shorts/G2QIQL0eIkU) · [Android demo](https://www.youtube.com/shorts/O1Oxu7FRfY8) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
 
 ## Download

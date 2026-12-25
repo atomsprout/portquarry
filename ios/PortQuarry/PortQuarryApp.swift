@@ -83,7 +83,7 @@ struct ContentView: View {
                 }
             }
         }
-        .alert(session.removalError == nil ? "Couldn’t open app" : "Couldn’t remove app", isPresented: Binding(
+        .alert(session.removalError == nil ? L("Couldn’t open app") : L("Couldn’t remove app"), isPresented: Binding(
             get: { session.shortcutError != nil || session.removalError != nil },
             set: {
                 if !$0 {
@@ -92,35 +92,35 @@ struct ContentView: View {
                 }
             }
         )) {
-            Button("OK", role: .cancel) {}
+            Button(L("OK"), role: .cancel) {}
         } message: {
             Text(session.removalError ?? session.shortcutError ?? "")
         }
-        .alert("Remove app?", isPresented: Binding(
+        .alert(L("Remove app?"), isPresented: Binding(
             get: { session.requestedRemoval != nil },
             set: { if !$0 { session.cancelApplicationRemoval() } }
         ), presenting: session.requestedRemoval) { application in
-            Button("Remove", role: .destructive) {
+            Button(L("Remove"), role: .destructive) {
                 session.confirmApplicationRemoval(application, network: network, sound: sound)
             }
-            Button("Cancel", role: .cancel) { session.cancelApplicationRemoval() }
+            Button(L("Cancel"), role: .cancel) { session.cancelApplicationRemoval() }
         } message: { application in
-            Text("Remove \(application.deletingPathExtension().lastPathComponent) from the iOS 6 Home Screen?")
+            Text(LF("Remove %@ from the iOS 6 Home Screen?", application.deletingPathExtension().lastPathComponent))
         }
-        .alert("PortQuarry closed unexpectedly last time", isPresented: $offersCrashReport) {
-            Button("Share Report…") {
+        .alert(L("PortQuarry closed unexpectedly last time"), isPresented: $offersCrashReport) {
+            Button(L("Share Report…")) {
                 CrashRecord.answered()
                 if let log = DiagnosticLog.export(jitLog: IOSJIT.shared.diagnosticsLog) { Share.present(log) }
             }
-            Button("Not Now", role: .cancel) { CrashRecord.answered() }
+            Button(L("Not Now"), role: .cancel) { CrashRecord.answered() }
         } message: {
-            Text("A crash report was saved on this device. To help us find the cause, share the file and send it to us on Discord or Telegram, or attach it to a GitHub issue, with a few words about what you were doing. The gear menu has the links. Nothing is sent unless you share it. You can also share it later with Export Log in the gear menu.")
+            Text(L("A crash report was saved on this device. To help us find the cause, share the file and send it to us on Discord or Telegram, or attach it to a GitHub issue, with a few words about what you were doing. The gear menu has the links. Nothing is sent unless you share it. You can also share it later with Export Log in the gear menu."))
         }
         .sheet(isPresented: $showsSettings) {
             CompatibleNavigationStack {
                 SettingsView()
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } }
+                        ToolbarItem(placement: .confirmationAction) { Button(L("Done")) { showsSettings = false } }
                     }
             }
             .environmentObject(session)
@@ -214,7 +214,7 @@ struct SettingsButton: View {
         } label: {
             Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44)
         }
-        .accessibilityLabel("Settings")
+        .accessibilityLabel(Text(L("Settings")))
     }
 }
 
@@ -232,24 +232,24 @@ struct SetupView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
                             .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
                             .accessibilityHidden(true)
-                        Text("Welcome to PortQuarry").font(.title2.bold())
-                        Text("The original iOS 6 of the iPhone 4, running on this device.")
+                        Text(L("Welcome to PortQuarry")).font(.title2.bold())
+                        Text(L("The original iOS 6 of the iPhone 4, running on this device."))
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                     .padding(.top, 4)
 
                     VStack(alignment: .leading, spacing: 14) {
                         if session.bundledFirmware != nil {
-                            SetupStep(number: 1, title: "Preparing iOS 6.0",
-                                      detail: "The system that came with this copy is unpacked once. It takes about a minute.")
+                            SetupStep(number: 1, title: L("Preparing iOS 6.0"),
+                                      detail: L("The system that came with this copy is unpacked once. It takes about a minute."))
                         } else {
-                            SetupStep(number: 1, title: "Download iOS 6 from Apple",
-                                      detail: "930 MB from Apple's own servers, unpacked on this device; about 1.2 GB stays. Use Wi-Fi, and allow wireless data if iOS asks. It takes a few minutes.")
+                            SetupStep(number: 1, title: L("Download iOS 6 from Apple"),
+                                      detail: L("930 MB from Apple's own servers, unpacked on this device; about 1.2 GB stays. Use Wi-Fi, and allow wireless data if iOS asks. It takes a few minutes."))
                         }
-                        SetupStep(number: 2, title: "Slide to unlock",
-                                  detail: "The Home screen opens by itself. Tap icons to open apps; the round button below the screen is the Home button.")
-                        SetupStep(number: 3, title: "Play BuzzBee",
-                                  detail: "Swipe left to the second Home page and tap the bee. Tap anywhere to fly through the gaps.")
+                        SetupStep(number: 2, title: L("Slide to unlock"),
+                                  detail: L("The Home screen opens by itself. Tap icons to open apps; the round button below the screen is the Home button."))
+                        SetupStep(number: 3, title: L("Play BuzzBee"),
+                                  detail: L("Swipe left to the second Home page and tap the bee. Tap anywhere to fly through the gaps."))
                     }
                     .padding(18)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -302,19 +302,19 @@ struct StartView: View {
                 Spacer()
                 switch session.phase {
                 case .starting:
-                    ProgressView("Starting")
+                    ProgressView(L("Starting"))
                 case .importing(let progress):
-                    ProgressView(value: progress) { Text("Importing firmware") }.padding(.horizontal, 40)
+                    ProgressView(value: progress) { Text(L("Importing firmware")) }.padding(.horizontal, 40)
                 case .installing(let label, let progress):
                     ProgressView(value: progress) { Text(label) }.padding(.horizontal, 40)
                 default:
                     Button {
                         session.runHome(network: network, sound: sound)
                     } label: {
-                        Label("Home Screen", systemImage: "square.grid.3x3.fill").font(.headline).padding(.horizontal, 12)
+                        Label(L("Home Screen"), systemImage: "square.grid.3x3.fill").font(.headline).padding(.horizontal, 12)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    Text("Starts the original lock screen. Slide to unlock, open apps from their icons, and press the Home button below the screen to go back.")
+                    Text(L("Starts the original lock screen. Slide to unlock, open apps from their icons, and press the Home button below the screen to go back."))
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
                     if case .failed(let message) = session.phase {
                         Text(message).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center).padding(.horizontal, 32)
@@ -323,7 +323,7 @@ struct StartView: View {
                 Spacer()
                 Spacer()
             }
-            .navigationTitle("PortQuarry")
+            .navigationTitle(L("PortQuarry"))
             .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton(showsSettings: $showsSettings) } }
         }
     }
@@ -369,46 +369,46 @@ struct FirmwareControls: View {
                 controls
             }
             ForEach(session.firmwareArchives, id: \.self) { archive in
-                Button("Import \(archive.lastPathComponent)") { session.switchTo { session.importFirmware(archive) } }
+                Button(LF("Import %@", archive.lastPathComponent)) { session.switchTo { session.importFirmware(archive) } }
                     .disabled(busy)
             }
             if case .importing(let progress) = session.phase {
-                ProgressView(value: progress) { Text("Importing firmware") }
+                ProgressView(value: progress) { Text(L("Importing firmware")) }
             }
             if case .installing(let label, let progress) = session.phase {
                 ProgressView(value: progress) { Text(label) }
             }
         }
-        .alert("Reinstall iOS 6.0?", isPresented: $confirmsReinstall) {
-            Button("Reinstall") { installer.reinstall() }
-            Button("Cancel", role: .cancel) {}
+        .alert(L("Reinstall iOS 6.0?"), isPresented: $confirmsReinstall) {
+            Button(L("Reinstall")) { installer.reinstall() }
+            Button(L("Cancel"), role: .cancel) {}
         } message: {
             Text(reinstallMessage)
         }
     }
 
     private var reinstallMessage: String {
-        let source = session.firmwarePackages.first.map { "PortQuarry installs iOS 6.0 again from \($0.lastPathComponent)." }
-            ?? "PortQuarry downloads iOS 6.0 from Apple again (930 MB; use Wi-Fi) and installs it in place of the current copy."
-        return source + " Your iOS 6 data, settings and added apps stay. iOS 6 stops while it installs and starts again when it is done; if the download or install fails, the current copy keeps working."
+        let source = session.firmwarePackages.first.map { LF("PortQuarry installs iOS 6.0 again from %@.", $0.lastPathComponent) }
+            ?? L("PortQuarry downloads iOS 6.0 from Apple again (930 MB; use Wi-Fi) and installs it in place of the current copy.")
+        return source + " " + L("Your iOS 6 data, settings and added apps stay. iOS 6 stops while it installs and starts again when it is done; if the download or install fails, the current copy keeps working.")
     }
 
     @ViewBuilder private var controls: some View {
         switch installer.stage {
         case .downloading(let progress):
             ProgressView(value: progress) {
-                Text("Downloading from Apple · \(Int(progress * 930)) of 930 MB")
+                Text(LF("Downloading from Apple · %lld of 930 MB", Int(progress * 930)))
             }
-            Button("Pause", role: .cancel) { installer.cancel() }
+            Button(L("Pause"), role: .cancel) { installer.cancel() }
         case .lookingUpKey:
-            ProgressView("Looking up the firmware key")
+            ProgressView(L("Looking up the firmware key"))
         case .needsKey(let reason):
-            Text("The firmware key could not be looked up: \(reason) Paste the root file system key for iPhone3,1 10A403.")
+            Text(LF("The firmware key could not be looked up: %@ Paste the root file system key for iPhone3,1 10A403.", reason))
                 .font(.footnote).foregroundStyle(.secondary)
-            TextField("72 hexadecimal characters", text: $installer.manualKey)
+            TextField(L("72 hexadecimal characters"), text: $installer.manualKey)
                 .font(.footnote.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
-            Button("Continue") { installer.continueWithManualKey() }
+            Button(L("Continue")) { installer.continueWithManualKey() }
         default:
             if prominent && busy {
                 // Unpacking: the progress below is all there is to see.
@@ -427,16 +427,16 @@ struct FirmwareControls: View {
             copiedLink = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedLink = false }
         } label: {
-            Label(copiedLink ? "Copied" : "Copy Link", systemImage: copiedLink ? "checkmark" : "doc.on.doc")
+            Label(copiedLink ? L("Copied") : L("Copy Link"), systemImage: copiedLink ? "checkmark" : "doc.on.doc")
         }
         let safari = Button {
             openURL(FirmwareInstaller.source)
         } label: {
-            Label(prominent ? "Safari" : "Open in Safari", systemImage: "safari")
+            Label(prominent ? L("Safari") : L("Open in Safari"), systemImage: "safari")
         }
         if prominent {
             VStack(spacing: 8) {
-                Text("Or download the .ipsw file yourself: copy the link or open it in Safari, then choose the downloaded file.")
+                Text(L("Or download the .ipsw file yourself: copy the link or open it in Safari, then choose the downloaded file."))
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack(spacing: 8) {
                     copy
@@ -444,7 +444,7 @@ struct FirmwareControls: View {
                     Button {
                         pickFirmware()
                     } label: {
-                        Label("Choose File", systemImage: "folder")
+                        Label(L("Choose File"), systemImage: "folder")
                     }
                 }
                 .lineLimit(1)
@@ -468,10 +468,10 @@ struct FirmwareControls: View {
             if let firmware = session.firmware {
                 // Firmware from an older PortQuarry lacks parts; then this is the way to fix it.
                 if GuestSession.hasAllKeyboards(firmware) {
-                    Button("Reinstall iOS 6.0…") { confirmsReinstall = true }.disabled(busy)
+                    Button(L("Reinstall iOS 6.0…")) { confirmsReinstall = true }.disabled(busy)
                 } else {
                     Button { confirmsReinstall = true } label: {
-                        Label("Reinstall iOS 6.0…", systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity)
+                        Label(L("Reinstall iOS 6.0…"), systemImage: "arrow.down.circle.fill").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).disabled(busy)
                 }
@@ -479,22 +479,22 @@ struct FirmwareControls: View {
             if session.firmware == nil {
                 if prominent {
                     Button { installer.download() } label: {
-                        Label("Download iOS 6.0", systemImage: "arrow.down.circle.fill")
+                        Label(L("Download iOS 6.0"), systemImage: "arrow.down.circle.fill")
                             .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large).disabled(busy)
                 } else {
-                    Button("Download iOS 6.0 from Apple") { installer.download() }.disabled(busy)
+                    Button(L("Download iOS 6.0 from Apple")) { installer.download() }.disabled(busy)
                 }
                 ForEach(session.firmwarePackages, id: \.self) { package in
-                    Button("Install from \(package.lastPathComponent)") { installer.install(package: package, removeWhenDone: false) }
+                    Button(LF("Install from %@", package.lastPathComponent)) { installer.install(package: package, removeWhenDone: false) }
                         .disabled(busy)
                 }
                 selfDownload
             }
             // On the welcome page the file choice sits with the other do-it-yourself buttons.
             if !(prominent && session.firmware == nil) {
-                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware from a File…") { pickFirmware() }
+                Button(session.firmware == nil ? L("Choose a Firmware File…") : L("Replace Firmware from a File…")) { pickFirmware() }
                     .disabled(busy)
             }
         }
@@ -519,7 +519,7 @@ struct ScreenView: View {
                     Text("\(session.framesPerSecond) fps").font(.caption.monospacedDigit())
                     if session.jitActive {
                         Text("JIT").font(.caption2.weight(.semibold))
-                            .accessibilityLabel("JIT active")
+                            .accessibilityLabel(Text(L("JIT active")))
                     }
                 }
                 .foregroundStyle(.secondary)
@@ -547,7 +547,7 @@ struct ScreenView: View {
             }
             // Only over SpringBoard itself: an app in front has its own title.
             if session.runsHome, !homeHintDone, title == "iOS 6" {
-                Text("Slide to unlock.")
+                Text(L("Slide to unlock."))
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
             }
@@ -563,7 +563,7 @@ struct ScreenView: View {
                 HomeButtonFace()
             }
             .buttonStyle(HomeButtonStyle())
-            .accessibilityLabel("Home")
+            .accessibilityLabel(Text(L("Home")))
             .padding(.bottom, 8)
         }
         .background(Color(white: 0.08).ignoresSafeArea())

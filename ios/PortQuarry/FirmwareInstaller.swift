@@ -47,7 +47,7 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
         let values = try? caches.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         if let free = values?.volumeAvailableCapacityForImportantUsage, free < Self.requiredSpace {
             let needed = ByteCountFormatter.string(fromByteCount: Self.requiredSpace, countStyle: .file)
-            stage = .failed("Free up space first: setting up needs about \(needed).")
+            stage = .failed(LF("Free up space first: setting up needs about %@.", needed))
             return
         }
         stage = .downloading(0)
@@ -84,7 +84,7 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
                 if let data, let key = Self.rootKey(in: data) {
                     self.start(key: key)
                 } else {
-                    self.stage = .needsKey(error?.localizedDescription ?? "The key service did not return a key.")
+                    self.stage = .needsKey(error?.localizedDescription ?? L("The key service did not return a key."))
                 }
             }
         }.resume()
@@ -93,7 +93,7 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
     func continueWithManualKey() {
         let key = manualKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isKey(key) else {
-            stage = .needsKey("The key is 72 hexadecimal characters.")
+            stage = .needsKey(L("The key is 72 hexadecimal characters."))
             return
         }
         start(key: key)
@@ -167,7 +167,7 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
         } else if FileManager.default.fileExists(atPath: package.path) {
             install(package: package, removeWhenDone: true)
         } else if case .downloading = stage {
-            stage = .failed("The downloaded firmware file is unavailable. Try downloading again.")
+            stage = .failed(L("The downloaded firmware file is unavailable. Try downloading again."))
         }
     }
 }

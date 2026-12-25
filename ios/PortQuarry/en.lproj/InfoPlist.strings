@@ -1,0 +1,3 @@
+/* PortQuarry localization. English source text is the key. */
+
+"NSCameraUsageDescription" = "The original iOS 6 Camera app shows this device's camera in its viewfinder.";

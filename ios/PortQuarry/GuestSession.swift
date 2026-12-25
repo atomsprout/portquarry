@@ -807,7 +807,7 @@ final class GuestSession: ObservableObject {
         if handle.readData(ofLength: 4) == Data([0x50, 0x4B, 0x03, 0x04]) {
             return "\(fileExtension == "zip" ? stem : file.lastPathComponent).ipa"
         }
-        throw ApplicationFileError(errorDescription: "\(file.lastPathComponent) is not an .ipa file.")
+        throw ApplicationFileError(errorDescription: LF("%@ is not an .ipa file.", file.lastPathComponent))
     }
 
     /// Shows an added or removed app on the running Home screen at once, as iOS does.
@@ -865,7 +865,7 @@ final class GuestSession: ObservableObject {
     /// Verifies, decrypts and unpacks an IPSW into a new firmware generation.
     func installFirmware(package: URL, key: String, removeWhenDone: Bool) {
         if package.startAccessingSecurityScopedResource() { scopedArchive = package }
-        phase = .installing("Checking the download", 0)
+        phase = .installing(L("Checking the download"), 0)
         installGeneration { [weak self] destination in
             let failure = RustFirmwareImport.installIpsw(package, key: key, into: destination) { [weak self] label, fraction in
                 DispatchQueue.main.async { self?.phase = .installing(label, fraction) }
@@ -937,7 +937,7 @@ final class GuestSession: ObservableObject {
     func fileOperation(writing: Bool, network: Bool, sound: Bool,
                        work: @escaping () throws -> [String], finished: @escaping (Result<[String], Error>) -> Void) {
         guard !isChangingAppData, !hasPendingStart else {
-            finished(.failure(AppDataError("iOS 6 is busy")))
+            finished(.failure(AppDataError(L("iOS 6 is busy"))))
             return
         }
         let restart = writing && rustGuest != nil
@@ -960,7 +960,7 @@ final class GuestSession: ObservableObject {
     func changeAppData(_ action: AppDataAction, identifier: String, network: Bool, sound: Bool,
                        finished: @escaping (Result<String, AppDataError>) -> Void) {
         guard !isChangingAppData, !hasPendingStart else {
-            finished(.failure(AppDataError("iOS 6 is busy")))
+            finished(.failure(AppDataError(L("iOS 6 is busy"))))
             return
         }
         let restart = action != .export && rustGuest != nil
