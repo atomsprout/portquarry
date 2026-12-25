@@ -101,6 +101,7 @@ pub(super) fn supports(i: &Inst) -> bool {
     i.cond <= 14
         && match i.op {
             Op::Nop => true,
+            Op::Clrex => true,
             Op::Mul => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.s <= S_OUTSIDE_IT,
             Op::Mla => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s <= S_YES,
             Op::Mls => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s == S_NO,
@@ -598,6 +599,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 }
                 // Legacy CP15 cache/barrier operations (CRn=7) are no-ops,
                 // matching the interpreter and the emulated memory model.
+            }
+            Op::Clrex => {
+                store_flag_register(&mut code, offset_of!(State, excl_valid), ZERO);
             }
             Op::MovReg => {
                 let value = operand(&mut code, RESULT, i.rm, recent);
@@ -1959,6 +1963,7 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
     let (mut reads, mut writes) = (0, 0);
     match i.op {
         Op::Nop
+        | Op::Clrex
         | Op::B
         | Op::Bl
         | Op::BlxImm

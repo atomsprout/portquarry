@@ -2412,3 +2412,27 @@ fn compiled_sxtb16_matches_interpreter() {
         assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     }
 }
+
+#[test]
+fn compiled_clrex_clears_the_exclusive_monitor() {
+    // clrex; mov r1,#5; mov r2,r1; svc
+    let bytes = arm(&[0xf57f_f01f, 0xe3a0_1005, 0xe1a0_2001, 0xef00_0000]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.excl_valid = true;
+        cpu.st.excl_addr = 0x1234;
+        cpu.st.excl_value = 0xfeed_face;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    assert!(!candidate.st.excl_valid);
+}
