@@ -119,7 +119,9 @@ On an ARM64 Linux host, alternating the baseline and optimized builds on the sam
 | `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | +24.4% |
 | `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | +2.4% |
 
-These are ARM64 host measurements, not iPhone 13 Pro measurements. The 72 JIT tests on that
-host pass, including the new taken/skipped branch budget cases and a memory-guard exit after a
-taken local branch. The changes affect all JIT-compiled guest code; there are no app-specific
-or Settings-specific cases.
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 72 JIT unit tests on that
+host pass, including the taken/skipped branch budget cases and a memory-guard exit after a taken
+local branch. `cpu/tests/jit_random.rs` also compares 200 generated forward-branch Thumb programs
+run by the JIT with the reference interpreter, including nested forward branches whose targets
+were not decoded into the block. The changes affect all JIT-compiled guest code; there are no
+app-specific or Settings-specific cases.

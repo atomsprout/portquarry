@@ -293,10 +293,14 @@ impl Jit {
         // A forward conditional branch can continue only when its target was decoded too.
         // Otherwise it stays the block's terminating instruction; everything decoded after it
         // is dropped.
-        if let Some(index) = ops.iter().enumerate().position(|(index, &(at, ref inst))| {
-            emit::conditional_branch_target(at, inst, thumb).is_some_and(|target| {
-                target > at && !ops[index + 1..].iter().any(|&(address, _)| address == target)
-            })
+        // Dropping a suffix can also remove the target of an earlier forward branch. Walk
+        // backwards in that case until every local branch still has its label.
+        while let Some(index) = ops.iter().enumerate().find_map(|(index, &(at, ref inst))| {
+            let target = emit::conditional_branch_target(at, inst, thumb)?;
+            (target > at
+                && index + 1 < ops.len()
+                && !ops[index + 1..].iter().any(|&(address, _)| address == target))
+            .then_some(index)
         }) {
             let (at, inst) = ops[index];
             pc = at.wrapping_add(u32::from(inst.len));

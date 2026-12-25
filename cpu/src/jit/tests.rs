@@ -919,6 +919,45 @@ fn forward_thumb_cbz_branches_stay_in_the_jit_block() {
 }
 
 #[test]
+fn dropping_an_undecoded_forward_target_also_drops_earlier_branches() {
+    // add r1,#1; cmp r0,#0; beq A; add r0,#1; bne B; add r0,#2; A: add r0,#4;
+    // svc 0; B: add r0,#8; svc 0
+    let mut cpu = machine(
+        &arm(&[
+            0xe281_1001,
+            0xe350_0000,
+            0x0a00_0002,
+            0xe280_0001,
+            0x1a00_0002,
+            0xe280_0002,
+            0xe280_0004,
+            0xef00_0000,
+            0xe280_0008,
+            0xef00_0000,
+        ]),
+        false,
+    );
+    for _ in 0..WARM_RUNS {
+        cpu.st.r[0] = 1;
+        cpu.st.r[1] = 0;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, 7)
+        );
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (10, 1));
+    }
+    assert!(cpu.jit_active());
+
+    cpu.st.r[0] = 0;
+    cpu.st.r[1] = 0;
+    assert_eq!(
+        run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+        (Stop::Svc, 5)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1]), (4, 1));
+}
+
+#[test]
 fn compiled_link_and_exchange_preserve_pc_alignment_and_old_lr() {
     for (encoding, link) in [(0xe12f_ff1e, false), (0xe12f_ff3e, true)] {
         // mov r0,#1; add r0,r0,#2; bx/blx lr; svc 0; [pad; thumb svc 0].
