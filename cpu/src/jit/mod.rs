@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 pub(crate) const HOT_VISITS: u32 = 32;
 pub(crate) const EXTRA_DECLINED: u32 = HOT_VISITS + 1;
 pub(crate) const FIRST_BLOCK: u32 = EXTRA_DECLINED + 1;
-const BLOCK_LIMIT: usize = 16;
+const BLOCK_LIMIT: usize = 32;
 const MIN_BLOCK: usize = 3;
 const CODE_CAPACITY: usize = 8 * 1024 * 1024;
 const EXTRA_CAPACITY: usize = 4 * 1024 * 1024;
@@ -274,11 +274,33 @@ impl Jit {
             let Some(next) = pc.checked_add(u32::from(inst.len)) else {
                 break;
             };
-            ops.push((pc, inst));
+            let at = pc;
+            let branch_target = emit::conditional_branch_target(at, &inst, thumb);
+            ops.push((at, inst));
             pc = next;
             if emit::terminates(&inst) {
-                break;
+                let can_continue = branch_target.is_some_and(|target| {
+                    target >= next
+                        && target > at
+                        && target >> PAGE_SHIFT == page
+                        && target - next <= 4 * (BLOCK_LIMIT - ops.len()) as u32
+                });
+                if !can_continue {
+                    break;
+                }
             }
+        }
+        // A forward conditional branch can continue only when its target was decoded too.
+        // Otherwise it stays the block's terminating instruction; everything decoded after it
+        // is dropped.
+        if let Some(index) = ops.iter().enumerate().position(|(index, &(at, ref inst))| {
+            emit::conditional_branch_target(at, inst, thumb).is_some_and(|target| {
+                target > at && !ops[index + 1..].iter().any(|&(address, _)| address == target)
+            })
+        }) {
+            let (at, inst) = ops[index];
+            pc = at.wrapping_add(u32::from(inst.len));
+            ops.truncate(index + 1);
         }
         if ops.len() < MIN_BLOCK {
             return None;

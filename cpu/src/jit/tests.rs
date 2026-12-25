@@ -826,6 +826,73 @@ fn compiled_thumb_branches_use_the_condition_or_register() {
 }
 
 #[test]
+fn a_forward_conditional_branch_stays_inside_its_jit_block() {
+    // mov r0,r0; cmp r0,#0; beq over the next instruction; add r0,r0,#4; add r0,r0,#8; svc 0
+    let mut cpu = machine(
+        &arm(&[0xe1a0_0000, 0xe350_0000, 0x0a00_0000, 0xe280_0004, 0xe280_0008, 0xef00_0080]),
+        false,
+    );
+    for _ in 0..WARM_RUNS {
+        cpu.st.r[0] = 0;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, 5)
+        );
+        assert_eq!(cpu.st.r[0], 8);
+        assert!(cpu.st.z);
+    }
+    assert!(cpu.jit_active());
+
+    // The taken path skips one instruction in the block. Its four retirements leave one
+    // instruction of the budget for SVC; the fall-through path retires all five.
+    cpu.st.r[0] = 0;
+    assert_eq!(
+        run_from_entry(&mut cpu, 5, NO_STOP_ADDRESS),
+        (Stop::Svc, 5)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[15], cpu.st.z), (8, CODE + 24, true));
+    cpu.st.r[0] = 1;
+    assert_eq!(
+        run_from_entry(&mut cpu, 5, NO_STOP_ADDRESS),
+        (Stop::Count, 5)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[15], cpu.st.z), (13, CODE + 20, false));
+}
+
+#[test]
+fn a_forward_branch_exit_keeps_the_retired_prefix_precise() {
+    // cmp r0,#0; beq over the next instruction; add r0,r0,#4; ldr r1,[r2]; svc 0
+    let mut cpu = machine(
+        &arm(&[0xe350_0000, 0x0a00_0000, 0xe280_0004, 0xe592_1000, 0xef00_0080]),
+        false,
+    );
+    assert!(cpu.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    cpu.mem.write32(DATA, 123).unwrap();
+    for _ in 0..WARM_RUNS {
+        cpu.st.r[0] = 0;
+        cpu.st.r[2] = DATA;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, 4)
+        );
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (0, 123));
+    }
+    assert!(cpu.jit_active());
+
+    // The taken branch skipped one instruction before the memory guard exited. The
+    // interpreter resumes at the load with only cmp and beq retired.
+    cpu.st.r[0] = 0;
+    cpu.st.r[1] = 77;
+    cpu.st.r[2] = 0;
+    assert_eq!(
+        run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+        (Stop::Fault, 2)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1], cpu.st.r[15]), (0, 77, CODE + 12));
+    assert_eq!(cpu.last_fault.address, 0);
+}
+
+#[test]
 fn compiled_link_and_exchange_preserve_pc_alignment_and_old_lr() {
     for (encoding, link) in [(0xe12f_ff1e, false), (0xe12f_ff3e, true)] {
         // mov r0,#1; add r0,r0,#2; bx/blx lr; svc 0; [pad; thumb svc 0].

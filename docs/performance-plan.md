@@ -101,3 +101,25 @@ The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps,
 | Stage 1b | about 9.5 ms |
 | Stages 2 and 3 | about 6 to 7 ms |
 | Stage 4 | unchanged, with 20 to 30 ms less delay |
+
+## JIT: keep forward branches in the block
+
+When JIT is active, the old compiler ended a block at every conditional branch. A forward
+`b<cond>` or `cbz`/`cbnz` whose target was already decoded now becomes a label in the same
+generated block; only backward branches, calls and unsupported instructions return to the
+Rust dispatcher. The machine code keeps track of the instructions skipped on the taken path,
+so a block still reports its exact retired count to the budget on every exit, including memory
+guard exits. Flag and cached-register state are flushed at the join. The per-block instruction
+limit rises from 16 to 32.
+
+On an ARM64 Linux host, alternating the baseline and optimized builds on the same runner gave:
+
+| JIT loop | Baseline | Optimized | Change |
+| --- | ---: | ---: | ---: |
+| `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | +24.4% |
+| `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | +2.4% |
+
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 71 JIT tests on that
+host pass, including the new taken/skipped branch budget cases and a memory-guard exit after a
+taken local branch. The changes affect all JIT-compiled guest code; there are no app-specific
+or Settings-specific cases.

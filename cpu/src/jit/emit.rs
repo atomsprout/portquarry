@@ -24,6 +24,9 @@ const ADDRESS: u32 = 7;
 const SHIFTED: u32 = 8;
 const SHIFT_AMOUNT: u32 = 9;
 const SHIFT_HIGH: u32 = 10;
+/// Number of instructions skipped by forward branches inside this block. Only used when the
+/// block has such branches, so ordinary blocks pay nothing for it.
+const RETIRED_ADJUST: u32 = 11;
 const ZERO: u32 = 31;
 const RET: u32 = 0xd65f_03c0;
 
@@ -157,6 +160,18 @@ pub(super) fn terminates(i: &Inst) -> bool {
     ) || loads_pc(i) || pops_pc(i)
 }
 
+/// Guest target of a conditional direct branch, or `None` for other instructions.
+pub(super) fn conditional_branch_target(pc: u32, i: &Inst, thumb: bool) -> Option<u32> {
+    if i.op == Op::Cbz && i.cond == 14 && thumb {
+        return Some(pc.wrapping_add(4).wrapping_add(i.imm) & !1);
+    }
+    if i.op != Op::B || i.cond >= 14 {
+        return None;
+    }
+    let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
+    Some(ahead.wrapping_add(i.imm) & if thumb { !1 } else { !3 })
+}
+
 fn loads_pc(i: &Inst) -> bool {
     // A32 import stubs use precisely this unconditional word read.
     i.op == Op::Load && i.rd == 15 && i.rn < 15 && i.a == LS_WORD && i.cond == 14
@@ -179,6 +194,22 @@ fn pops_pc(i: &Inst) -> bool {
 pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     let mut code = Vec::with_capacity(1 + ops.len() * 6);
     let mut exits = Vec::new();
+    // Conditional branches whose target is also decoded in this block become labels in the
+    // generated code instead of a return to the dispatcher.
+    let local_targets: Vec<Option<usize>> = ops
+        .iter()
+        .enumerate()
+        .map(|(index, &(pc, ref i))| {
+            conditional_branch_target(pc, i, thumb).and_then(|target| {
+                ops[index + 1..]
+                    .iter()
+                    .position(|&(address, _)| address == target)
+                    .map(|offset| index + 1 + offset)
+            })
+        })
+        .collect();
+    let adjusted = local_targets.iter().any(Option::is_some);
+    let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
     // still reuse the most recent value in w4 instead of reading it back from State.
     let mut recent = None;
@@ -190,7 +221,22 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         .iter()
         .rposition(|(_, i)| writes_flags(i) || i.cond != 14 || i.op == Op::It);
     code.push(0xd503_245f); // bti c (a hint on earlier processors)
+    if adjusted {
+        mov32(&mut code, RETIRED_ADJUST, 0);
+    }
     for (index, &(pc, i)) in ops.iter().enumerate() {
+        if !labels[index].is_empty() {
+            // Both paths into a label must agree on the host state. Flush the fallthrough
+            // path's pending state and reload it on demand after the join.
+            pending.store(&mut code);
+            pending = PendingFlags::default();
+            recent = None;
+            float_masks_loaded = false;
+            let here = code.len();
+            for branch in labels[index].drain(..) {
+                fix_unconditional_branch(&mut code, branch, here);
+            }
+        }
         if i.op == Op::It {
             debug_assert!(thumb && uniform_it_end.is_none());
             let condition = (i.imm >> 4) as u8;
@@ -207,10 +253,37 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             continue;
         }
         debug_assert!(supports(&i));
+        if let Some(target_index) = local_targets[index] {
+            let skipped = target_index - index - 1;
+            pending.store(&mut code);
+            let skip = if i.op == Op::Cbz {
+                let input = operand(&mut code, LEFT, i.rn, recent);
+                let skip = code.len();
+                code.push(0x3400_0000 | u32::from(i.a == 0) << 24 | input);
+                skip
+            } else {
+                let needed = condition_flags(i.cond);
+                let native = pending.native & needed == needed;
+                skip_predicated(&mut code, i.cond, native)
+            };
+            if skipped != 0 {
+                arithmetic_imm(&mut code, RETIRED_ADJUST, RETIRED_ADJUST, skipped as u32, false, false);
+            }
+            let branch = code.len();
+            code.push(0x1400_0000); // b <target label>
+            labels[target_index].push(branch);
+            let fallthrough = code.len();
+            fix_forward_branch(&mut code, skip, fallthrough);
+            pending = PendingFlags::default();
+            recent = None;
+            float_masks_loaded = false;
+            it = crate::fast::advance_it(it);
+            continue;
+        }
         let pop_pc = pops_pc(&i);
         if terminates(&i) && !loads_pc(&i) && !pop_pc {
             debug_assert_eq!(index + 1, ops.len());
-            emit_branch(&mut code, pc, &i, thumb, recent, pending, index as u32 + 1);
+            emit_branch(&mut code, pc, &i, thumb, recent, pending, index as u32 + 1, adjusted);
             break;
         }
         let conditional_flag_write = i.cond != 14 && writes_flags(&i);
@@ -338,7 +411,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 let (cross_page, slow_page) = memory_pointer(&mut code, base, 4, false);
                 code.push(memory_word(0xb940_0000, LEFT, ENTRY, 0));
                 pending.store(&mut code);
-                return_indirect(&mut code, LEFT, index as u32 + 1);
+                return_indirect(&mut code, LEFT, index as u32 + 1, adjusted);
                 // Keep guest Thumb state unchanged on the unretired access.
                 exits.push((pc, index as u32, cross_page, slow_page, pending, it));
             }
@@ -396,7 +469,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     debug_assert_eq!(index + 1, ops.len());
                     // PC is the last word, still in LEFT after SP writeback.
                     pending.store(&mut code);
-                    return_indirect(&mut code, LEFT, index as u32 + 1);
+                    return_indirect(&mut code, LEFT, index as u32 + 1, adjusted);
                 }
                 recent = None;
                 exits.push((pc, index as u32, cross_page, slow_page, pending, it));
@@ -451,7 +524,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     }
     if !ops.last().is_some_and(|(_, inst)| terminates(inst)) {
         pending.store(&mut code);
-        return_to_host(&mut code, end_pc, ops.len() as u32);
+        return_to_host(&mut code, end_pc, ops.len() as u32, adjusted);
     }
     for (pc, count, cross_page, slow_page, pending, it) in exits {
         let exit = code.len();
@@ -466,7 +539,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             mov32(&mut code, LEFT, u32::from(it));
             store_flag_register(&mut code, offset_of!(State, it), LEFT);
         }
-        return_to_host(&mut code, pc, count);
+        return_to_host(&mut code, pc, count, adjusted);
     }
     code
 }
@@ -479,6 +552,7 @@ fn emit_branch(
     recent: Option<u8>,
     pending: PendingFlags,
     retired: u32,
+    adjusted: bool,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
@@ -506,7 +580,7 @@ fn emit_branch(
         store_reg(code, ENTRY, 14);
     }
     if let Some(target) = target {
-        return_indirect(code, target, retired);
+        return_indirect(code, target, retired, adjusted);
     } else {
         let switches_mode = i.op == Op::BlxImm;
         let target_thumb = thumb ^ switches_mode;
@@ -526,23 +600,28 @@ fn emit_branch(
             ahead
         };
         let target = base.wrapping_add(i.imm) & if target_thumb { !1 } else { !3 };
-        return_to_host(code, target, retired);
+        return_to_host(code, target, retired, adjusted);
     }
     if let Some(skip) = skip {
         let fallthrough = code.len();
         fix_forward_branch(code, skip, fallthrough);
-        return_to_host(code, next, retired);
+        return_to_host(code, next, retired, adjusted);
     }
 }
 
-fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32) {
+fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: bool) {
     code.push(0x5300_0000 | target << 5 | RIGHT); // ubfx w3, target, #0, #1
     store_flag_register(code, offset_of!(State, thumb), RIGHT);
     mov32(code, OFFSET, 3);
     // Clear bit zero in Thumb mode and both low bits in ARM mode.
     code.push(reg3(0x4b00_0000 | 1 << 10, OFFSET, OFFSET, RIGHT)); // sub mask, #3, thumb, lsl #1
     code.push(reg3(0x0a20_0000, RESULT, target, OFFSET)); // bic w4, target, mask
-    mov32(code, STATE, retired);
+    if adjusted {
+        retired_count(code, retired);
+        code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
+    } else {
+        mov32(code, STATE, retired);
+    }
     code.push(reg3(0xaa00_0000 | 32 << 10, STATE, STATE, RESULT)); // orr x0, x0, x4, lsl #32
     code.push(RET);
 }
@@ -1344,9 +1423,25 @@ fn fix_forward_branch(code: &mut [u32], branch: usize, target: usize) {
     code[branch] |= (distance as u32) << 5;
 }
 
-fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32) {
-    mov32(code, STATE, retired);
+fn fix_unconditional_branch(code: &mut [u32], branch: usize, target: usize) {
+    let distance = target - branch;
+    assert!(distance < 1 << 26);
+    code[branch] |= distance as u32;
+}
+
+fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
+    if adjusted {
+        retired_count(code, retired);
+        code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
+    } else {
+        mov32(code, STATE, retired);
+    }
     code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
     code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
     code.push(RET);
+}
+
+fn retired_count(code: &mut Vec<u32>, retired: u32) {
+    mov32(code, ENTRY, retired);
+    code.push(reg3(0x4b00_0000, ENTRY, ENTRY, RETIRED_ADJUST)); // sub w6, w6, w11
 }
