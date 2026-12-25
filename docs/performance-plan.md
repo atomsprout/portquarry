@@ -177,6 +177,10 @@ Extending them further to generic byte/word loads/stores, block transfers, write
 possible memory-guard fault. The new three-block `jit-byte-speed` benchmark measured 498.9-499.3
 to 514.8-515.0 M instructions/s (+3.2% mean), with the other five benchmarks unchanged.
 
+The same masks now cover contiguous SIMD structure base/index/writeback operands and treat
+NEON/VFP logical/flag operations as GPR-cache-neutral (with SIMD and VFP memory treated as
+fault points). The existing benchmarks do not contain SIMD, so their timings stayed unchanged.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed

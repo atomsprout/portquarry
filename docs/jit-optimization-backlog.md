@@ -167,6 +167,12 @@ reason rules it out.
   destination is loaded up front so fault exits preserve old register values.
   Same-runner A/B on new `jit-byte-speed`: 498.9-499.3 to 514.8-515.0 M/s
   (+3.2% mean); other five benchmarks unchanged; 84 JIT unit tests pass.
+- Cache read/write masks now also cover contiguous `Simd` structure
+  instructions (base/index reads and base writeback, including the constant
+  post-index form) and treat `NeonFloat`/`NeonLogic`/`VfpFlags` as not
+  touching cached GPRs. `Simd`/`VfpMemory` are treated as possible fault
+  points for preserving later cached destinations. The existing benchmarks
+  contain no SIMD and stayed unchanged; 84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 

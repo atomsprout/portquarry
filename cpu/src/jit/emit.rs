@@ -1930,7 +1930,14 @@ fn cached_bit(register: u8) -> u16 {
 fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
     let (mut reads, mut writes) = (0, 0);
     match i.op {
-        Op::Nop | Op::B | Op::Bl | Op::BlxImm | Op::It => {}
+        Op::Nop
+        | Op::B
+        | Op::Bl
+        | Op::BlxImm
+        | Op::It
+        | Op::NeonFloat
+        | Op::NeonLogic
+        | Op::VfpFlags => {}
         Op::Bx | Op::BlxReg => reads |= cached_bit(i.rm),
         Op::Cbz => reads |= cached_bit(i.rn),
         Op::Mcr if i.rn == 13 => reads |= cached_bit(i.rd),
@@ -2044,6 +2051,17 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             }
         }
         Op::VfpMemory => reads |= cached_bit(i.rn),
+        Op::Simd => {
+            let rn = ((i.imm >> 16) & 15) as u8;
+            let rm = (i.imm & 15) as u8;
+            reads |= cached_bit(rn);
+            if rm != 15 && rm != 13 {
+                reads |= cached_bit(rm);
+            }
+            if rm != 15 {
+                writes |= cached_bit(rn);
+            }
+        }
         Op::Dp => {
             reads |= cached_bit(i.rn) | cached_bit(i.rm);
             if i.k == K_SHIFT_REG {
@@ -2088,6 +2106,8 @@ fn cached_load_mask(ops: &[(u32, Inst)]) -> Option<u16> {
                 | Op::Strd
                 | Op::Ldm
                 | Op::Stm
+                | Op::Simd
+                | Op::VfpMemory
         );
         if faulting && !protected_writes {
             // Any cached destination written later in the block has not been
