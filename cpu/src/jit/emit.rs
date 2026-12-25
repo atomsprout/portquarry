@@ -5,7 +5,7 @@
 use crate::cpu::State;
 use crate::inst::{
     Inst, Op, DP_ADD, DP_AND, DP_BIC, DP_CMN, DP_CMP, DP_EOR, DP_MOV, DP_MVN, DP_ORN, DP_ORR,
-    DP_RSB, DP_SUB, DP_TEQ, DP_TST, EXT_SXTB, EXT_SXTH, EXT_UXTB, EXT_UXTB16, EXT_UXTH, F_ADD, F_ALIGN_PC, F_INDEX, F_REG, F_WBACK, K_IMM, K_SHIFT_IMM,
+    DP_RSB, DP_SUB, DP_TEQ, DP_TST, EXT_SXTB, EXT_SXTB16, EXT_SXTH, EXT_UXTB, EXT_UXTB16, EXT_UXTH, F_ADD, F_ALIGN_PC, F_INDEX, F_REG, F_WBACK, K_IMM, K_SHIFT_IMM,
     K_SHIFT_REG, LS_BYTE, LS_HALF, LS_SBYTE, LS_SHALF, LS_WORD, SH_ASR, SH_LSL, SH_LSR, SH_ROR,
     S_NO, S_OUTSIDE_IT, S_YES,
 };
@@ -1235,18 +1235,37 @@ fn supports_extend(i: &Inst) -> bool {
         && i.b <= 24
         && i.b.is_multiple_of(8)
         && (matches!(i.a, EXT_SXTH | EXT_UXTH | EXT_SXTB | EXT_UXTB)
-            || i.a == EXT_UXTB16 && i.rn == 15)
+            || matches!(i.a, EXT_UXTB16 | EXT_SXTB16) && i.rn == 15)
 }
 
 fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     let source = operand(code, LEFT, i.rm, recent);
     let destination = cached_result(i.rd);
     let rotate = u32::from(i.b);
+    if i.rn == 15 && matches!(i.a, EXT_UXTB16 | EXT_SXTB16) {
+        let source = if rotate == 0 {
+            source
+        } else {
+            code.push(reg3(0x1380_0000 | rotate << 10, LEFT, source, source)); // ror
+            LEFT
+        };
+        if i.a == EXT_UXTB16 {
+            code.push(0x1200_9c00 | source << 5 | destination); // and wD, source, #0x00ff00ff
+        } else {
+            code.push(0x1300_0000 | 7 << 10 | source << 5 | destination); // sxtb low
+            code.push(0x5300_0000 | 15 << 10 | destination << 5 | destination); // uxth low
+            code.push(0x1300_0000 | 16 << 16 | 23 << 10 | source << 5 | SHIFTED); // sbfx high byte
+            code.push(0x5300_0000 | 16 << 16 | 15 << 10 | SHIFTED << 5 | SHIFTED); // lsl #16
+            code.push(reg3(0x2a00_0000, destination, destination, SHIFTED)); // orr
+        }
+        store_reg(code, destination, i.rd);
+        return;
+    }
     let (width, signed) = match i.a {
         EXT_SXTH => (16, true),
         EXT_UXTH => (16, false),
         EXT_SXTB => (8, true),
-        EXT_UXTB | EXT_UXTB16 => (8, false),
+        EXT_UXTB => (8, false),
         _ => unreachable!(),
     };
 
