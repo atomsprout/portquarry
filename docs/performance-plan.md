@@ -185,6 +185,10 @@ The loop batch budget was raised from 16,384 to 65,536 retired instructions per 
 Same-runner A/B: `interpreter-speed` 4023.0-4024.0 to 4031.3-4031.7 M/s (+0.2%) and
 `jit-wide-speed` 7262.8-7265.9 to 7288.1-7290.4 M/s (+0.35%); call-heavy stayed flat.
 
+Raising that budget again to 262,144 gave another small positive: `interpreter-speed`
+4029.8-4033.2 to 4033.5-4035.0 M/s (+0.08%) and `jit-wide-speed` 7288.2-7290.2 to
+7296.9-7298.9 M/s (+0.12%), with call-heavy flat.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed

@@ -177,6 +177,10 @@ reason rules it out.
   host return. Same-runner A/B: `interpreter-speed` 4023.0-4024.0 to
   4031.3-4031.7 M/s (+0.2%), `jit-wide-speed` 7262.8-7265.9 to 7288.1-7290.4
   M/s (+0.35%); call-heavy unchanged. 84 JIT unit tests pass.
+- Loop batch budget rises again from 65,536 to 262,144. Same-runner A/B:
+  `interpreter-speed` 4029.8-4033.2 to 4033.5-4035.0 M/s (+0.08%),
+  `jit-wide-speed` 7288.2-7290.2 to 7296.9-7298.9 M/s (+0.12%);
+  call-heavy unchanged. 84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 
