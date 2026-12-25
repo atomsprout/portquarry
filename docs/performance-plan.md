@@ -105,8 +105,8 @@ The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps,
 ## JIT: keep forward branches in the block
 
 When JIT is active, the old compiler ended a block at every conditional branch. A forward
-`b<cond>` or `cbz`/`cbnz` whose target was already decoded now becomes a label in the same
-generated block; only backward branches, calls and unsupported instructions return to the
+`b<cond>`, `b`, or `cbz`/`cbnz` whose target was already decoded now becomes a label in the
+same generated block; only backward branches, calls and unsupported instructions return to the
 Rust dispatcher. The machine code keeps track of the instructions skipped on the taken path,
 so a block still reports its exact retired count to the budget on every exit, including memory
 guard exits. Flag and cached-register state are flushed at the join. The per-block instruction
@@ -121,16 +121,18 @@ On an ARM64 Linux host, alternating the baseline and optimized builds on the sam
 
 The last column comes from a later ARM64 runner run after the follow-up cache/loop change, and is
 not an alternating same-run A/B against the earlier column. It shows the relative magnitude, not
-a controlled percentage for a phone. Guest r0-r5 now stay in host registers for a whole generated
-block, and a backward conditional loop branch re-enters the generated loop for a bounded batch (up
-to 16,384 instructions) instead of returning to the Rust dispatcher every iteration. Exact retired counts include skipped
+a controlled percentage for a phone. Guest r0-r7 now stay in host registers for a whole generated
+block (r6/r7 use saved callee-saved registers), and a backward conditional loop branch re-enters the
+generated loop for a bounded batch (up to 16,384 instructions) instead of returning to the Rust
+dispatcher every iteration. Exact retired counts include skipped
 instructions, earlier loop iterations and memory-guard exits; the budget is checked at loop
 headers so a batch never overshoots.
 
-These are ARM64 host measurements, not iPhone 13 Pro measurements. The 75 JIT unit tests on that
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 76 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
-iterations. `cpu/tests/jit_random.rs` also compares 200 generated forward-branch Thumb programs
-run by the JIT with the reference interpreter, including nested forward branches whose targets
-were not decoded into the block. The changes affect all JIT-compiled guest code; there are no
-app-specific or Settings-specific cases.
+iterations, plus an unconditional forward branch reaching its label in the same block.
+`cpu/tests/jit_random.rs` also compares 200 generated conditional/unconditional forward-branch
+Thumb programs run by the JIT with the reference interpreter, including nested branches whose
+targets were not decoded into the block. The changes affect all JIT-compiled guest code; there are
+no app-specific or Settings-specific cases.

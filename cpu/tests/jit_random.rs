@@ -55,7 +55,7 @@ fn plain(r: &mut Random) -> u16 {
 
 enum Unit {
     Plain(u16),
-    Branch { cond: u16, target: usize },
+    Branch { cond: Option<u16>, target: usize },
 }
 
 fn program(seed: u64) -> Vec<u8> {
@@ -65,7 +65,8 @@ fn program(seed: u64) -> Vec<u8> {
         if index + 2 < UNITS && random.below(4) == 0 {
             let last = UNITS.min(index + 4);
             let target = index + 2 + random.below((last - index - 1) as u32) as usize;
-            units.push(Unit::Branch { cond: random.below(14) as u16, target });
+            let cond = (random.below(4) != 0).then(|| random.below(14) as u16);
+            units.push(Unit::Branch { cond, target });
         } else {
             units.push(Unit::Plain(plain(&mut random)));
         }
@@ -76,7 +77,13 @@ fn program(seed: u64) -> Vec<u8> {
         .enumerate()
         .map(|(index, unit)| match unit {
             Unit::Plain(word) => *word,
-            Unit::Branch { cond, target } => 0xd000 | cond << 8 | (target - index - 2) as u16,
+            Unit::Branch { cond, target } => {
+                let offset = (target - index - 2) as u16;
+                match cond {
+                    Some(cond) => 0xd000 | cond << 8 | offset,
+                    None => 0xe000 | offset,
+                }
+            }
         })
         .collect();
     halves.iter().flat_map(|half| half.to_le_bytes()).collect()

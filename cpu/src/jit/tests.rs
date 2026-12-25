@@ -2096,3 +2096,17 @@ fn batched_loop_memory_exit_reports_all_completed_iterations() {
     assert_eq!(fresh.st.r[..15], reference.st.r[..15]);
     assert_eq!(fresh.st.cpsr(), reference.st.cpsr());
 }
+
+#[test]
+fn unconditional_forward_branch_reaches_its_label_in_the_same_block() {
+    // adds r0,#1; b skip; adds r0,#100; skip: adds r1,#1; svc 0
+    let code = thumb(&[0x3001, 0xe000, 0x3064, 0x3101, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 8, 3))
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1]), (1, 1));
+}

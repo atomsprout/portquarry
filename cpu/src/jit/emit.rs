@@ -27,9 +27,10 @@ const SHIFT_HIGH: u32 = 10;
 /// Number of instructions skipped by forward branches inside this block. Only used when the
 /// block has such branches, so ordinary blocks pay nothing for it.
 const RETIRED_ADJUST: u32 = 11;
-/// Guest r0-r5 live in these host registers for the whole generated block. They are loaded at
-/// entry and committed back to `State` at every exit.
-const CACHED_REGS: [u32; 6] = [12, 13, 14, 15, 16, 17];
+/// Guest r0-r7 live in these host registers for the whole generated block. They are loaded at
+/// entry and committed back to `State` at every exit. The last pair is callee-saved, so every
+/// block saves and restores it around its host stack frame.
+const CACHED_REGS: [u32; 8] = [12, 13, 14, 15, 16, 17, 21, 22];
 /// Per-call budget (instruction limit) and retired-instruction accumulator for blocks that
 /// keep a backward conditional branch inside the generated loop.
 const LOOP_LIMIT: u32 = 19;
@@ -183,6 +184,16 @@ pub(super) fn conditional_branch_target(pc: u32, i: &Inst, thumb: bool) -> Optio
     Some(ahead.wrapping_add(i.imm) & if thumb { !1 } else { !3 })
 }
 
+/// Guest target of an unconditional or conditional direct branch, or `None` for other
+/// instructions.
+pub(super) fn branch_target(pc: u32, i: &Inst, thumb: bool) -> Option<u32> {
+    if i.op == Op::B && i.cond == 14 {
+        let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
+        return Some(ahead.wrapping_add(i.imm) & if thumb { !1 } else { !3 });
+    }
+    conditional_branch_target(pc, i, thumb)
+}
+
 fn loads_pc(i: &Inst) -> bool {
     // A32 import stubs use precisely this unconditional word read.
     i.op == Op::Load && i.rd == 15 && i.rn < 15 && i.a == LS_WORD && i.cond == 14
@@ -212,7 +223,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         .iter()
         .enumerate()
         .map(|(index, &(pc, ref i))| {
-            conditional_branch_target(pc, i, thumb).and_then(|target| {
+            branch_target(pc, i, thumb).and_then(|target| {
                 ops[index + 1..]
                     .iter()
                     .position(|&(address, _)| address == target)
@@ -243,6 +254,14 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     if adjusted {
         mov32(&mut code, RETIRED_ADJUST, 0);
     }
+    if loop_chain {
+        code.push(0xd100_83ff); // sub sp, sp, #32
+        code.push(0xa900_53f3); // stp x19, x20, [sp]
+        code.push(0xa901_5bf5); // stp x21, x22, [sp, #16]
+    } else {
+        code.push(0xd100_43ff); // sub sp, sp, #16
+        code.push(0xa900_5bf5); // stp x21, x22, [sp]
+    }
     for (guest, host) in CACHED_REGS.iter().enumerate() {
         code.push(memory_word(
             0xb940_0000,
@@ -252,8 +271,6 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         ));
     }
     if loop_chain {
-        code.push(0xd100_43ff); // sub sp, sp, #16
-        code.push(0xa900_53f3); // stp x19, x20, [sp]
         code.push(reg3(0x2a00_0000, LOOP_LIMIT, ZERO, 2)); // mov w19, w2
         mov32(&mut code, LOOP_RETIRED, 0);
     }
@@ -290,15 +307,17 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         if let Some(target_index) = local_targets[index] {
             let skipped = target_index - index - 1;
             pending.store(&mut code);
-            let skip = if i.op == Op::Cbz {
+            let skip = if i.op == Op::B && i.cond == 14 {
+                None
+            } else if i.op == Op::Cbz {
                 let input = operand(&mut code, LEFT, i.rn, recent);
                 let skip = code.len();
                 code.push(0x3400_0000 | u32::from(i.a == 0) << 24 | input);
-                skip
+                Some(skip)
             } else {
                 let needed = condition_flags(i.cond);
                 let native = pending.native & needed == needed;
-                skip_predicated(&mut code, i.cond, native)
+                Some(skip_predicated(&mut code, i.cond, native))
             };
             if skipped != 0 {
                 arithmetic_imm(&mut code, RETIRED_ADJUST, RETIRED_ADJUST, skipped as u32, false, false);
@@ -306,8 +325,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             let branch = code.len();
             code.push(0x1400_0000); // b <target label>
             labels[target_index].push(branch);
-            let fallthrough = code.len();
-            fix_forward_branch(&mut code, skip, fallthrough);
+            if let Some(skip) = skip {
+                let fallthrough = code.len();
+                fix_forward_branch(&mut code, skip, fallthrough);
+            }
             pending = PendingFlags::default();
             recent = None;
             float_masks_loaded = false;
@@ -720,6 +741,8 @@ fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: boo
         mov32(code, STATE, retired);
     }
     code.push(reg3(0xaa00_0000 | 32 << 10, STATE, STATE, RESULT)); // orr x0, x0, x4, lsl #32
+    code.push(0xa940_5bf5); // ldp x21, x22, [sp]
+    code.push(0x9100_43ff); // add sp, sp, #16
     code.push(RET);
 }
 
@@ -1549,6 +1572,8 @@ fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
     }
     code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
     code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
+    code.push(0xa940_5bf5); // ldp x21, x22, [sp]
+    code.push(0x9100_43ff); // add sp, sp, #16
     code.push(RET);
 }
 
@@ -1568,7 +1593,8 @@ fn return_to_host_loop(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: boo
     code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
     code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
     code.push(0xa940_53f3); // ldp x19, x20, [sp]
-    code.push(0x9100_43ff); // add sp, sp, #16
+    code.push(0xa941_5bf5); // ldp x21, x22, [sp, #16]
+    code.push(0x9100_83ff); // add sp, sp, #32
     code.push(RET);
 }
 

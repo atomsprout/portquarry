@@ -285,7 +285,7 @@ impl Jit {
                 break;
             };
             let at = pc;
-            let branch_target = emit::conditional_branch_target(at, &inst, thumb);
+            let branch_target = emit::branch_target(at, &inst, thumb);
             ops.push((at, inst));
             pc = next;
             if emit::terminates(&inst) {
@@ -306,7 +306,7 @@ impl Jit {
         // Dropping a suffix can also remove the target of an earlier forward branch. Walk
         // backwards in that case until every local branch still has its label.
         while let Some(index) = ops.iter().enumerate().find_map(|(index, &(at, ref inst))| {
-            let target = emit::conditional_branch_target(at, inst, thumb)?;
+            let target = emit::branch_target(at, inst, thumb)?;
             (target > at
                 && index + 1 < ops.len()
                 && !ops[index + 1..].iter().any(|&(address, _)| address == target))
