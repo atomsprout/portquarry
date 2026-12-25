@@ -47,6 +47,15 @@ reason rules it out.
   multiply, MRC and simple loads. Same-run A/B against the preceding build:
   `interpreter-speed` +1.5% (3823-3824 to 3881-3883 M/s), `jit-wide-speed`
   +47% (4101-4102 to 6040 M/s).
+- Direct destinations also cover LDRD/LDM loads and SIMD writeback. A safe
+  last-result hint now reuses `RESULT` only when the produced value actually
+  lives there (cached destinations always read the cache register).
+- Cached register loads and exit flushes are limited to the registers that the
+  block actually references, using a per-opcode conservative usage mask.
+- Backward conditional loop headers can now be any earlier instruction in the
+  block, not only index 0. A one-time prefix is included in the initial
+  accumulator, prefix exits use the loop-frame return without adding it, and
+  exits inside the loop subtract the header offset and skipped count.
 - Random differential test: 200 conditional/unconditional forward-branch
   Thumb programs; 76 JIT unit tests pass.
 
@@ -73,9 +82,9 @@ directly where safe. Loads must still commit only after the guard succeeds;
 slow exits must see the old cached value. Combine with A as one code-generator
 refactor, but validate each family separately.
 
-Status: simple LDR/LDRB/LDRH, MRC, multiply, extend, bitfield and UBFX are done.
-Still open: LDRD/LDM/push-pop, SIMD structure results and any remaining
-specialised result paths.
+Status: simple LDR/LDRB/LDRH, MRC, multiply, extend, bitfield, UBFX, LDRD/LDM,
+push/pop loaded registers and SIMD writeback are done, plus safe recent-result
+reuse.
 
 ### C. Selective register-cache load/store
 
@@ -87,12 +96,19 @@ registers affordable. Need accurate operand scanning including LDM/STM lists,
 VFP/NEON bases, PC arithmetic and unusual encodings; keep tests for missed
 operands.
 
+Status: implemented with an opcode-by-opcode conservative mask; cached
+registers not referenced by the block are neither loaded nor flushed.
+
 ### D. Restore a correct last-result cache
 
 The previous `recent: Option<u8>` shortcut was hard-coded to w4 and was
 disabled for the cache work. Replace it with a real host-register mapping
 (cache register or RESULT per destination) so a dependent non-cached operand
 can reuse the value in its actual host register, not always RESULT.
+
+Status: implemented. Cached operands always read their cache register; a
+recent non-cached value returns `RESULT` only when the emitter actually left
+it there (MovReg from another host register clears the hint).
 
 ### E. Flag-store liveness at loop heads and joins
 
@@ -116,6 +132,11 @@ of each iteration.
   guard in the header. Current batching allows forward local branches inside
   the body, but the header must be the block start. Measure coverage before
   deciding whether the added complexity pays.
+
+Status: loop headers may now be any earlier instruction in the block,
+including after a one-time prefix; exits before/inside the header and skipped
+prefix instructions are accounted for. Still open: unconditional backward
+branches, and evidence for IT/predicated headers.
 
 ### G. Block linking / dispatcher round trips
 

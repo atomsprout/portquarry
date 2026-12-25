@@ -2110,3 +2110,26 @@ fn unconditional_forward_branch_reaches_its_label_in_the_same_block() {
     );
     assert_eq!((cpu.st.r[0], cpu.st.r[1]), (1, 1));
 }
+
+#[test]
+fn batched_loop_can_start_after_a_block_prefix() {
+    // movs r3,#0; loop: adds r2,#1; subs r0,#1; bne loop; adds r3,#1; svc 0
+    let code = thumb(&[0x2300, 0x3201, 0x3801, 0xd1fc, 0x3301, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    cpu.st.r[0] = 100;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE + 8, 301))
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[2], cpu.st.r[3]), (0, 100, 0));
+
+    let mut limited = machine(&code, true);
+    limited.st.r[0] = 1000;
+    let (mut jit, epoch, id) = compile_test_block(&mut limited);
+    assert_eq!(
+        jit.execute(&limited.mem, &mut limited.st, NO_STOP_ADDRESS, 256, epoch, id),
+        Some((CODE + 2, 256))
+    );
+    assert_eq!((limited.st.r[0], limited.st.r[2]), (915, 85));
+}

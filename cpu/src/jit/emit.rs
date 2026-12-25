@@ -232,13 +232,16 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         })
         .collect();
     let adjusted = local_targets.iter().any(Option::is_some);
-    // A conditional branch back to the block's first instruction can stay inside the
-    // generated loop for a bounded number of iterations instead of round-tripping through
-    // the Rust dispatcher after every iteration.
-    let loop_chain = ops
+    // A conditional branch back to an earlier instruction in this block can stay inside
+    // the generated loop for a bounded number of iterations. The prefix before that
+    // instruction executes once and is included in the initial retired accumulator.
+    let loop_target = ops
         .last()
         .and_then(|(pc, i)| conditional_branch_target(*pc, i, thumb))
-        .is_some_and(|target| target == ops[0].0);
+        .and_then(|target| ops.iter().position(|&(address, _)| address == target));
+    let loop_chain = loop_target.is_some();
+    let loop_entry_index = loop_target.unwrap_or(0);
+    let cached = cached_register_mask(ops);
     let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
     // still reuse the most recent value in w4 instead of reading it back from State.
@@ -263,6 +266,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         code.push(0xa900_5bf5); // stp x21, x22, [sp]
     }
     for (guest, host) in CACHED_REGS.iter().enumerate() {
+        if cached & (1 << guest) == 0 {
+            continue;
+        }
         code.push(memory_word(
             0xb940_0000,
             *host,
@@ -272,11 +278,12 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     }
     if loop_chain {
         code.push(reg3(0x2a00_0000, LOOP_LIMIT, ZERO, 2)); // mov w19, w2
-        mov32(&mut code, LOOP_RETIRED, 0);
+        mov32(&mut code, LOOP_RETIRED, loop_entry_index as u32);
     }
-    let loop_head = code.len();
+    let mut loop_head = code.len();
     for (index, &(pc, i)) in ops.iter().enumerate() {
-        if !labels[index].is_empty() {
+        let loop_entry = loop_chain && index == loop_entry_index;
+        if loop_entry || !labels[index].is_empty() {
             // Both paths into a label must agree on the host state. Flush the fallthrough
             // path's pending state and reload it on demand after the join.
             pending.store(&mut code);
@@ -286,6 +293,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             let here = code.len();
             for branch in labels[index].drain(..) {
                 fix_unconditional_branch(&mut code, branch, here);
+            }
+            if loop_entry {
+                loop_head = here;
             }
         }
         if i.op == Op::It {
@@ -345,14 +355,15 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     &i,
                     recent,
                     pending,
-                    index as u32 + 1,
-                    ops[0].0,
+                    (ops.len() - loop_entry_index) as u32,
+                    ops[loop_entry_index].0,
                     loop_head,
                     adjusted,
+                    cached,
                 );
                 break;
             }
-            emit_branch(&mut code, pc, &i, thumb, recent, pending, index as u32 + 1, adjusted);
+            emit_branch(&mut code, pc, &i, thumb, recent, pending, index as u32 + 1, adjusted, cached);
             break;
         }
         let conditional_flag_write = i.cond != 14 && writes_flags(&i);
@@ -410,7 +421,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             Op::MovReg => {
                 let value = operand(&mut code, RESULT, i.rm, recent);
                 store_reg(&mut code, value, i.rd);
-                recent = Some(i.rd);
+                recent = (value == RESULT).then_some(i.rd);
             }
             Op::Extend => {
                 emit_extend(&mut code, &i, recent);
@@ -484,7 +495,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 let (cross_page, slow_page) = memory_pointer(&mut code, base, 4, false);
                 code.push(memory_word(0xb940_0000, LEFT, ENTRY, 0));
                 pending.store(&mut code);
-                return_indirect(&mut code, LEFT, index as u32 + 1, adjusted);
+                return_indirect(&mut code, LEFT, index as u32 + 1, adjusted, cached);
                 // Keep guest Thumb state unchanged on the unretired access.
                 exits.push((pc, index as u32, cross_page, slow_page, pending, it));
             }
@@ -543,7 +554,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     debug_assert_eq!(index + 1, ops.len());
                     // PC is the last word, still in LEFT after SP writeback.
                     pending.store(&mut code);
-                    return_indirect(&mut code, LEFT, index as u32 + 1, adjusted);
+                    return_indirect(&mut code, LEFT, index as u32 + 1, adjusted, cached);
                 }
                 recent = None;
                 exits.push((pc, index as u32, cross_page, slow_page, pending, it));
@@ -598,7 +609,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     }
     if !ops.last().is_some_and(|(_, inst)| terminates(inst)) {
         pending.store(&mut code);
-        return_to_host(&mut code, end_pc, ops.len() as u32, adjusted);
+        return_to_host(&mut code, end_pc, ops.len() as u32, adjusted, cached);
     }
     for (pc, count, cross_page, slow_page, pending, it) in exits {
         let exit = code.len();
@@ -614,9 +625,14 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             store_flag_register(&mut code, offset_of!(State, it), LEFT);
         }
         if loop_chain {
-            return_to_host_loop(&mut code, pc, count, adjusted);
+            let (count, add_loop) = if count >= loop_entry_index as u32 {
+                (count - loop_entry_index as u32, true)
+            } else {
+                (count, false)
+            };
+            return_to_host_loop(&mut code, pc, count, adjusted, cached, add_loop);
         } else {
-            return_to_host(&mut code, pc, count, adjusted);
+            return_to_host(&mut code, pc, count, adjusted, cached);
         }
     }
     code
@@ -632,6 +648,7 @@ fn emit_loop_branch(
     start_pc: u32,
     loop_head: usize,
     adjusted: bool,
+    cached: u8,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     pending.store(code);
@@ -658,12 +675,12 @@ fn emit_loop_branch(
     code.push(0x5400_0000 | 2); // b.hs <loop head>
     fix_branch(code, again, loop_head);
     // The per-call budget is exhausted after a taken iteration.
-    return_to_host_loop(code, start_pc, 0, adjusted);
+    return_to_host_loop(code, start_pc, 0, adjusted, cached, true);
 
     let fallthrough = code.len();
     fix_forward_branch(code, skip, fallthrough);
     // Branch not taken: the current iteration also retires the branch itself.
-    return_to_host_loop(code, next, retired, adjusted);
+    return_to_host_loop(code, next, retired, adjusted, cached, true);
 }
 
 fn emit_branch(
@@ -675,6 +692,7 @@ fn emit_branch(
     pending: PendingFlags,
     retired: u32,
     adjusted: bool,
+    cached: u8,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
@@ -702,7 +720,7 @@ fn emit_branch(
         store_reg(code, ENTRY, 14);
     }
     if let Some(target) = target {
-        return_indirect(code, target, retired, adjusted);
+        return_indirect(code, target, retired, adjusted, cached);
     } else {
         let switches_mode = i.op == Op::BlxImm;
         let target_thumb = thumb ^ switches_mode;
@@ -722,17 +740,17 @@ fn emit_branch(
             ahead
         };
         let target = base.wrapping_add(i.imm) & if target_thumb { !1 } else { !3 };
-        return_to_host(code, target, retired, adjusted);
+        return_to_host(code, target, retired, adjusted, cached);
     }
     if let Some(skip) = skip {
         let fallthrough = code.len();
         fix_forward_branch(code, skip, fallthrough);
-        return_to_host(code, next, retired, adjusted);
+        return_to_host(code, next, retired, adjusted, cached);
     }
 }
 
-fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: bool) {
-    store_cached_registers(code);
+fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: bool, cached: u8) {
+    store_cached_registers(code, cached);
     code.push(0x5300_0000 | target << 5 | RIGHT); // ubfx w3, target, #0, #1
     store_flag_register(code, offset_of!(State, thumb), RIGHT);
     mov32(code, OFFSET, 3);
@@ -1223,10 +1241,12 @@ fn emit_dual(
         code.push(memory_word(0xb900_0000, low, ENTRY, 0));
         code.push(memory_word(0xb900_0000, high, ENTRY, 4));
     } else {
-        code.push(memory_word(0xb940_0000, RIGHT, ENTRY, 0));
-        code.push(memory_word(0xb940_0000, SHIFTED, ENTRY, 4));
-        store_reg(code, RIGHT, i.rd);
-        store_reg(code, SHIFTED, i.rs);
+        let low = cached_result(i.rd);
+        let high = cached_result(i.rs);
+        code.push(memory_word(0xb940_0000, low, ENTRY, 0));
+        code.push(memory_word(0xb940_0000, high, ENTRY, 4));
+        store_reg(code, low, i.rd);
+        store_reg(code, high, i.rs);
     }
     if i.f & F_WBACK != 0 && (i.f & F_REG != 0 || i.imm != 0) {
         store_reg(code, moved, i.rn);
@@ -1375,13 +1395,15 @@ fn emit_structure(code: &mut Vec<u32>, word: u32, recent: Option<u8>) -> (Option
     match rm {
         15 => {}
         13 => {
-            arithmetic_imm(code, RESULT, base, size, false, false);
-            store_reg(code, RESULT, rn);
+            let destination = cached_result(rn);
+            arithmetic_imm(code, destination, base, size, false, false);
+            store_reg(code, destination, rn);
         }
         rm => {
             let increment = operand(code, RIGHT, rm, recent);
-            code.push(reg3(0x0b00_0000, RESULT, base, increment)); // add w4, base, increment
-            store_reg(code, RESULT, rn);
+            let destination = cached_result(rn);
+            code.push(reg3(0x0b00_0000, destination, base, increment)); // add, base, increment
+            store_reg(code, destination, rn);
         }
     }
     guard
@@ -1427,11 +1449,12 @@ fn emit_multiple(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) -> (Option<u
         if write {
             let value = operand(code, LEFT, guest, recent);
             code.push(memory_word(0xb900_0000, value, ENTRY, offset));
-        } else {
+        } else if guest == 15 {
             code.push(memory_word(0xb940_0000, LEFT, ENTRY, offset));
-            if guest != 15 {
-                store_reg(code, LEFT, guest);
-            }
+        } else {
+            let destination = cached_result(guest);
+            code.push(memory_word(0xb940_0000, destination, ENTRY, offset));
+            store_reg(code, destination, guest);
         }
         offset += 4;
     }
@@ -1460,9 +1483,106 @@ fn cached_result(guest: u8) -> u32 {
     }
 }
 
-fn operand(code: &mut Vec<u32>, host: u32, guest: u8, _recent: Option<u8>) -> u32 {
+/// Conservative set of cached guest registers referenced by this block. Unused
+/// fields in a decoded instruction are not guessed at: each opcode lists only
+/// the GPR fields its emitter reads or writes.
+fn cached_register_mask(ops: &[(u32, Inst)]) -> u8 {
+    let mut mask = 0u8;
+    let mut add = |register: u8| {
+        if usize::from(register) < CACHED_REGS.len() {
+            mask |= 1 << register;
+        }
+    };
+    for (_, i) in ops {
+        match i.op {
+            Op::Nop
+            | Op::B
+            | Op::Bl
+            | Op::BlxImm
+            | Op::NeonFloat
+            | Op::NeonLogic
+            | Op::VfpFlags => {}
+            Op::Bx | Op::BlxReg => add(i.rm),
+            Op::Cbz => add(i.rn),
+            Op::Mul => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+            }
+            Op::Mla => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+                add(i.rs);
+            }
+            Op::Adr | Op::Mrc => add(i.rd),
+            Op::MovReg => {
+                add(i.rd);
+                add(i.rm);
+            }
+            Op::Extend => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+            }
+            Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => add(i.rd),
+            Op::AddReg | Op::Bfi | Op::Bfc | Op::Ubfx => {
+                add(i.rd);
+                add(i.rn);
+                if i.op == Op::AddReg {
+                    add(i.rm);
+                }
+            }
+            Op::CmpReg => {
+                add(i.rn);
+                add(i.rm);
+            }
+            Op::Dp => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+                add(i.rs);
+            }
+            Op::AddImm | Op::SubImm | Op::AddImmFlags | Op::SubImmFlags | Op::CmpImm => {
+                add(i.rd);
+                add(i.rn);
+            }
+            Op::LoadWord | Op::StoreWord | Op::Load | Op::Store => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+            }
+            Op::Ldrd | Op::Strd => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+                add(i.rs);
+            }
+            Op::Ldm | Op::Stm => {
+                add(i.rn);
+                let mut list = i.imm & 0xff;
+                while list != 0 {
+                    add(list.trailing_zeros() as u8);
+                    list &= list - 1;
+                }
+            }
+            Op::Simd => {
+                add(((i.imm >> 16) & 15) as u8);
+                add((i.imm & 15) as u8);
+            }
+            Op::VfpMemory => add(i.rn),
+            _ => {}
+        }
+    }
+    mask
+}
+
+fn operand(code: &mut Vec<u32>, host: u32, guest: u8, recent: Option<u8>) -> u32 {
     if usize::from(guest) < CACHED_REGS.len() {
         return CACHED_REGS[usize::from(guest)];
+    }
+    if recent == Some(guest) {
+        return RESULT;
     }
     code.push(memory_word(
         0xb940_0000,
@@ -1580,8 +1700,8 @@ fn fix_unconditional_branch(code: &mut [u32], branch: usize, target: usize) {
     code[branch] |= distance as u32;
 }
 
-fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
-    store_cached_registers(code);
+fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool, cached: u8) {
+    store_cached_registers(code, cached);
     if adjusted {
         retired_count(code, retired);
         code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
@@ -1600,13 +1720,22 @@ fn retired_count(code: &mut Vec<u32>, retired: u32) {
     code.push(reg3(0x4b00_0000, ENTRY, ENTRY, RETIRED_ADJUST)); // sub w6, w6, w11
 }
 
-fn return_to_host_loop(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
-    store_cached_registers(code);
+fn return_to_host_loop(
+    code: &mut Vec<u32>,
+    pc: u32,
+    retired: u32,
+    adjusted: bool,
+    cached: u8,
+    add_loop: bool,
+) {
+    store_cached_registers(code, cached);
     mov32(code, ENTRY, retired);
     if adjusted {
         code.push(reg3(0x4b00_0000, ENTRY, ENTRY, RETIRED_ADJUST)); // sub w6, w6, w11
     }
-    code.push(reg3(0x0b00_0000, ENTRY, ENTRY, LOOP_RETIRED)); // add w6, w6, w20
+    if add_loop {
+        code.push(reg3(0x0b00_0000, ENTRY, ENTRY, LOOP_RETIRED)); // add w6, w6, w20
+    }
     code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
     code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
     code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
@@ -1616,8 +1745,11 @@ fn return_to_host_loop(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: boo
     code.push(RET);
 }
 
-fn store_cached_registers(code: &mut Vec<u32>) {
+fn store_cached_registers(code: &mut Vec<u32>, cached: u8) {
     for (guest, host) in CACHED_REGS.iter().enumerate() {
+        if cached & (1 << guest) == 0 {
+            continue;
+        }
         code.push(memory_word(
             0xb900_0000,
             *host,
