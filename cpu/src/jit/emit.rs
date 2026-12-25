@@ -39,7 +39,7 @@ const LOOP_RETIRED: u32 = 20;
 /// A single JIT call may keep iterating a hot backward branch until this many instructions
 /// have retired. Small budgeted runs keep their old one-pass behavior.
 pub(super) const LOOP_BATCH_MIN: u64 = 256;
-pub(super) const LOOP_BATCH_MAX: u64 = 16_384;
+pub(super) const LOOP_BATCH_MAX: u64 = 65_536;
 const ZERO: u32 = 31;
 const RET: u32 = 0xd65f_03c0;
 

@@ -173,6 +173,10 @@ reason rules it out.
   touching cached GPRs. `Simd`/`VfpMemory` are treated as possible fault
   points for preserving later cached destinations. The existing benchmarks
   contain no SIMD and stayed unchanged; 84 JIT unit tests pass.
+- Loop batch budget rises from 16,384 to 65,536 retired instructions per
+  host return. Same-runner A/B: `interpreter-speed` 4023.0-4024.0 to
+  4031.3-4031.7 M/s (+0.2%), `jit-wide-speed` 7262.8-7265.9 to 7288.1-7290.4
+  M/s (+0.35%); call-heavy unchanged. 84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 

@@ -181,6 +181,10 @@ The same masks now cover contiguous SIMD structure base/index/writeback operands
 NEON/VFP logical/flag operations as GPR-cache-neutral (with SIMD and VFP memory treated as
 fault points). The existing benchmarks do not contain SIMD, so their timings stayed unchanged.
 
+The loop batch budget was raised from 16,384 to 65,536 retired instructions per host return.
+Same-runner A/B: `interpreter-speed` 4023.0-4024.0 to 4031.3-4031.7 M/s (+0.2%) and
+`jit-wide-speed` 7262.8-7265.9 to 7288.1-7290.4 M/s (+0.35%); call-heavy stayed flat.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
