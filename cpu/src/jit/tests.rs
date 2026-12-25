@@ -893,6 +893,32 @@ fn a_forward_branch_exit_keeps_the_retired_prefix_precise() {
 }
 
 #[test]
+fn forward_thumb_cbz_branches_stay_in_the_jit_block() {
+    for (encoding, cbz) in [(0xb100, true), (0xb900, false)] {
+        // cbz/cbnz r0, over the next instruction; adds r2,#1; adds r2,#2; svc 0
+        let mut cpu = machine(&thumb(&[encoding, 0x3201, 0x3202, 0xdf00]), true);
+        for _ in 0..WARM_RUNS {
+            cpu.st.r[0] = 0;
+            cpu.st.r[2] = 10;
+            assert_eq!(
+                run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+                (Stop::Svc, if cbz { 3 } else { 4 })
+            );
+            assert_eq!(cpu.st.r[2], if cbz { 12 } else { 13 });
+        }
+        assert!(cpu.jit_active());
+
+        cpu.st.r[0] = 1;
+        cpu.st.r[2] = 10;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, if cbz { 4 } else { 3 })
+        );
+        assert_eq!(cpu.st.r[2], if cbz { 13 } else { 12 });
+    }
+}
+
+#[test]
 fn compiled_link_and_exchange_preserve_pc_alignment_and_old_lr() {
     for (encoding, link) in [(0xe12f_ff1e, false), (0xe12f_ff3e, true)] {
         // mov r0,#1; add r0,r0,#2; bx/blx lr; svc 0; [pad; thumb svc 0].
