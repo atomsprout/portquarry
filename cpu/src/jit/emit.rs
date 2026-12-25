@@ -1988,6 +1988,15 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             writes |= cached_bit(i.rd);
         }
         Op::StoreWord => reads |= cached_bit(i.rd) | cached_bit(i.rn) | cached_bit(i.rm),
+        Op::Dp => {
+            reads |= cached_bit(i.rn) | cached_bit(i.rm);
+            if i.k == K_SHIFT_REG {
+                reads |= cached_bit(i.rs);
+            }
+            if !matches!(i.a, DP_TST | DP_TEQ | DP_CMP | DP_CMN) {
+                writes |= cached_bit(i.rd);
+            }
+        }
         _ => return None,
     }
     Some((reads, writes))

@@ -19,7 +19,9 @@ reason rules it out.
   before the frame change below versus multi-G/s for batched loops. The
   `jit-readonly-speed` benchmark adds read-only cached-register operands to
   measure exit-flush cost, and `jit-writeonly-speed` defines cached
-  destinations before reading them to measure prologue-load pruning.
+  destinations before reading them to measure prologue-load pruning. The
+  `jit-dp-speed` benchmark uses generic shifted-operand data processing
+  instructions across three blocks per iteration.
 - Use the existing `PQ_JIT_PROFILE` counters (`probes`, `calls`, `partial`,
   `retired`, compilations, compile time, resets) but make a low-volume,
   always-available or opt-in summary that can be read during an unlock drag.
@@ -153,6 +155,10 @@ reason rules it out.
   (+11.9% mean); `interpreter-speed`, `jit-wide-speed`, `jit-call-speed` and
   `jit-writeonly-speed` stayed within their normal runner/process noise.
   84 JIT unit tests pass.
+- Cache read/write masks now also cover generic `Op::Dp` shifted-operand data
+  processing (with MOV/compare/test destination and shift-register read rules).
+  Same-runner A/B: `jit-dp-speed` 529.9-530.4 to 568.1-568.5 M/s (+7.2% mean);
+  the other four benchmarks stayed unchanged and 84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 

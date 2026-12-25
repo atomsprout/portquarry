@@ -167,6 +167,11 @@ flush. Same-runner A/B: `jit-readonly-speed` 1030.8-1032.3 to 1152.6-1155.4 M in
 (+11.9% mean); the loop/call benchmarks and the noisy new `jit-writeonly-speed` stayed within
 noise.
 
+Extending the read/write masks to generic `Op::Dp` shifted-operand instructions made a new
+call-heavy `jit-dp-speed` benchmark (three blocks per iteration, read-only r6/r7/r8 sources)
+go from 529.9-530.4 to 568.1-568.5 M instructions/s (+7.2% mean), with the other four
+benchmarks unchanged.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
