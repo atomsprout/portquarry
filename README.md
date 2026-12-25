@@ -61,7 +61,7 @@ Safari loaded `example.com` on both devices. Open **Safari** from the gear menu,
 
 ## Performance
 
-- **iOS and iPadOS** use the interpreter on a normal launch. Development-signed builds can use optional JIT through a debugger. On devices that need a JIT script, use **Enable JIT with StikDebug** in PortQuarry’s settings. **JIT** appears next to the frame rate once the visible guest executes compiled code. [iOS JIT setup](docs/interpreter.md#arm64-jit)
+- **iOS and iPadOS** use the interpreter on a normal launch. Development-signed builds can use optional JIT through a debugger. On devices that need a JIT script, use **Enable JIT with StikDebug** in PortQuarry’s settings. Inside [Gnoix](https://github.com/oilycn/Gnoix)’s container, Gnoix’s built-in JIT is used when it is enabled for PortQuarry; it mounts its developer disk image automatically and needs no StikDebug setup. **JIT** appears next to the frame rate once the visible guest executes compiled code. [iOS JIT setup](docs/interpreter.md#arm64-jit)
 - **Android** enables JIT by default in the arm64 APK. The interpreter handles the remaining instructions.
 
 On iPhone 14, *Fruit Ninja: Puss in Boots* averaged about 25 FPS with the interpreter and 60 FPS with JIT over matched 3.52-second gameplay samples. [JIT test conditions](docs/compatibility.md#iphone-14-jit-comparison)

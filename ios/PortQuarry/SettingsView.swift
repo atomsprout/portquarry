@@ -145,9 +145,9 @@ struct SettingsView: View {
             } footer: {
                 Text("On: system apps use the original iOS window server. Off: system apps use bitmap rendering. The app does not switch automatically; turn this off if a page looks wrong.")
             }
-            if jit.showsStikDebug {
+            if jit.showsJITPanel {
                 Section {
-                    Button(jit.actionTitle) { jit.enableWithStikDebug() }
+                    Button(jit.actionTitle) { jit.requestJIT() }
                         .disabled(!jit.canRequest)
                     if let log = jit.diagnosticsLog {
                         CompatibleShareLink(item: log) { Label("Share JIT Log…", systemImage: "square.and.arrow.up") }
