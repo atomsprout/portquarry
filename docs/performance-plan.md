@@ -150,6 +150,11 @@ The call-heavy `jit-call-speed` benchmark runs three three-instruction blocks pe
 non-loop blocks, only used pairs for r6+) raised it from 711-751 to 816-817 M instructions/s
 (+11.6% mean) in a same-runner A/B, while the loop benchmarks stayed unchanged.
 
+The CPU cache lookup already proves a block handle's epoch before `run_cached_jit` dispatches
+it. Splitting the cached executor from the checked test entry removed the duplicate per-block
+epoch branch: `jit-call-speed` measured 564.8-565.0 to 597.7-598.1 M instructions/s (+5.8%
+mean), `jit-wide-speed` 7245-7246 to 7262-7265 (+0.2%), and `interpreter-speed` stayed flat.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 83 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed

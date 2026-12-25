@@ -199,6 +199,7 @@ impl Jit {
         self.disabled = true;
     }
 
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn execute(
         &mut self,
@@ -209,11 +210,26 @@ impl Jit {
         epoch: u64,
         handle: u32,
     ) -> Option<(u32, u64)> {
-        if PROFILE {
-            self.profile.probes += 1;
-        }
         if self.epoch != epoch {
             return None;
+        }
+        self.execute_cached(mem, state, until, budget, handle)
+    }
+
+    /// Execute a block whose handle was validated against the current code epoch
+    /// by the CPU cache lookup. `run_cached_jit` only passes handles that passed
+    /// that check; ordinary callers should use `execute`.
+    #[inline(always)]
+    pub(crate) fn execute_cached(
+        &mut self,
+        mem: &Memory,
+        state: &mut State,
+        until: u32,
+        budget: u64,
+        handle: u32,
+    ) -> Option<(u32, u64)> {
+        if PROFILE {
+            self.profile.probes += 1;
         }
         let block = *self.blocks.get((handle - FIRST_BLOCK) as usize)?;
         if budget < block.instructions || (state.r[15]..block.end).contains(&until) {

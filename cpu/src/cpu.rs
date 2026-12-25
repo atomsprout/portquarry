@@ -945,7 +945,7 @@ impl Cpu {
                     self.cache[index].key = key | (entry_key & CACHE_ENDS_BLOCK) | tier << CACHE_TAG_BITS;
                 }
                 if tier >= FIRST_BLOCK && !self.stop_requested.load(Relaxed) {
-                    let retired = self.run_cached_jit(tier, code_epoch, left, until);
+                    let retired = self.run_cached_jit(tier, left, until);
                     if retired != 0 {
                         left -= retired;
                         block_entry = true;
@@ -988,9 +988,11 @@ impl Cpu {
 
     #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
     #[inline]
-    fn run_cached_jit(&mut self, mut tier: u32, mut epoch: u64, mut left: u64, until: u32) -> u64 {
+    fn run_cached_jit(&mut self, mut tier: u32, mut left: u64, until: u32) -> u64 {
         let budget = left;
-        while let Some((next, retired)) = self.jit.execute(&self.mem, &mut self.st, until, left, epoch, tier) {
+        while let Some((next, retired)) =
+            self.jit.execute_cached(&self.mem, &mut self.st, until, left, tier)
+        {
             self.npc = next;
             self.st.r[15] = next;
             self.in_it = false;
@@ -1001,7 +1003,7 @@ impl Cpu {
 
             // A published block cannot contain a marked address, and a new mark changes the
             // code epoch. A current block can therefore run without another breakpoint probe.
-            epoch = self.mem.code_epoch();
+            let epoch = self.mem.code_epoch();
             let index = (next >> 1) as usize & ((1 << CACHE_BITS) - 1);
             let cached = unsafe { self.cache.get_unchecked(index) };
             tier = (cached.key & !CACHE_ENDS_BLOCK) >> CACHE_TAG_BITS;
