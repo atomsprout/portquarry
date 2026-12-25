@@ -124,6 +124,21 @@ results, not phone measurements:
 | `interpreter-speed-flags`: flag-setting register arithmetic and moves | 465.6 M instructions/s | 565.9 M instructions/s | +21.5% |
 | `interpreter-speed-logic`: flag-setting logic and immediate shifts | 311.4 M instructions/s | 378.8 M instructions/s | +21.6% |
 
+A same-runner A/B build of `drag-benchmark` on an Intel Mac with JIT off gave these second-round
+(warm) times, in host CPU time per guest frame:
+
+| Drag | Before | After | Time reduction |
+| --- | ---: | ---: | ---: |
+| Home | 18.14 ms | 17.97 ms | +0.9% |
+| Settings | 29.16 ms | 26.11 ms | +10.5% |
+
+Each run started from a fresh guest data volume; the first (cold) round was left out because
+the host's first run was clearly slower for both builds. The warm round ran the baseline first,
+so the Settings gain may include a small order effect. The A/B was on Intel macOS, not on an
+iPhone. In the Settings profile, `LoadWord` (12.8%), `Generic` (8.4%), `Data` (8.0%) and `MovReg`
+(7.9%) remain the largest individual actions; the action counts also show that the new
+flag-register handlers only run for about 0.4% of the Settings instructions.
+
 The CPU tests pass, including 999 generated Thumb programs comparing whole runs with single
 steps, and the crate checks for `aarch64-apple-ios` with and without the JIT feature. There is no
 iPhone measurement of this change yet.
