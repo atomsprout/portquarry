@@ -1239,30 +1239,61 @@ fn supports_extend(i: &Inst) -> bool {
         && i.b <= 24
         && i.b.is_multiple_of(8)
         && (matches!(i.a, EXT_SXTH | EXT_UXTH | EXT_SXTB | EXT_UXTB)
-            || matches!(i.a, EXT_UXTB16 | EXT_SXTB16) && i.rn == 15)
+            || matches!(i.a, EXT_UXTB16 | EXT_SXTB16))
 }
 
 fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     let source = operand(code, LEFT, i.rm, recent);
     let destination = cached_result(i.rd);
     let rotate = u32::from(i.b);
-    if i.rn == 15 && matches!(i.a, EXT_UXTB16 | EXT_SXTB16) {
+    if matches!(i.a, EXT_UXTB16 | EXT_SXTB16) {
+        let signed = i.a == EXT_SXTB16;
         let source = if rotate == 0 {
             source
         } else {
             code.push(reg3(0x1380_0000 | rotate << 10, LEFT, source, source)); // ror
             LEFT
         };
-        if i.a == EXT_UXTB16 {
-            code.push(0x1200_9c00 | source << 5 | destination); // and wD, source, #0x00ff00ff
-        } else {
-            code.push(0x1300_0000 | 7 << 10 | source << 5 | destination); // sxtb low
-            code.push(0x5300_0000 | 15 << 10 | destination << 5 | destination); // uxth low
-            code.push(0x1300_0000 | 16 << 16 | 23 << 10 | source << 5 | SHIFTED); // sbfx high byte
-            code.push(0x5300_0000 | 16 << 16 | 15 << 10 | SHIFTED << 5 | SHIFTED); // lsl #16
-            code.push(reg3(0x2a00_0000, destination, destination, SHIFTED)); // orr
+        if i.rn == 15 {
+            if !signed {
+                code.push(0x1200_9c00 | source << 5 | destination); // and wD, source, #0x00ff00ff
+            } else {
+                let source = if source == destination {
+                    code.push(reg3(0x2a00_0000, LEFT, ZERO, source));
+                    LEFT
+                } else {
+                    source
+                };
+                code.push(0x1300_0000 | 7 << 10 | source << 5 | destination); // sxtb low
+                code.push(0x5300_0000 | 15 << 10 | destination << 5 | destination); // uxth low
+                code.push(0x1300_0000 | 16 << 16 | 23 << 10 | source << 5 | SHIFTED); // sbfx high byte
+                code.push(0x5300_0000 | 16 << 16 | 15 << 10 | SHIFTED << 5 | SHIFTED); // lsl #16
+                code.push(reg3(0x2a00_0000, destination, destination, SHIFTED)); // orr
+            }
+            store_reg(code, destination, i.rd);
+            return;
         }
-        store_reg(code, destination, i.rd);
+        let source = if source == RESULT {
+            code.push(reg3(0x2a00_0000, LEFT, ZERO, RESULT));
+            LEFT
+        } else {
+            source
+        };
+        let mut addend = operand(code, RIGHT, i.rn, recent);
+        if addend == RESULT {
+            code.push(reg3(0xaa00_0000, ADDRESS, ZERO, addend));
+            addend = ADDRESS;
+        }
+        let low_op = if signed { 0x1300_0000 } else { 0x5300_0000 };
+        code.push(low_op | 7 << 10 | source << 5 | RESULT); // sxtb/ubfx low byte
+        code.push(reg3(0x0b00_0000, RESULT, RESULT, addend)); // add low
+        code.push(0x5300_0000 | 15 << 10 | RESULT << 5 | RESULT);
+        code.push(0x5300_0000 | 16 << 16 | 31 << 10 | addend << 5 | SHIFTED); // lsr addend,#16
+        code.push(low_op | 16 << 16 | 23 << 10 | source << 5 | SHIFT_HIGH);
+        code.push(reg3(0x0b00_0000, SHIFTED, SHIFTED, SHIFT_HIGH));
+        code.push(0x5300_0000 | 16 << 16 | 15 << 10 | SHIFTED << 5 | SHIFTED);
+        code.push(reg3(0x2a00_0000, RESULT, RESULT, SHIFTED));
+        store_reg(code, RESULT, i.rd);
         return;
     }
     let (width, signed) = match i.a {

@@ -2436,3 +2436,33 @@ fn compiled_clrex_clears_the_exclusive_monitor() {
     assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     assert!(!candidate.st.excl_valid);
 }
+
+#[test]
+fn compiled_extend_byte16_addend_matches_interpreter() {
+    // sxtb16 r2,r0,r3,ror #8; uxtb16 r4,r1,r5,ror #16; mov r7,r2; svc
+    let bytes = arm(&[0xe683_2470, 0xe6c5_4870, 0xe1a0_7002, 0xef00_0000]);
+    for (value, addend) in [
+        (0x80ff_7f01u32, 0x1234_abcd),
+        (0x8080_8080, 0xffff_ffff),
+        (0x0000_0000, 0x0001_ffff),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = value;
+            cpu.st.r[1] = value;
+            cpu.st.r[3] = addend;
+            cpu.st.r[5] = addend;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
