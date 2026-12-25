@@ -102,10 +102,10 @@ The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps,
 | Stages 2 and 3 | about 6 to 7 ms |
 | Stage 4 | unchanged, with 20 to 30 ms less delay |
 
-## Update after 0.9.3: direct dispatch and fused branches
+## Direct dispatch and fused branches
 
 The block interpreter used to call every decoded handler through a function pointer. The
-`perf/iphone13pro` branch instead stores a one-byte `Action` in each decoded instruction, and the
+interpreter now stores a one-byte `Action` in each decoded instruction, and the
 run loop executes it through one switch. The decoded record fell from 40 to 28 bytes and an
 indirect call per interpreted instruction disappeared. Flag-setting immediate and register forms
 of `movs`, `adds` and `subs` also fuse with the conditional branch after them. Their dedicated
