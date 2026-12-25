@@ -114,14 +114,23 @@ limit rises from 16 to 32.
 
 On an ARM64 Linux host, alternating the baseline and optimized builds on the same runner gave:
 
-| JIT loop | Baseline | Optimized | Change |
+| JIT loop | Baseline | Forward branches | + r0-r5 cache and loop batching |
 | --- | ---: | ---: | ---: |
-| `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | +24.4% |
-| `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | +2.4% |
+| `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | 2445 M instructions/s |
+| `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | 4374 M instructions/s |
 
-These are ARM64 host measurements, not iPhone 13 Pro measurements. The 72 JIT unit tests on that
-host pass, including the taken/skipped branch budget cases and a memory-guard exit after a taken
-local branch. `cpu/tests/jit_random.rs` also compares 200 generated forward-branch Thumb programs
+The last column comes from a later ARM64 runner run after the follow-up cache/loop change, and is
+not an alternating same-run A/B against the earlier column. It shows the relative magnitude, not
+a controlled percentage for a phone. Guest r0-r5 now stay in host registers for a whole generated
+block, and a backward conditional loop branch re-enters the generated loop for a bounded batch (up
+to 16,384 instructions) instead of returning to the Rust dispatcher every iteration. Exact retired counts include skipped
+instructions, earlier loop iterations and memory-guard exits; the budget is checked at loop
+headers so a batch never overshoots.
+
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 75 JIT unit tests on that
+host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
+local branch, batched-loop skip accounting, and a batched loop faulting after many completed
+iterations. `cpu/tests/jit_random.rs` also compares 200 generated forward-branch Thumb programs
 run by the JIT with the reference interpreter, including nested forward branches whose targets
 were not decoded into the block. The changes affect all JIT-compiled guest code; there are no
 app-specific or Settings-specific cases.

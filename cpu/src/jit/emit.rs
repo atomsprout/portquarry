@@ -27,6 +27,17 @@ const SHIFT_HIGH: u32 = 10;
 /// Number of instructions skipped by forward branches inside this block. Only used when the
 /// block has such branches, so ordinary blocks pay nothing for it.
 const RETIRED_ADJUST: u32 = 11;
+/// Guest r0-r5 live in these host registers for the whole generated block. They are loaded at
+/// entry and committed back to `State` at every exit.
+const CACHED_REGS: [u32; 6] = [12, 13, 14, 15, 16, 17];
+/// Per-call budget (instruction limit) and retired-instruction accumulator for blocks that
+/// keep a backward conditional branch inside the generated loop.
+const LOOP_LIMIT: u32 = 19;
+const LOOP_RETIRED: u32 = 20;
+/// A single JIT call may keep iterating a hot backward branch until this many instructions
+/// have retired. Small budgeted runs keep their old one-pass behavior.
+pub(super) const LOOP_BATCH_MIN: u64 = 256;
+pub(super) const LOOP_BATCH_MAX: u64 = 16_384;
 const ZERO: u32 = 31;
 const RET: u32 = 0xd65f_03c0;
 
@@ -185,8 +196,9 @@ fn pops_pc(i: &Inst) -> bool {
         && i.imm & 0x8000 != 0 && i.imm & !0x9fff == 0
 }
 
-/// x0 receives `State`, x1 the guest page table. The return value packs the next
-/// guest PC in its upper half and the number of retired instructions in its lower half.
+/// x0 receives `State`, x1 the guest page table, x2 the per-call budget for loop blocks.
+/// The return value packs the next guest PC in its upper half and the number of retired
+/// instructions in its lower half.
 /// On a rejected memory access the interpreter resumes at that instruction, with all
 /// preceding work committed. The caller keeps all covered code pages executable and
 /// immutable for the duration of the block, excludes Thumb IT and Thumb predication,
@@ -209,6 +221,13 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         })
         .collect();
     let adjusted = local_targets.iter().any(Option::is_some);
+    // A conditional branch back to the block's first instruction can stay inside the
+    // generated loop for a bounded number of iterations instead of round-tripping through
+    // the Rust dispatcher after every iteration.
+    let loop_chain = ops
+        .last()
+        .and_then(|(pc, i)| conditional_branch_target(*pc, i, thumb))
+        .is_some_and(|target| target == ops[0].0);
     let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
     // still reuse the most recent value in w4 instead of reading it back from State.
@@ -224,6 +243,21 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     if adjusted {
         mov32(&mut code, RETIRED_ADJUST, 0);
     }
+    for (guest, host) in CACHED_REGS.iter().enumerate() {
+        code.push(memory_word(
+            0xb940_0000,
+            *host,
+            STATE,
+            offset_of!(State, r) + 4 * guest,
+        ));
+    }
+    if loop_chain {
+        code.push(0xd100_43ff); // sub sp, sp, #16
+        code.push(0xa900_53f3); // stp x19, x20, [sp]
+        code.push(reg3(0x2a00_0000, LOOP_LIMIT, ZERO, 2)); // mov w19, w2
+        mov32(&mut code, LOOP_RETIRED, 0);
+    }
+    let loop_head = code.len();
     for (index, &(pc, i)) in ops.iter().enumerate() {
         if !labels[index].is_empty() {
             // Both paths into a label must agree on the host state. Flush the fallthrough
@@ -283,6 +317,20 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         let pop_pc = pops_pc(&i);
         if terminates(&i) && !loads_pc(&i) && !pop_pc {
             debug_assert_eq!(index + 1, ops.len());
+            if loop_chain {
+                emit_loop_branch(
+                    &mut code,
+                    pc,
+                    &i,
+                    recent,
+                    pending,
+                    index as u32 + 1,
+                    ops[0].0,
+                    loop_head,
+                    adjusted,
+                );
+                break;
+            }
             emit_branch(&mut code, pc, &i, thumb, recent, pending, index as u32 + 1, adjusted);
             break;
         }
@@ -336,8 +384,8 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 recent = Some(i.rd);
             }
             Op::MovReg => {
-                operand(&mut code, RESULT, i.rm, recent);
-                store_reg(&mut code, RESULT, i.rd);
+                let value = operand(&mut code, RESULT, i.rm, recent);
+                store_reg(&mut code, value, i.rd);
                 recent = Some(i.rd);
             }
             Op::Extend => {
@@ -358,9 +406,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 }
             }
             Op::Movt => {
-                operand(&mut code, RESULT, i.rd, recent);
-                code.push(0x72a0_0000 | i.imm << 5 | RESULT); // movk w4, imm, lsl #16
-                store_reg(&mut code, RESULT, i.rd);
+                let value = operand(&mut code, RESULT, i.rd, recent);
+                code.push(0x72a0_0000 | i.imm << 5 | value); // movk w_value, imm, lsl #16
+                store_reg(&mut code, value, i.rd);
                 recent = Some(i.rd);
             }
             Op::AddReg | Op::CmpReg => {
@@ -539,9 +587,57 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             mov32(&mut code, LEFT, u32::from(it));
             store_flag_register(&mut code, offset_of!(State, it), LEFT);
         }
-        return_to_host(&mut code, pc, count, adjusted);
+        if loop_chain {
+            return_to_host_loop(&mut code, pc, count, adjusted);
+        } else {
+            return_to_host(&mut code, pc, count, adjusted);
+        }
     }
     code
+}
+
+fn emit_loop_branch(
+    code: &mut Vec<u32>,
+    pc: u32,
+    i: &Inst,
+    recent: Option<u8>,
+    pending: PendingFlags,
+    retired: u32,
+    start_pc: u32,
+    loop_head: usize,
+    adjusted: bool,
+) {
+    let next = pc.wrapping_add(u32::from(i.len));
+    pending.store(code);
+    let skip = if i.op == Op::Cbz {
+        let input = operand(code, LEFT, i.rn, recent);
+        let branch = code.len();
+        code.push(0x3400_0000 | u32::from(i.a == 0) << 24 | input);
+        branch
+    } else {
+        let needed = condition_flags(i.cond);
+        skip_predicated(code, i.cond, pending.native & needed == needed)
+    };
+
+    // Taken path: add the completed iteration to the retired count and reset its
+    // skipped-instruction adjustment for the next pass through the loop head.
+    arithmetic_imm(code, LOOP_RETIRED, LOOP_RETIRED, retired, false, false);
+    if adjusted {
+        code.push(reg3(0x4b00_0000, LOOP_RETIRED, LOOP_RETIRED, RETIRED_ADJUST));
+        mov32(code, RETIRED_ADJUST, 0);
+    }
+    arithmetic_imm(code, LOOP_LIMIT, LOOP_LIMIT, retired, true, false);
+    arithmetic_imm(code, ZERO, LOOP_LIMIT, retired, true, true);
+    let again = code.len();
+    code.push(0x5400_0000 | 2); // b.hs <loop head>
+    fix_branch(code, again, loop_head);
+    // The per-call budget is exhausted after a taken iteration.
+    return_to_host_loop(code, start_pc, 0, adjusted);
+
+    let fallthrough = code.len();
+    fix_forward_branch(code, skip, fallthrough);
+    // Branch not taken: the current iteration also retires the branch itself.
+    return_to_host_loop(code, next, retired, adjusted);
 }
 
 fn emit_branch(
@@ -610,6 +706,7 @@ fn emit_branch(
 }
 
 fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: bool) {
+    store_cached_registers(code);
     code.push(0x5300_0000 | target << 5 | RIGHT); // ubfx w3, target, #0, #1
     store_flag_register(code, offset_of!(State, thumb), RIGHT);
     mov32(code, OFFSET, 3);
@@ -678,25 +775,25 @@ fn bitfield_register(register: u8) -> bool {
 fn emit_bitfield(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     let lsb = u32::from(i.a);
     let width = u32::from(i.b);
-    let (op, source, rotate, end) = if i.op == Op::Ubfx {
+    let (op, source, rotate, end, destination) = if i.op == Op::Ubfx {
         let source = operand(code, LEFT, i.rn, recent);
-        (0x5300_0000, source, lsb, lsb + width - 1) // UBFM (UBFX)
+        (0x5300_0000, source, lsb, lsb + width - 1, RESULT) // UBFM (UBFX)
     } else {
         let mut source = if i.op == Op::Bfc {
             ZERO
         } else {
             operand(code, LEFT, i.rn, recent)
         };
-        if source == RESULT && i.rn != i.rd {
-            // Save the cached source before RESULT is reused for the old destination.
-            code.push(reg3(0x2a00_0000, LEFT, ZERO, RESULT)); // mov w2, w4
+        let destination = operand(code, RESULT, i.rd, recent);
+        if source == destination && i.rn != i.rd {
+            // Save the source before the destination is overwritten.
+            code.push(reg3(0x2a00_0000, LEFT, ZERO, source)); // mov w2, source
             source = LEFT;
         }
-        operand(code, RESULT, i.rd, recent);
-        (0x3300_0000, source, (32 - lsb) & 31, width - 1) // BFM (BFI/BFC)
+        (0x3300_0000, source, (32 - lsb) & 31, width - 1, destination) // BFM (BFI/BFC)
     };
-    code.push(op | rotate << 16 | end << 10 | source << 5 | RESULT);
-    store_reg(code, RESULT, i.rd);
+    code.push(op | rotate << 16 | end << 10 | source << 5 | destination);
+    store_reg(code, destination, i.rd);
 }
 
 fn writes_flags(i: &Inst) -> bool {
@@ -1322,9 +1419,9 @@ fn memory_word(op: u32, register: u32, base: u32, byte_offset: usize) -> u32 {
     op | (byte_offset as u32 / 4) << 10 | base << 5 | register
 }
 
-fn operand(code: &mut Vec<u32>, host: u32, guest: u8, recent: Option<u8>) -> u32 {
-    if recent == Some(guest) {
-        return RESULT;
+fn operand(code: &mut Vec<u32>, host: u32, guest: u8, _recent: Option<u8>) -> u32 {
+    if usize::from(guest) < CACHED_REGS.len() {
+        return CACHED_REGS[usize::from(guest)];
     }
     code.push(memory_word(
         0xb940_0000,
@@ -1336,6 +1433,13 @@ fn operand(code: &mut Vec<u32>, host: u32, guest: u8, recent: Option<u8>) -> u32
 }
 
 fn store_reg(code: &mut Vec<u32>, host: u32, guest: u8) {
+    if usize::from(guest) < CACHED_REGS.len() {
+        let target = CACHED_REGS[usize::from(guest)];
+        if host != target {
+            code.push(reg3(0x2a00_0000, target, ZERO, host)); // mov target, host
+        }
+        return;
+    }
     code.push(memory_word(
         0xb900_0000,
         host,
@@ -1423,6 +1527,12 @@ fn fix_forward_branch(code: &mut [u32], branch: usize, target: usize) {
     code[branch] |= (distance as u32) << 5;
 }
 
+fn fix_branch(code: &mut [u32], branch: usize, target: usize) {
+    let distance = target as isize - branch as isize;
+    assert!((-1 << 18..1 << 18).contains(&distance));
+    code[branch] |= ((distance as u32) & ((1 << 19) - 1)) << 5;
+}
+
 fn fix_unconditional_branch(code: &mut [u32], branch: usize, target: usize) {
     let distance = target - branch;
     assert!(distance < 1 << 26);
@@ -1430,6 +1540,7 @@ fn fix_unconditional_branch(code: &mut [u32], branch: usize, target: usize) {
 }
 
 fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
+    store_cached_registers(code);
     if adjusted {
         retired_count(code, retired);
         code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
@@ -1444,4 +1555,30 @@ fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
 fn retired_count(code: &mut Vec<u32>, retired: u32) {
     mov32(code, ENTRY, retired);
     code.push(reg3(0x4b00_0000, ENTRY, ENTRY, RETIRED_ADJUST)); // sub w6, w6, w11
+}
+
+fn return_to_host_loop(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool) {
+    store_cached_registers(code);
+    mov32(code, ENTRY, retired);
+    if adjusted {
+        code.push(reg3(0x4b00_0000, ENTRY, ENTRY, RETIRED_ADJUST)); // sub w6, w6, w11
+    }
+    code.push(reg3(0x0b00_0000, ENTRY, ENTRY, LOOP_RETIRED)); // add w6, w6, w20
+    code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
+    code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
+    code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
+    code.push(0xa940_53f3); // ldp x19, x20, [sp]
+    code.push(0x9100_43ff); // add sp, sp, #16
+    code.push(RET);
+}
+
+fn store_cached_registers(code: &mut Vec<u32>) {
+    for (guest, host) in CACHED_REGS.iter().enumerate() {
+        code.push(memory_word(
+            0xb900_0000,
+            *host,
+            STATE,
+            offset_of!(State, r) + 4 * guest,
+        ));
+    }
 }

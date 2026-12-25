@@ -414,6 +414,11 @@ impl Cpu {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn disable_jit_for_test(&mut self) {
+        self.jit.disable_for_test();
+    }
+
     /// Whether a native block has run and the CPU is still using the JIT.
     pub fn jit_active(&self) -> bool {
         #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]

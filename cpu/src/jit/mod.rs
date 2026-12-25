@@ -33,7 +33,7 @@ pub(crate) fn restart_after(inst: &crate::inst::Inst, thumb: bool) -> bool {
         || (thumb && inst.cond != 14)
 }
 
-type BlockCode = unsafe extern "C" fn(*mut State, *const usize) -> u64;
+type BlockCode = unsafe extern "C" fn(*mut State, *const usize, u64) -> u64;
 
 #[derive(Clone, Copy)]
 struct Block {
@@ -194,6 +194,11 @@ impl Jit {
         self.profile.restored
     }
 
+    #[cfg(test)]
+    pub(crate) fn disable_for_test(&mut self) {
+        self.disabled = true;
+    }
+
     #[inline(always)]
     pub(crate) fn execute(
         &mut self,
@@ -217,7 +222,12 @@ impl Jit {
 
         // The dispatch call owns the sole active CPU for this memory. The host code takes only
         // that CPU's state and page table and can access guest memory only through checked entries.
-        let result = unsafe { (block.code)(state, mem.jit_table()) };
+        let loop_limit = if budget >= emit::LOOP_BATCH_MIN {
+            budget.min(emit::LOOP_BATCH_MAX)
+        } else {
+            block.instructions
+        };
+        let result = unsafe { (block.code)(state, mem.jit_table(), loop_limit) };
         let retired = u64::from(result as u32);
         if PROFILE {
             self.profile.calls += 1;

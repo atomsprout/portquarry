@@ -2021,3 +2021,78 @@ fn muls_in_thumb_it_keeps_the_interpreter_flags() {
         assert!(cpu.st.z && cpu.st.c && !cpu.st.n && !cpu.st.v);
     }
 }
+
+#[test]
+fn batched_backward_loop_keeps_skips_and_retired_counts_precise() {
+    // loop: adds r1,#1; cmp r1,#3; beq skip; adds r2,#1; skip: subs r0,#1;
+    //       bne loop; svc 0
+    // Only the r1==3 iteration skips the r2 increment.
+    let code = thumb(&[0x3101, 0x2903, 0xd000, 0x3201, 0x3801, 0xd1f9, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    cpu.st.r[0] = 100;
+    let initial = cpu.st;
+    let mut reference = machine(&code, true);
+    reference.st = initial;
+    reference.disable_jit_for_test();
+    reference.st.r[15] = CODE;
+    assert_eq!(reference.run(u64::MAX, CODE + 12), Stop::Until);
+    assert_eq!(reference.executed, 599);
+    assert_eq!((reference.st.r[0], reference.st.r[1], reference.st.r[2]), (0, 100, 99));
+
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    let result = jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id);
+    assert_eq!(result, Some((CODE + 12, 599)));
+    cpu.st.r[15] = CODE + 12;
+    assert_eq!(cpu.st.r[..15], reference.st.r[..15]);
+    assert_eq!(cpu.st.cpsr(), reference.st.cpsr());
+    assert_eq!(cpu.st.thumb, reference.st.thumb);
+
+    // A shorter budget stops at a loop boundary rather than overshooting it.
+    let mut limited = machine(&code, true);
+    limited.st.r[0] = 1000;
+    let (mut jit, epoch, id) = compile_test_block(&mut limited);
+    assert_eq!(
+        jit.execute(&limited.mem, &mut limited.st, NO_STOP_ADDRESS, 256, epoch, id),
+        Some((CODE, 251))
+    );
+    assert_eq!((limited.st.r[0], limited.st.r[1], limited.st.r[2]), (958, 42, 41));
+}
+
+#[test]
+fn batched_loop_memory_exit_reports_all_completed_iterations() {
+    // loop: ldr r2,[r1]; adds r1,#4; subs r0,#1; bne loop; svc 0
+    let code = thumb(&[0x680a, 0x3104, 0x3801, 0xd1fb, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    assert!(cpu.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    cpu.mem.write32(DATA + PAGE as u32 - 4, 0xaabb_ccdd).unwrap();
+    cpu.st.r[0] = 100;
+    cpu.st.r[1] = DATA + PAGE as u32 - 4;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE, 4))
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]), (99, DATA + PAGE as u32, 0xaabb_ccdd));
+
+    // A fresh full run warms the block and then batches it; compare with an
+    // interpreter-only reference.
+    let mut fresh = machine(&code, true);
+    assert!(fresh.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    fresh.mem.write32(DATA + PAGE as u32 - 4, 0xaabb_ccdd).unwrap();
+    fresh.st.r[0] = 2000;
+    fresh.st.r[1] = DATA;
+    fresh.st.r[15] = CODE;
+    let mut reference = machine(&code, true);
+    assert!(reference.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    reference.mem.write32(DATA + PAGE as u32 - 4, 0xaabb_ccdd).unwrap();
+    reference.st = fresh.st;
+    reference.disable_jit_for_test();
+    let candidate_stop = fresh.run(u64::MAX, NO_STOP_ADDRESS);
+    let reference_stop = reference.run(u64::MAX, NO_STOP_ADDRESS);
+    assert_eq!(candidate_stop, Stop::Fault);
+    assert_eq!(candidate_stop, reference_stop);
+    assert_eq!(fresh.executed, reference.executed);
+    assert_eq!(fresh.st.r[..15], reference.st.r[..15]);
+    assert_eq!(fresh.st.cpsr(), reference.st.cpsr());
+}
