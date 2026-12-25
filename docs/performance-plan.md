@@ -135,6 +135,11 @@ instructions/s for `jit-wide-speed` (+47%). A separate A/B of the six- and eight
 showed no measurable difference on these two loops, which do not use r6/r7; the larger cache
 targets general code.
 
+The 40-instruction `jit-long-speed` example is beyond the old 32-instruction block limit. Raising
+the limit to 64 lets its backward branch batch as one loop block: same-runner A/B measured
+3408-3411 to 6493-6506 M instructions/s (+90.6%), while the two older shorter-loop benchmarks
+stayed unchanged.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 80 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed

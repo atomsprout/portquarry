@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 pub(crate) const HOT_VISITS: u32 = 32;
 pub(crate) const EXTRA_DECLINED: u32 = HOT_VISITS + 1;
 pub(crate) const FIRST_BLOCK: u32 = EXTRA_DECLINED + 1;
-const BLOCK_LIMIT: usize = 32;
+const BLOCK_LIMIT: usize = 64;
 const MIN_BLOCK: usize = 3;
 const CODE_CAPACITY: usize = 8 * 1024 * 1024;
 const EXTRA_CAPACITY: usize = 4 * 1024 * 1024;

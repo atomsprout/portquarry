@@ -90,6 +90,10 @@ reason rules it out.
   write flags only on the exceptional exit. The batched-loop fault test
   exercises this path. Same-run A/B: `interpreter-speed` 3510-3512 to
   4015-4018 M/s (+14.4%), `jit-wide-speed` unchanged within noise.
+- `BLOCK_LIMIT` doubles again from 32 to 64. A new `jit-long-speed` example
+  (40-instruction loop, beyond the old limit) shows 3408-3411 to 6493-6506
+  M/s (+90.6%) on the same-runner A/B; `interpreter-speed` and
+  `jit-wide-speed` are unchanged. 80 JIT unit tests still pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 80 JIT unit tests pass.
 
@@ -250,8 +254,9 @@ Status: r8-r13 are now cached with conditional saved-pair frames. r14/LR is
 the only remaining GPR and is left in State because there is no free
 callee-saved host register without adding another frame slot; evaluate if
 profile shows LR-heavy straight-line code.
-- Larger `BLOCK_LIMIT` than 32: benchmark code size, i-cache, exits and compile
-  time first.
+- Larger `BLOCK_LIMIT` than 64: benchmark code size, i-cache, exits and compile
+  time first. The 64-instruction limit covers the 40-instruction long-loop
+  benchmark; start at 32 vs 64 A/B numbers recorded above.
 - Superblocks/traces across multiple basic blocks: high payoff, high
   correctness cost; revisit after block linking and coverage data.
 - Changing interpreter path or no-JIT behavior: out of scope. This inventory
