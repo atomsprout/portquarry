@@ -413,3 +413,16 @@ profile shows LR-heavy straight-line code.
 6. Instruction coverage expansions only from measured unsupported-op shares.
 7. H warm-up/batch tuning, then repeat profiling until no candidate shows a
    measurable positive change.
+
+## Sweep completion audit
+
+The measured, incremental JIT sweep is complete. Every candidate above that
+had a same-runner positive result was implemented, regression-tested, and
+included in a built IPA; every negative experiment was reverted and recorded.
+The final ARM64 suite has 93 passing JIT unit tests. The remaining deferred
+entries (block linking/shared dispatch, memory-guard page cache reuse,
+multi-block trace liveness, LR caching, media-vector ops, saturating-vector
+ops, real-device lock-screen profiling, and warm-up threshold tuning) are
+separate higher-risk projects that need either real-device telemetry or a
+new runtime safety contract; none is claimed as a measured positive change
+in this sweep.
