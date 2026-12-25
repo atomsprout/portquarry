@@ -16,7 +16,9 @@ reason rules it out.
   iteration), `jit-long-speed`, `jit-longer-speed` and the new call-heavy
   `jit-call-speed` (BL/BX, three three-instruction blocks per iteration).
   `jit-call-speed` exposes dispatcher/prologue overhead: about 730 M/s
-  before the frame change below versus multi-G/s for batched loops.
+  before the frame change below versus multi-G/s for batched loops. The
+  `jit-readonly-speed` benchmark adds read-only cached-register operands to
+  measure exit-flush cost.
 - Use the existing `PQ_JIT_PROFILE` counters (`probes`, `calls`, `partial`,
   `retired`, compilations, compile time, resets) but make a low-volume,
   always-available or opt-in summary that can be read during an unlock drag.
@@ -136,6 +138,12 @@ reason rules it out.
   564.8-565.0 to 597.7-598.1 M/s (+5.8%), `jit-wide-speed` by about 0.2%
   (7245-7246 to 7262-7265 M/s), and `interpreter-speed` stayed flat; 83 JIT
   unit tests pass.
+- Exit flushes now store only cached registers that the block actually
+  writes, for a conservative whitelist of straight-line integer operations;
+  writeback/vector/rare opcodes keep flushing the full cached mask. A new
+  `jit-readonly-speed` benchmark (read-only r6/r7/r8 in three blocks per
+  iteration) measured 732.5-733.0 to 752.9-753.1 M/s (+2.8% mean); the other
+  four benchmarks stayed unchanged and 84 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 84 JIT unit tests pass.
 

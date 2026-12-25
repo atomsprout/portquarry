@@ -155,6 +155,11 @@ it. Splitting the cached executor from the checked test entry removed the duplic
 epoch branch: `jit-call-speed` measured 564.8-565.0 to 597.7-598.1 M instructions/s (+5.8%
 mean), `jit-wide-speed` 7245-7246 to 7262-7265 (+0.2%), and `interpreter-speed` stayed flat.
 
+The new `jit-readonly-speed` benchmark uses read-only cached r6/r7/r8 operands across three
+blocks per iteration. Flushing only registers that a conservative ops whitelist proves are
+written raised it from 732.5-733.0 to 752.9-753.1 M instructions/s (+2.8% mean); the other four
+loop/call benchmarks stayed unchanged. Writeback/vector/rare opcodes still flush the full mask.
+
 These are ARM64 host measurements, not iPhone 13 Pro measurements. The 84 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
