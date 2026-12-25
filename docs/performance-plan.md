@@ -135,7 +135,7 @@ instructions/s for `jit-wide-speed` (+47%). A separate A/B of the six- and eight
 showed no measurable difference on these two loops, which do not use r6/r7; the larger cache
 targets general code.
 
-These are ARM64 host measurements, not iPhone 13 Pro measurements. The 76 JIT unit tests on that
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 80 JIT unit tests on that
 host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
 local branch, batched-loop skip accounting, and a batched loop faulting after many completed
 iterations, plus an unconditional forward branch reaching its label in the same block.

@@ -2175,3 +2175,23 @@ fn extended_loop_frame_batches_host_r8_counter() {
     );
     assert_eq!(cpu.st.r[8], 0);
 }
+
+#[test]
+fn loop_head_partial_flag_writer_preserves_carry_and_overflow() {
+    // loop: sub r0,r0,#1 (no flags); tst r0,r0 (writes NZ only); bne loop; svc
+    let code = arm(&[0xe240_0001, 0xe110_0000, 0x1aff_fffc, 0xef00_0000]);
+    let mut cpu = machine(&code, false);
+    cpu.st.r[0] = 100;
+    cpu.st.n = true;
+    cpu.st.z = true;
+    cpu.st.c = true;
+    cpu.st.v = true;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE + 12, 300))
+    );
+    assert_eq!(cpu.st.r[0], 0);
+    assert!(cpu.st.c && cpu.st.v && cpu.st.z && !cpu.st.n);
+}

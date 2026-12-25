@@ -70,8 +70,12 @@ reason rules it out.
   back-edge does one `adds x19,x19,#cycle` and `b.le` instead of subtract +
   compare + branch. Same-run A/B: `interpreter-speed` 2603-2604 to
   2641-2644 M/s (+1.5%), `jit-wide-speed` 6964-6969 to 7247-7251 M/s (+4.1%).
+- Partial loop-head flag writers (logical TST/ANDS/etc and flag-setting
+  multiplies that update NZ but preserve C/V) now store only C/V at the loop
+  back-edge and drop the overwritten NZ stores. A test verifies C/V survive a
+  TST-controlled loop; 80 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
-  Thumb programs; 79 JIT unit tests pass.
+Thumb programs; 80 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 
@@ -135,9 +139,10 @@ short flag-setting loops where a flag-store plus byte store is a large share
 of each iteration.
 
 Status: implemented for loop heads that begin with an unconditional full-NZCV
-writer and have no flag consumer, IT/predicated instruction or memory/branch
-exit before it. The next open extension is partial flag writers (logical/mul
-preserve C/V) and flag liveness at ordinary branch joins.
+writer or a partial NZ-only writer, with no flag consumer, IT/predicated
+instruction or memory/branch exit before it. The full-writer path drops all
+NZCV stores; partial writers preserve only C/V. The next open extension is
+early exits before the first writer and flag liveness at ordinary branch joins.
 
 ### F. Higher-coverage loop batching
 

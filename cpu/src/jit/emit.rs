@@ -80,13 +80,17 @@ impl PendingFlags {
     }
 
     fn store(self, code: &mut Vec<u32>) {
-        store_native_flags(code, self.native);
-        let ones = self.constants & self.values;
+        self.store_mask(code, NZCV);
+    }
+
+    fn store_mask(self, code: &mut Vec<u32>, mask: u8) {
+        store_native_flags(code, self.native & mask);
+        let ones = self.constants & self.values & mask;
         if ones != 0 {
             mov32(code, RIGHT, 1);
         }
         for (flag, offset, _) in FLAGS {
-            if self.constants & flag != 0 {
+            if self.constants & mask & flag != 0 {
                 store_flag_register(code, offset, if ones & flag != 0 { RIGHT } else { ZERO });
             }
         }
@@ -242,7 +246,9 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         .and_then(|target| ops.iter().position(|&(address, _)| address == target));
     let loop_chain = loop_target.is_some();
     let loop_entry_index = loop_target.unwrap_or(0);
-    let loop_flags_dead = loop_chain && loop_head_kills_flags(ops, loop_entry_index);
+    let loop_flags_preserved = loop_chain
+        .then(|| loop_head_preserved_flags(ops, loop_entry_index))
+        .flatten();
     let cached = cached_register_mask(ops);
     let mut labels: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
     // Every result is committed immediately for precise exits. A dependent instruction can
@@ -384,7 +390,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     loop_head,
                     adjusted,
                     cached,
-                    loop_flags_dead,
+                    loop_flags_preserved,
                 );
                 break;
             }
@@ -674,14 +680,18 @@ fn emit_loop_branch(
     loop_head: usize,
     adjusted: bool,
     cached: u16,
-    flags_dead_at_head: bool,
+    flags_preserved: Option<u8>,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     let native_condition = i.op == Op::Cbz
         || pending.native & condition_flags(i.cond) == condition_flags(i.cond);
-    let defer_flags = flags_dead_at_head && native_condition;
+    let defer_flags = flags_preserved.is_some() && native_condition;
     if !defer_flags {
         pending.store(code);
+    } else if let Some(mask) = flags_preserved {
+        if mask != 0 {
+            pending.store_mask(code, mask);
+        }
     }
     let skip = if i.op == Op::Cbz {
         let input = operand(code, LEFT, i.rn, recent);
@@ -694,7 +704,7 @@ fn emit_loop_branch(
     };
     if defer_flags {
         // Counter arithmetic below clobbers host NZCV. Keep the old flags for the
-        // budget-exhausted exit; the loop-back path intentionally drops them.
+        // budget-exhausted exit; the loop-back path keeps only the preserved subset.
         code.push(0xd53b_4200 | ENTRY); // mrs x6, nzcv
     }
 
@@ -902,13 +912,19 @@ fn writes_all_flags(i: &Inst) -> bool {
 /// every path through the loop head overwrites all of NZCV before any flag
 /// consumer or observable exit. Any memory, branch, IT or predication before
 /// that writer makes the old flags live.
-fn loop_head_kills_flags(ops: &[(u32, Inst)], start: usize) -> bool {
+fn loop_head_preserved_flags(ops: &[(u32, Inst)], start: usize) -> Option<u8> {
     for (_, i) in &ops[start..] {
         if i.op == Op::It || i.cond != 14 {
-            return false;
+            return None;
         }
         if writes_flags(i) {
-            return writes_all_flags(i);
+            if writes_all_flags(i) {
+                return Some(0);
+            }
+            if matches!(i.op, Op::MovImmFlags | Op::Dp) || multiply_writes_flags(i) {
+                return Some(C | V);
+            }
+            return None;
         }
         if matches!(
             i.op,
@@ -924,10 +940,10 @@ fn loop_head_kills_flags(ops: &[(u32, Inst)], start: usize) -> bool {
                 | Op::VfpMemory
         ) || terminates(i)
         {
-            return false;
+            return None;
         }
     }
-    false
+    None
 }
 
 fn multiply_writes_flags(i: &Inst) -> bool {
