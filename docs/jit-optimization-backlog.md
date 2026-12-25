@@ -98,8 +98,13 @@ reason rules it out.
   (80-instruction loop, beyond the 64 limit) shows 3612-3617 to 6911-6912
   M/s (+91.2%) on same-runner A/B; the three existing benchmarks are
   unchanged and all 80 JIT unit tests pass.
+- JIT coverage adds `mls`, `clz`, `rbit`, `rev`, `rev16`, `revsh` (rev16 +
+  sign-extend) and `sbfx`, using direct cached destinations. This removes
+  interpreter fallbacks at those instructions in blocks that previously had
+  to stop before them. A dedicated JIT/interpreter comparison covers the
+  aliases and boundary inputs; 81 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
-Thumb programs; 80 JIT unit tests pass.
+Thumb programs; 81 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 

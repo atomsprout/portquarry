@@ -103,6 +103,7 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Nop => true,
             Op::Mul => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.s <= S_OUTSIDE_IT,
             Op::Mla => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s <= S_YES,
+            Op::Mls => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s == S_NO,
             Op::B | Op::Bl | Op::BlxImm => true,
             Op::Bx | Op::BlxReg => i.rm < 15,
             Op::Cbz => i.rn < 15 && i.cond == 14,
@@ -112,6 +113,7 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Extend => supports_extend(i),
             Op::MovImm | Op::MovImmFlags | Op::Movw => i.rd < 15,
             Op::Movt => i.rd < 15 && i.imm <= 0xffff,
+            Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => i.rd < 15 && i.rm < 15,
             Op::AddReg => i.rd < 15 && i.rn < 15 && i.rm < 15,
             Op::AddImm
             | Op::SubImm
@@ -124,6 +126,12 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Bfi | Op::Bfc | Op::Ubfx => {
                 bitfield_register(i.rd)
                     && (i.op == Op::Bfc || bitfield_register(i.rn))
+                    && i.b != 0
+                    && u16::from(i.a) + u16::from(i.b) <= 32
+            }
+            Op::Sbfx => {
+                bitfield_register(i.rd)
+                    && bitfield_register(i.rn)
                     && i.b != 0
                     && u16::from(i.a) + u16::from(i.b) <= 32
             }
@@ -487,6 +495,20 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 }
                 recent = Some(i.rd);
             }
+            Op::Mls => {
+                let left = operand(&mut code, LEFT, i.rn, recent);
+                let right = operand(&mut code, RIGHT, i.rm, recent);
+                let accumulator = operand(&mut code, ADDRESS, i.rs, recent);
+                let destination = cached_result(i.rd);
+                code.push(reg3(
+                    0x1b00_8000 | accumulator << 10,
+                    destination,
+                    left,
+                    right,
+                )); // msub destination, left, right, accumulator
+                store_reg(&mut code, destination, i.rd);
+                recent = Some(i.rd);
+            }
             Op::Adr => {
                 let base = pc.wrapping_add(if thumb { 4 } else { 8 }) & !3;
                 let address = if i.f & F_ADD != 0 {
@@ -535,6 +557,23 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 store_reg(&mut code, value, i.rd);
                 recent = Some(i.rd);
             }
+            Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
+                let source = operand(&mut code, LEFT, i.rm, recent);
+                let destination = cached_result(i.rd);
+                match i.op {
+                    Op::Clz => code.push(0x5ac0_1000 | source << 5 | destination),
+                    Op::Rbit => code.push(0x5ac0_0000 | source << 5 | destination),
+                    Op::Rev => code.push(0x5ac0_0800 | source << 5 | destination),
+                    Op::Rev16 => code.push(0x5ac0_0400 | source << 5 | destination),
+                    Op::Revsh => {
+                        code.push(0x5ac0_0400 | source << 5 | destination); // rev16
+                        code.push(0x1300_0000 | 15 << 10 | destination << 5 | destination); // sxth
+                    }
+                    _ => unreachable!(),
+                }
+                store_reg(&mut code, destination, i.rd);
+                recent = Some(i.rd);
+            }
             Op::AddReg | Op::CmpReg => {
                 let left = operand(&mut code, LEFT, i.rn, recent);
                 let right = operand(&mut code, RIGHT, i.rm, recent);
@@ -550,7 +589,7 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     recent = Some(i.rd);
                 }
             }
-            Op::Bfi | Op::Bfc | Op::Ubfx => {
+            Op::Bfi | Op::Bfc | Op::Ubfx | Op::Sbfx => {
                 emit_bitfield(&mut code, &i, recent);
                 recent = Some(i.rd);
             }
@@ -951,9 +990,10 @@ fn bitfield_register(register: u8) -> bool {
 fn emit_bitfield(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
     let lsb = u32::from(i.a);
     let width = u32::from(i.b);
-    let (op, source, rotate, end, destination) = if i.op == Op::Ubfx {
+    let (op, source, rotate, end, destination) = if matches!(i.op, Op::Ubfx | Op::Sbfx) {
         let source = operand(code, LEFT, i.rn, recent);
-        (0x5300_0000, source, lsb, lsb + width - 1, cached_result(i.rd)) // UBFM (UBFX)
+        let op = if i.op == Op::Sbfx { 0x1300_0000 } else { 0x5300_0000 };
+        (op, source, lsb, lsb + width - 1, cached_result(i.rd)) // SBFM/UBFM
     } else {
         let mut source = if i.op == Op::Bfc {
             ZERO
@@ -1705,13 +1745,17 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rn);
                 add(i.rm);
             }
-            Op::Mla => {
+            Op::Mla | Op::Mls => {
                 add(i.rd);
                 add(i.rn);
                 add(i.rm);
                 add(i.rs);
             }
             Op::Adr | Op::Mrc => add(i.rd),
+            Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
+                add(i.rd);
+                add(i.rm);
+            }
             Op::MovReg => {
                 add(i.rd);
                 add(i.rm);
@@ -1722,7 +1766,7 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rm);
             }
             Op::MovImm | Op::MovImmFlags | Op::Movw | Op::Movt => add(i.rd),
-            Op::AddReg | Op::Bfi | Op::Bfc | Op::Ubfx => {
+            Op::AddReg | Op::Bfi | Op::Bfc | Op::Ubfx | Op::Sbfx => {
                 add(i.rd);
                 add(i.rn);
                 if i.op == Op::AddReg {

@@ -2195,3 +2195,40 @@ fn loop_head_partial_flag_writer_preserves_carry_and_overflow() {
     assert_eq!(cpu.st.r[0], 0);
     assert!(cpu.st.c && cpu.st.v && cpu.st.z && !cpu.st.n);
 }
+
+#[test]
+fn compiled_count_bits_reverse_bits_extract_and_multiply_subtract() {
+    // clz r1,r0; rev r2,r0; rev16 r3,r0; rbit r4,r0; revsh r5,r0;
+    // sbfx r6,r0,#4,#8; mls r7,r8,r9,r10; svc
+    let bytes = arm(&[
+        0xe16f_1f10,
+        0xe6bf_2f30,
+        0xe6bf_3fb0,
+        0xe6ff_4f30,
+        0xe6ff_5fb0,
+        0xe7a7_6250,
+        0xe067_a998,
+        0xef00_0000,
+    ]);
+    for input in [0, 1, 0x1234_5678, 0x8000_0007, u32::MAX] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = input;
+            cpu.st.r[8] = 7;
+            cpu.st.r[9] = 11;
+            cpu.st.r[10] = 100;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 28, 7))
+        );
+        assert_eq!(reference.run(64, CODE + 28), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+        assert_eq!(candidate.st.r[7], 100u32.wrapping_sub(7 * 11));
+    }
+}
