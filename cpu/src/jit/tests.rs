@@ -2232,3 +2232,55 @@ fn compiled_count_bits_reverse_bits_extract_and_multiply_subtract() {
         assert_eq!(candidate.st.r[7], 100u32.wrapping_sub(7 * 11));
     }
 }
+
+#[test]
+fn compiled_long_multiplies_match_interpreter_and_preserve_flags() {
+    // umull r2,r3,r0,r1; umlal r2,r3,r0,r1; smull r4,r5,r0,r1; smlal r4,r5,r0,r1; svc
+    let bytes = arm(&[
+        0xe082_3190,
+        0xe0a2_3190,
+        0xe0c4_5190,
+        0xe0e4_5190,
+        0xef00_0000,
+    ]);
+    for (a, b) in [(1u32, 2u32), (u32::MAX, 2), (0x8000_0000, 3), (0, 0), (0x7fff_ffff, u32::MAX)] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = a;
+            cpu.st.r[1] = b;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 16, 4))
+        );
+        assert_eq!(reference.run(64, CODE + 16), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+
+    // umulls r2,r3,r0,r1; smulls r4,r5,r0,r1; mov r6,r0; svc (N/Z from the 64-bit result)
+    let flags = arm(&[0xe092_3190, 0xe0d4_5190, 0xe1a0_6000, 0xef00_0000]);
+    let mut candidate = machine(&flags, false);
+    candidate.st.c = true;
+    candidate.st.v = true;
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&flags, false);
+    reference.st = candidate.st;
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.r[0] = 0xffff_ffff;
+        cpu.st.r[1] = 2;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+}

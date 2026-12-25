@@ -103,8 +103,13 @@ reason rules it out.
   interpreter fallbacks at those instructions in blocks that previously had
   to stop before them. A dedicated JIT/interpreter comparison covers the
   aliases and boundary inputs; 81 JIT unit tests pass.
+- JIT coverage also adds `umull`, `umlal`, `smull` and `smlal` when both
+  64-bit result halves are cached and distinct. `umlal`/`smlal` use AArch64
+  `umaddl`/`smaddl` in-place accumulation, and flag-setting forms set NZ from
+  the 64-bit result while preserving C/V. Dedicated boundary-value and
+  flag-preservation tests pass; 82 JIT unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
-Thumb programs; 81 JIT unit tests pass.
+Thumb programs; 82 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 

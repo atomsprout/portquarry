@@ -104,6 +104,14 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Mul => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.s <= S_OUTSIDE_IT,
             Op::Mla => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s <= S_YES,
             Op::Mls => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s == S_NO,
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+                i.rd < 14
+                    && i.rs < 14
+                    && i.rd != i.rs
+                    && i.rn < 15
+                    && i.rm < 15
+                    && i.s <= S_YES
+            }
             Op::B | Op::Bl | Op::BlxImm => true,
             Op::Bx | Op::BlxReg => i.rm < 15,
             Op::Cbz => i.rn < 15 && i.cond == 14,
@@ -508,6 +516,39 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 )); // msub destination, left, right, accumulator
                 store_reg(&mut code, destination, i.rd);
                 recent = Some(i.rd);
+            }
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
+                let left = operand(&mut code, LEFT, i.rn, recent);
+                let right = operand(&mut code, RIGHT, i.rm, recent);
+                if matches!(i.op, Op::Umlal | Op::Smlal) {
+                    let high = CACHED_REGS[usize::from(i.rd)];
+                    let low = CACHED_REGS[usize::from(i.rs)];
+                    code.push(0xd340_0000 | 32 << 16 | 31 << 10 | high << 5 | ENTRY); // lsl x6,xHigh,#32
+                    code.push(reg3(0xaa00_0000, ENTRY, ENTRY, low)); // orr x6,x6,xLow
+                }
+                let base = match i.op {
+                    Op::Umull => 0x9ba0_7c00,
+                    Op::Smull => 0x9b20_7c00,
+                    Op::Umlal => 0x9ba0_0000,
+                    Op::Smlal => 0x9b20_0000,
+                    _ => unreachable!(),
+                };
+                let accumulator = if matches!(i.op, Op::Umlal | Op::Smlal) {
+                    ENTRY << 10
+                } else {
+                    0
+                };
+                code.push(base | accumulator | right << 16 | left << 5 | ENTRY);
+                code.push(
+                    0xd340_0000 | 32 << 16 | 63 << 10 | ENTRY << 5 | SHIFTED,
+                ); // lsr x8,x6,#32
+                store_reg(&mut code, SHIFTED, i.rd);
+                store_reg(&mut code, ENTRY, i.rs);
+                if i.s == S_YES {
+                    pending.replace_native(&mut code, NZ);
+                    code.push(0xf100_0000 | ENTRY << 5 | ZERO); // cmp x6,#0
+                }
+                recent = None;
             }
             Op::Adr => {
                 let base = pc.wrapping_add(if thumb { 4 } else { 8 }) & !3;
@@ -1746,6 +1787,12 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rm);
             }
             Op::Mla | Op::Mls => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+                add(i.rs);
+            }
+            Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
                 add(i.rd);
                 add(i.rn);
                 add(i.rm);
