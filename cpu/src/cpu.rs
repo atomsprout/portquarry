@@ -847,8 +847,8 @@ impl Cpu {
                         #[cfg(feature = "profile")]
                         crate::profile::instruction(fast.pc);
                         #[cfg(feature = "profile")]
-                        if fast.run as usize == crate::fast::generic as usize { crate::profile::op(&fast.inst, thumb); }
-                        match (fast.run)(self, fast) {
+                        if fast.run == crate::fast::Action::Generic { crate::profile::op(&fast.inst, thumb); }
+                        match crate::fast::execute(self, fast) {
                             crate::fast::NEXT => index += 1,
                             crate::fast::SKIP => index += 2,
                             crate::fast::LEFT_FUSED => {
