@@ -118,6 +118,8 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Cbz => i.rn < 15 && i.cond == 14,
             Op::Adr => i.rd < 15,
             Op::Mrc => tls_offset(i).is_some(),
+            Op::Mrs => i.rd < 15,
+            Op::Msr => i.a <= 3 && (i.rn == 0xff || i.rn < 15),
             Op::Mcr => {
                 i.rs == 15
                     && i.a == 0
@@ -602,6 +604,55 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             }
             Op::Clrex => {
                 store_flag_register(&mut code, offset_of!(State, excl_valid), ZERO);
+            }
+            Op::Mrs => {
+                pending.store(&mut code);
+                pending = PendingFlags::default();
+                let destination = cached_result(i.rd);
+                mov32(&mut code, destination, 0x10);
+                for (offset, shift) in [
+                    (offset_of!(State, n), 31),
+                    (offset_of!(State, z), 30),
+                    (offset_of!(State, c), 29),
+                    (offset_of!(State, v), 28),
+                    (offset_of!(State, q), 27),
+                ] {
+                    load_flag_register(&mut code, offset, LEFT);
+                    shift_left_immediate(&mut code, LEFT, shift);
+                    code.push(reg3(0x2a00_0000, destination, destination, LEFT));
+                }
+                load_flag_register(&mut code, offset_of!(State, ge), LEFT);
+                shift_left_immediate(&mut code, LEFT, 16);
+                code.push(reg3(0x2a00_0000, destination, destination, LEFT));
+                store_reg(&mut code, destination, i.rd);
+                recent = Some(i.rd);
+            }
+            Op::Msr => {
+                pending.store(&mut code);
+                pending = PendingFlags::default();
+                let value = if i.rn == 0xff {
+                    mov32(&mut code, LEFT, i.imm);
+                    LEFT
+                } else {
+                    operand(&mut code, LEFT, i.rn, None)
+                };
+                if i.a & 2 != 0 {
+                    for (offset, bit) in [
+                        (offset_of!(State, n), 31),
+                        (offset_of!(State, z), 30),
+                        (offset_of!(State, c), 29),
+                        (offset_of!(State, v), 28),
+                        (offset_of!(State, q), 27),
+                    ] {
+                        code.push(0x5300_0000 | bit << 16 | bit << 10 | value << 5 | RIGHT);
+                        store_flag_register(&mut code, offset, RIGHT);
+                    }
+                }
+                if i.a & 1 != 0 {
+                    code.push(0x5300_0000 | 16 << 16 | 19 << 10 | value << 5 | RIGHT);
+                    store_flag_register(&mut code, offset_of!(State, ge), RIGHT);
+                }
+                recent = None;
             }
             Op::MovReg => {
                 let value = operand(&mut code, RESULT, i.rm, recent);
@@ -1908,6 +1959,8 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rs);
             }
             Op::Adr | Op::Mrc => add(i.rd),
+            Op::Mrs => add(i.rd),
+            Op::Msr if i.rn != 0xff => add(i.rn),
             Op::Mcr if i.rn == 13 => add(i.rd),
             Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
                 add(i.rd);
@@ -2026,6 +2079,9 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
                 writes |= cached_bit(i.rd) | cached_bit(i.rs);
             }
         Op::Adr | Op::Mrc => writes |= cached_bit(i.rd),
+        Op::Mrs => writes |= cached_bit(i.rd),
+        Op::Msr if i.rn != 0xff => reads |= cached_bit(i.rn),
+        Op::Msr => {}
         Op::Clz | Op::Rbit | Op::Rev | Op::Rev16 | Op::Revsh => {
             reads |= cached_bit(i.rm);
             writes |= cached_bit(i.rd);

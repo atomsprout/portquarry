@@ -2466,3 +2466,36 @@ fn compiled_extend_byte16_addend_matches_interpreter() {
         assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
     }
 }
+
+#[test]
+fn compiled_mrs_msr_roundtrip_apsr_flags() {
+    // mrs r2,apsr; msr apsr_nzcvq,r3; mrs r4,apsr; mov r7,r2; svc
+    let bytes = arm(&[
+        0xe10f_2000,
+        0xe128_f003,
+        0xe10f_4000,
+        0xe1a0_7002,
+        0xef00_0000,
+    ]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.n = true;
+        cpu.st.z = false;
+        cpu.st.c = true;
+        cpu.st.v = true;
+        cpu.st.q = true;
+        cpu.st.ge = 0xb;
+        cpu.st.r[3] = 0x9000_0000;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 16, 4))
+    );
+    assert_eq!(reference.run(64, CODE + 16), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+}
