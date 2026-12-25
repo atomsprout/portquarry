@@ -78,6 +78,11 @@ reason rules it out.
   fallthrough pending state: full writers skip the join store, partial NZ
   writers store only C/V. Same-run A/B: `interpreter-speed` 2643-2645 to
   3020-3022 M/s (+14.3%), `jit-wide-speed` unchanged within noise.
+- Local branch sites themselves now apply the successor liveness test: when
+  both the taken target and fallthrough path overwrite/preserve the flags in a
+  provably dead way, the pending flag store before the branch is skipped (or
+  only preserved bits are stored). Same-run A/B: `interpreter-speed`
+  3021-3022 to 3512-3515 M/s (+16.2%), `jit-wide-speed` unchanged within noise.
 - Random differential test: 200 conditional/unconditional forward-branch
 Thumb programs; 80 JIT unit tests pass.
 

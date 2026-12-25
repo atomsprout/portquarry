@@ -352,8 +352,34 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
         debug_assert!(supports(&i));
         if let Some(target_index) = local_targets[index] {
             let skipped = target_index - index - 1;
-            pending.store(&mut code);
-            let skip = if i.op == Op::B && i.cond == 14 {
+            let unconditional = i.op == Op::B && i.cond == 14;
+            let needed = if unconditional || i.op == Op::Cbz {
+                0
+            } else {
+                condition_flags(i.cond)
+            };
+            let native_condition = unconditional
+                || i.op == Op::Cbz
+                || pending.native & needed == needed;
+            let preserved = if native_condition {
+                loop_head_preserved_flags(ops, target_index).and_then(|target| {
+                    if unconditional {
+                        Some(target)
+                    } else {
+                        Some(target | loop_head_preserved_flags(ops, index + 1)?)
+                    }
+                })
+            } else {
+                None
+            };
+            if let Some(mask) = preserved {
+                if mask != 0 {
+                    pending.store_mask(&mut code, mask);
+                }
+            } else {
+                pending.store(&mut code);
+            }
+            let skip = if unconditional {
                 None
             } else if i.op == Op::Cbz {
                 let input = operand(&mut code, LEFT, i.rn, recent);
@@ -361,7 +387,6 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                 code.push(0x3400_0000 | u32::from(i.a == 0) << 24 | input);
                 Some(skip)
             } else {
-                let needed = condition_flags(i.cond);
                 let native = pending.native & needed == needed;
                 Some(skip_predicated(&mut code, i.cond, native))
             };
