@@ -2133,3 +2133,45 @@ fn batched_loop_can_start_after_a_block_prefix() {
     );
     assert_eq!((limited.st.r[0], limited.st.r[2]), (915, 85));
 }
+
+#[test]
+fn cached_high_registers_roundtrip_and_flush() {
+    // add r8,r0,#1; add r9,r8,#2; ...; add r14,r13,#64; svc 0
+    let code = arm(&[
+        0xe280_8001,
+        0xe288_9002,
+        0xe289_a004,
+        0xe28a_b008,
+        0xe28b_c010,
+        0xe28c_d020,
+        0xe28d_e040,
+        0xef00_0000,
+    ]);
+    let mut cpu = machine(&code, false);
+    cpu.st.r[0] = 10;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 28, 7))
+    );
+    assert_eq!(
+        [cpu.st.r[8], cpu.st.r[9], cpu.st.r[10], cpu.st.r[11], cpu.st.r[12], cpu.st.r[13], cpu.st.r[14]],
+        [11, 13, 17, 25, 41, 73, 137]
+    );
+}
+
+#[test]
+fn extended_loop_frame_batches_host_r8_counter() {
+    // mov r8,r0; loop: subs r8,r8,#1; bne loop; svc 0
+    let code = arm(&[0xe1a0_8000, 0xe258_8001, 0x1aff_fffd, 0xef00_0000]);
+    let mut cpu = machine(&code, false);
+    cpu.st.r[0] = 100;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE + 12, 201))
+    );
+    assert_eq!(cpu.st.r[8], 0);
+}

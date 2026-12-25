@@ -27,10 +27,11 @@ const SHIFT_HIGH: u32 = 10;
 /// Number of instructions skipped by forward branches inside this block. Only used when the
 /// block has such branches, so ordinary blocks pay nothing for it.
 const RETIRED_ADJUST: u32 = 11;
-/// Guest r0-r7 live in these host registers for the whole generated block. They are loaded at
-/// entry and committed back to `State` at every exit. The last pair is callee-saved, so every
-/// block saves and restores it around its host stack frame.
-const CACHED_REGS: [u32; 8] = [12, 13, 14, 15, 16, 17, 21, 22];
+/// Guest r0-r13 live in these host registers for the whole generated block. They are loaded at
+/// entry and committed back to `State` at every exit. Registers x21-x28 are callee-saved, so a
+/// block using them saves and restores the pairs around its host stack frame.
+const CACHED_REGS: [u32; 14] = [12, 13, 14, 15, 16, 17, 21, 22, 23, 24, 25, 26, 27, 28];
+const EXTRA_CACHED_MASK: u16 = 0x3f00;
 /// Per-call budget (instruction limit) and retired-instruction accumulator for blocks that
 /// keep a backward conditional branch inside the generated loop.
 const LOOP_LIMIT: u32 = 19;
@@ -257,13 +258,26 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     if adjusted {
         mov32(&mut code, RETIRED_ADJUST, 0);
     }
-    if loop_chain {
-        code.push(0xd100_83ff); // sub sp, sp, #32
-        code.push(0xa900_53f3); // stp x19, x20, [sp]
-        code.push(0xa901_5bf5); // stp x21, x22, [sp, #16]
+    let extra_cached = cached & EXTRA_CACHED_MASK != 0;
+    let frame = if loop_chain {
+        if extra_cached { 80 } else { 32 }
+    } else if extra_cached {
+        64
     } else {
-        code.push(0xd100_43ff); // sub sp, sp, #16
-        code.push(0xa900_5bf5); // stp x21, x22, [sp]
+        16
+    };
+    adjust_sp(&mut code, frame, true); // sub sp, sp, #frame
+    if loop_chain {
+        store_pair(&mut code, 19, 20, 0);
+        store_pair(&mut code, 21, 22, 16);
+    } else {
+        store_pair(&mut code, 21, 22, 0);
+    }
+    if extra_cached {
+        let base = if loop_chain { 32 } else { 16 };
+        store_pair(&mut code, 23, 24, base);
+        store_pair(&mut code, 25, 26, base + 16);
+        store_pair(&mut code, 27, 28, base + 32);
     }
     for (guest, host) in CACHED_REGS.iter().enumerate() {
         if cached & (1 << guest) == 0 {
@@ -648,7 +662,7 @@ fn emit_loop_branch(
     start_pc: u32,
     loop_head: usize,
     adjusted: bool,
-    cached: u8,
+    cached: u16,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     pending.store(code);
@@ -692,7 +706,7 @@ fn emit_branch(
     pending: PendingFlags,
     retired: u32,
     adjusted: bool,
-    cached: u8,
+    cached: u16,
 ) {
     let next = pc.wrapping_add(u32::from(i.len));
     let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
@@ -749,7 +763,7 @@ fn emit_branch(
     }
 }
 
-fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: bool, cached: u8) {
+fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: bool, cached: u16) {
     store_cached_registers(code, cached);
     code.push(0x5300_0000 | target << 5 | RIGHT); // ubfx w3, target, #0, #1
     store_flag_register(code, offset_of!(State, thumb), RIGHT);
@@ -764,8 +778,7 @@ fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32, adjusted: boo
         mov32(code, STATE, retired);
     }
     code.push(reg3(0xaa00_0000 | 32 << 10, STATE, STATE, RESULT)); // orr x0, x0, x4, lsl #32
-    code.push(0xa940_5bf5); // ldp x21, x22, [sp]
-    code.push(0x9100_43ff); // add sp, sp, #16
+    restore_frame(code, cached, false);
     code.push(RET);
 }
 
@@ -1486,11 +1499,11 @@ fn cached_result(guest: u8) -> u32 {
 /// Conservative set of cached guest registers referenced by this block. Unused
 /// fields in a decoded instruction are not guessed at: each opcode lists only
 /// the GPR fields its emitter reads or writes.
-fn cached_register_mask(ops: &[(u32, Inst)]) -> u8 {
-    let mut mask = 0u8;
+fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
+    let mut mask = 0u16;
     let mut add = |register: u8| {
         if usize::from(register) < CACHED_REGS.len() {
-            mask |= 1 << register;
+            mask |= 1u16 << register;
         }
     };
     for (_, i) in ops {
@@ -1560,7 +1573,7 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u8 {
             }
             Op::Ldm | Op::Stm => {
                 add(i.rn);
-                let mut list = i.imm & 0xff;
+                let mut list = i.imm & 0x3fff;
                 while list != 0 {
                     add(list.trailing_zeros() as u8);
                     list &= list - 1;
@@ -1700,7 +1713,7 @@ fn fix_unconditional_branch(code: &mut [u32], branch: usize, target: usize) {
     code[branch] |= distance as u32;
 }
 
-fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool, cached: u8) {
+fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool, cached: u16) {
     store_cached_registers(code, cached);
     if adjusted {
         retired_count(code, retired);
@@ -1710,8 +1723,7 @@ fn return_to_host(code: &mut Vec<u32>, pc: u32, retired: u32, adjusted: bool, ca
     }
     code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
     code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
-    code.push(0xa940_5bf5); // ldp x21, x22, [sp]
-    code.push(0x9100_43ff); // add sp, sp, #16
+    restore_frame(code, cached, false);
     code.push(RET);
 }
 
@@ -1725,7 +1737,7 @@ fn return_to_host_loop(
     pc: u32,
     retired: u32,
     adjusted: bool,
-    cached: u8,
+    cached: u16,
     add_loop: bool,
 ) {
     store_cached_registers(code, cached);
@@ -1739,13 +1751,49 @@ fn return_to_host_loop(
     code.push(reg3(0x2a00_0000, STATE, ZERO, ENTRY)); // mov w0, w6
     code.push(0xf2c0_0000 | (pc & 0xffff) << 5); // movk x0, pc[15:0], lsl #32
     code.push(0xf2e0_0000 | (pc >> 16) << 5); // movk x0, pc[31:16], lsl #48
-    code.push(0xa940_53f3); // ldp x19, x20, [sp]
-    code.push(0xa941_5bf5); // ldp x21, x22, [sp, #16]
-    code.push(0x9100_83ff); // add sp, sp, #32
+    restore_frame(code, cached, true);
     code.push(RET);
 }
 
-fn store_cached_registers(code: &mut Vec<u32>, cached: u8) {
+fn adjust_sp(code: &mut Vec<u32>, amount: u32, subtract: bool) {
+    assert!(amount < 4096);
+    let base = if subtract { 0xd100_0000 } else { 0x9100_0000 };
+    code.push(base | amount << 10 | 31 << 5 | 31);
+}
+
+fn store_pair(code: &mut Vec<u32>, first: u32, second: u32, offset: u32) {
+    assert!(offset.is_multiple_of(8) && offset < 512);
+    code.push(0xa900_0000 | (offset / 8) << 15 | second << 10 | 31 << 5 | first);
+}
+
+fn load_pair(code: &mut Vec<u32>, first: u32, second: u32, offset: u32) {
+    assert!(offset.is_multiple_of(8) && offset < 512);
+    code.push(0xa940_0000 | (offset / 8) << 15 | second << 10 | 31 << 5 | first);
+}
+
+fn restore_frame(code: &mut Vec<u32>, cached: u16, loop_chain: bool) {
+    let extra = cached & EXTRA_CACHED_MASK != 0;
+    if loop_chain {
+        load_pair(code, 19, 20, 0);
+        load_pair(code, 21, 22, 16);
+        if extra {
+            load_pair(code, 23, 24, 32);
+            load_pair(code, 25, 26, 48);
+            load_pair(code, 27, 28, 64);
+        }
+        adjust_sp(code, if extra { 80 } else { 32 }, false);
+    } else {
+        load_pair(code, 21, 22, 0);
+        if extra {
+            load_pair(code, 23, 24, 16);
+            load_pair(code, 25, 26, 32);
+            load_pair(code, 27, 28, 48);
+        }
+        adjust_sp(code, if extra { 64 } else { 16 }, false);
+    }
+}
+
+fn store_cached_registers(code: &mut Vec<u32>, cached: u16) {
     for (guest, host) in CACHED_REGS.iter().enumerate() {
         if cached & (1 << guest) == 0 {
             continue;

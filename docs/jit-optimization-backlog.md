@@ -56,8 +56,12 @@ reason rules it out.
   block, not only index 0. A one-time prefix is included in the initial
   accumulator, prefix exits use the loop-frame return without adding it, and
   exits inside the loop subtract the header offset and skipped count.
+- Guest r8-r13 are cached in x23-x28 too. The host stack frame is chosen from
+  the block's cache mask: 16/32 bytes normally, growing to 64/80 bytes only
+  when a block references one of the extra cached registers; all return paths
+  restore only the saved pairs for that frame.
 - Random differential test: 200 conditional/unconditional forward-branch
-  Thumb programs; 76 JIT unit tests pass.
+  Thumb programs; 79 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 
@@ -202,6 +206,11 @@ startup gain.
 - Caching r8-r14 in additional callee-saved registers: each needs save/restore
   and per-block loads/stores; measure after selective caching (C), otherwise
   the flat-code overhead may exceed the benefit.
+
+Status: r8-r13 are now cached with conditional saved-pair frames. r14/LR is
+the only remaining GPR and is left in State because there is no free
+callee-saved host register without adding another frame slot; evaluate if
+profile shows LR-heavy straight-line code.
 - Larger `BLOCK_LIMIT` than 32: benchmark code size, i-cache, exits and compile
   time first.
 - Superblocks/traces across multiple basic blocks: high payoff, high
