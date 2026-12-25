@@ -1,6 +1,6 @@
 # Managing apps and guest files
 
-Open Settings, then choose an installed app under **Your apps**. Launch it once to create its private data before editing. Older apps that share the guest home do not have separate folders and cannot use these controls. Save your game first. Writing data or changing compatibility settings restarts the guest and closes suspended apps.
+Open Settings, choose **Your apps**, then choose an installed app. Launch it once to create its private data before editing. Older apps that share the guest home do not have separate folders and cannot use these controls. Save your game first. Writing data or changing compatibility settings restarts the guest and closes suspended apps.
 
 ## App files
 

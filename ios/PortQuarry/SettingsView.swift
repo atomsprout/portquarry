@@ -71,49 +71,25 @@ struct SettingsView: View {
             }
             .disabled(unavailable)
             Section {
-                let applications = session.applications
-                ForEach(applications, id: \.self) { application in
-                    NavigationLink {
-                        AppDetailsView(application: application, canOpen: !unavailable) {
-                            open { session.runApplication(application, network: network, sound: sound) }
-                        }
-                    } label: {
-                        Text(application.deletingPathExtension().lastPathComponent)
+                NavigationLink {
+                    AppsView(canOpen: !unavailable) { application in
+                        open { session.runApplication(application, network: network, sound: sound) }
                     }
-                    .swipeActions(allowsFullSwipe: false) {
-                        if session.isRemovableApplication(application) {
-                            Button(L("Remove"), role: .destructive) {
-                                do {
-                                    try session.removeApplication(application, network: network, sound: sound)
-                                    session.applicationError = nil
-                                } catch {
-                                    session.applicationError = error.localizedDescription
-                                }
-                            }
-                        }
+                } label: {
+                    HStack {
+                        Label(L("Your apps"), systemImage: "square.grid.2x2.fill")
+                        Spacer()
+                        Text("\(session.applications.count)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
                 }
-                if let name = session.addingApplication {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                    Text(LF("Adding %@…", name)).foregroundStyle(.secondary)
-                    }
-                } else {
-                    // The picker hands over its own copy, so files in iCloud or other providers work too.
-                    Button(L("Add App…")) {
-                        session.applicationError = nil
-                        FilePicker.present(asCopy: true) { url in
-                            session.addApplicationInBackground(url, moving: true)
-                        }
-                    }
-                }
-                if let error = session.applicationError {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                }
-            } header: {
-                Text(L("Your apps"))
             } footer: {
-                Text(L("BuzzBee comes with PortQuarry. Add a decrypted .ipa built for iOS 6 or earlier; added apps also appear on the second Home page the next time the Home screen starts."))
+                if let name = session.addingApplication {
+                    Text(LF("Adding %@…", name)).foregroundStyle(.secondary)
+                } else if let error = session.applicationError {
+                    Text(error).foregroundStyle(.red)
+                }
             }
             if session.firmware != nil {
                 Section {

@@ -677,6 +677,36 @@ unsafe extern "C" fn pq_app_details(
 }
 
 #[no_mangle]
+unsafe extern "C" fn pq_app_summary(
+    application: *const c_char,
+    callback: AppDetailsHandler,
+    context: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        let summary = crate::bundle::summary(&path_from_c(application)?)?;
+        let mut fields = plist::Dictionary::new();
+        fields.insert("name".to_owned(), plist::Value::String(summary.name));
+        fields.insert("identifier".to_owned(), plist::Value::String(summary.identifier));
+        if let Some(icon) = summary.icon {
+            fields.insert("icon".to_owned(), plist::Value::Data(icon));
+        }
+        let mut bytes = Vec::new();
+        plist::Value::Dictionary(fields)
+            .to_writer_binary(&mut bytes)
+            .map_err(io::Error::other)?;
+        callback(context, bytes.as_ptr(), bytes.len());
+        Ok(())
+    })();
+    if let Err(reason) = result {
+        write_error(error, capacity, reason);
+        return false;
+    }
+    true
+}
+
+#[no_mangle]
 unsafe extern "C" fn pq_app_data_change(
     action: u32,
     volume: *const c_char,

@@ -60,7 +60,7 @@ The public app downloads firmware directly from Apple's servers. It includes the
 1. On the welcome screen, tap `Download iOS 6.0`. In settings, the option under Firmware is `Download iOS 6.0 from Apple`. The app downloads `iPhone3,1_6.0_10A403_Restore.ipsw` (930 MB, with resume support), verifies its size and SHA-1, looks up the root filesystem key on `api.ipsw.me`, and decrypts and extracts the firmware on the device. Enter the key manually if the lookup fails.
 2. The Rust installer on iOS and Android reads the IPSW, decrypts the disk image, decompresses the UDIF blocks, and extracts the HFSX volume while preserving modification times. It skips speech models, word tokenizer dictionaries, and similar files by default, but keeps the data for every keyboard iOS 6 offers. The installed firmware uses about 1.2 GB.
 3. If you already have the IPSW, put it in the app's folder in Files or Finder File Sharing and tap `Install from …`. You can also select it with `Choose File` on the welcome screen or `Choose a Firmware File…` in settings. The welcome screen's `Copy Link` and `Safari` buttons let you download the file in Safari or on a computer. The app can still import `.tar` firmware archives from the older packaging tool.
-4. In `Your apps` under the gear menu, choose `Add App…` and select an unencrypted `.ipa`. An IPA you place in the app's `Apps` folder also appears in that list.
+4. Open `Your apps` under the gear menu, choose `Add App…` and select an unencrypted `.ipa`. An IPA you place in the app's `Apps` folder also appears in that list.
 
 On a Mac, use the same Rust installer with the root filesystem key in `PQ_FIRMWARE_KEY`. Choose a destination directory that does not exist yet.
 
@@ -80,9 +80,10 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 
 ## App details and data
 
-Open the gear menu, then tap an app under **Your apps** to see its name, bundle identifier,
-version, minimum iOS version and the size of its private Documents and Library. From this
-page you can open the app or remove an imported copy. Swiping the row still removes it too.
+Open the gear menu, then choose **Your apps**. The list shows each app's icon, display name
+and bundle identifier. Tap an app to see its version, minimum iOS version and the size of
+its private Documents and Library. From this page you can open the app or remove an
+imported copy. Swiping the row in the list still removes it too.
 
 **Export Data** replaces the backup in **Files → On My iPhone or iPad → PortQuarry → App Data**,
 in a folder named after the bundle identifier. **Import Data** replaces each of Documents and

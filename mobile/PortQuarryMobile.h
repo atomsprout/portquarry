@@ -89,6 +89,11 @@ bool pq_app_files(const char *operation, const char *volume, const char *storage
                   pq_app_details_handler callback, void *context, char *error, size_t capacity);
 bool pq_app_details(const char *application, const char *volume, const char *storage,
                     pq_app_details_handler callback, void *context, char *error, size_t capacity);
+/// Reads an app's display name, bundle identifier and icon from its IPA or .app bundle.
+/// The callback receives a binary plist dictionary: "name", "identifier" and, when the
+/// bundle has one, "icon" with the image data.
+bool pq_app_summary(const char *application, pq_app_details_handler callback, void *context,
+                    char *error, size_t capacity);
 bool pq_app_data_change(uint32_t action, const char *volume, const char *storage,
                         const char *identifier, char *output, size_t capacity);
 
