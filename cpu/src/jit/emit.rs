@@ -165,6 +165,7 @@ pub(super) fn supports(i: &Inst) -> bool {
                     && matches!(i.rs, SH_LSL | SH_ASR)
                     && i.b <= 32
             }
+            Op::Ssat16 | Op::Usat16 => i.rd < 15 && i.rn < 15 && i.imm <= 15,
             Op::Qadd => i.rd < 15 && i.rn < 15 && i.rm < 15,
             Op::Sel => i.rd < 15 && i.rn < 15 && i.rm < 15,
             Op::Dp => pc_arithmetic(i) || supports_data_processing(i),
@@ -524,6 +525,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             }
             Op::Ssat | Op::Usat => {
                 emit_saturate(&mut code, &i, &mut pending);
+                recent = None;
+            }
+            Op::Ssat16 | Op::Usat16 => {
+                emit_saturate16(&mut code, &i, &mut pending);
                 recent = None;
             }
             Op::Qadd => {
@@ -1552,6 +1557,81 @@ fn emit_qadd(code: &mut Vec<u32>, i: &Inst, pending: &mut PendingFlags) {
     store_reg(code, RESULT, i.rd);
 }
 
+fn emit_saturate16(code: &mut Vec<u32>, i: &Inst, pending: &mut PendingFlags) {
+    pending.store(code);
+    *pending = PendingFlags::default();
+    let source = operand(code, RIGHT, i.rn, None);
+    let signed = i.op == Op::Ssat16;
+    let width = if signed { u32::from(i.imm) + 1 } else { u32::from(i.imm) };
+    for lane in 0..2 {
+        let immr = if lane == 0 { 0 } else { 16 };
+        let imms = if lane == 0 { 15 } else { 31 };
+        code.push(0x1300_0000 | immr << 16 | imms << 10 | source << 5 | SHIFTED); // sbfx half
+        if signed {
+            if width < 16 {
+                let maximum = (1u32 << (width - 1)) - 1;
+                let minimum = (!0u32) << (width - 1);
+                mov32(code, ADDRESS, maximum);
+                mov32(code, LEFT, minimum);
+                code.push(reg3(0x6b00_0000, ZERO, SHIFTED, ADDRESS));
+                let high = code.len();
+                code.push(0x5400_000c);
+                code.push(reg3(0x6b00_0000, ZERO, SHIFTED, LEFT));
+                let low = code.len();
+                code.push(0x5400_000b);
+                let done = code.len();
+                code.push(0x1400_0000);
+                let high_target = code.len();
+                fix_branch(code, high, high_target);
+                mov32(code, SHIFTED, maximum);
+                let to_saturated = code.len();
+                code.push(0x1400_0000);
+                let low_target = code.len();
+                fix_branch(code, low, low_target);
+                mov32(code, SHIFTED, minimum);
+                let saturated = code.len();
+                fix_unconditional_branch(code, to_saturated, saturated);
+                mov32(code, LEFT, 1);
+                store_flag_register(code, offset_of!(State, q), LEFT);
+                let end = code.len();
+                fix_unconditional_branch(code, done, end);
+            }
+        } else {
+            let maximum = (1u32 << width) - 1;
+            mov32(code, ADDRESS, maximum);
+            code.push(reg3(0x6b00_0000, ZERO, SHIFTED, ZERO));
+            let negative = code.len();
+            code.push(0x5400_000b);
+            code.push(reg3(0x6b00_0000, ZERO, SHIFTED, ADDRESS));
+            let high = code.len();
+            code.push(0x5400_0008);
+            let done = code.len();
+            code.push(0x1400_0000);
+            let negative_target = code.len();
+            fix_branch(code, negative, negative_target);
+            mov32(code, SHIFTED, 0);
+            let to_saturated = code.len();
+            code.push(0x1400_0000);
+            let high_target = code.len();
+            fix_branch(code, high, high_target);
+            mov32(code, SHIFTED, maximum);
+            let saturated = code.len();
+            fix_unconditional_branch(code, to_saturated, saturated);
+            mov32(code, LEFT, 1);
+            store_flag_register(code, offset_of!(State, q), LEFT);
+            let end = code.len();
+            fix_unconditional_branch(code, done, end);
+        }
+        if lane == 0 {
+            code.push(0x5300_0000 | 15 << 10 | SHIFTED << 5 | RESULT); // uxth
+        } else {
+            code.push(0x5300_0000 | 16 << 16 | 15 << 10 | SHIFTED << 5 | SHIFTED); // lsl #16
+            code.push(reg3(0x2a00_0000, RESULT, RESULT, SHIFTED));
+        }
+    }
+    store_reg(code, RESULT, i.rd);
+}
+
 fn supports_data_processing(i: &Inst) -> bool {
     matches!(
         i.a,
@@ -2156,6 +2236,10 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rd);
                 add(i.rn);
             }
+            Op::Ssat16 | Op::Usat16 => {
+                add(i.rd);
+                add(i.rn);
+            }
             Op::Qadd => {
                 add(i.rd);
                 add(i.rn);
@@ -2298,6 +2382,10 @@ fn cached_op_masks(i: &Inst) -> Option<(u16, u16)> {
             writes |= cached_bit(i.rd);
         }
         Op::Ssat | Op::Usat => {
+            reads |= cached_bit(i.rn);
+            writes |= cached_bit(i.rd);
+        }
+        Op::Ssat16 | Op::Usat16 => {
             reads |= cached_bit(i.rn);
             writes |= cached_bit(i.rd);
         }

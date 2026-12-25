@@ -2608,3 +2608,34 @@ fn compiled_sel_uses_ge_byte_masks() {
         }
     }
 }
+
+#[test]
+fn compiled_ssat16_usat16_saturate_both_lanes() {
+    // ssat16 r2,#8,r0; usat16 r3,#8,r1; mov r7,r2; svc
+    let bytes = arm(&[0xe6a7_2f30, 0xe6e8_3f31, 0xe1a0_7002, 0xef00_0000]);
+    for (r0, r1) in [
+        (0x807f_1234u32, 0xffff_7fffu32),
+        (0x0102_0304, 0x0000_0000),
+        (0xff80_7f7f, 0x8000_0001),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = r0;
+            cpu.st.r[1] = r1;
+            cpu.st.r[2] = 0;
+            cpu.st.r[3] = 0;
+            cpu.st.r[7] = 0;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
