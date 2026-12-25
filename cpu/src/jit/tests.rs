@@ -2314,3 +2314,42 @@ fn compiled_mcr_tls_write_and_cp15_barriers_match_interpreter() {
     assert_eq!(candidate.st.tls_rw, 0x1234_5678);
     assert_eq!(candidate.st.tls_rw, reference.st.tls_rw);
 }
+
+#[test]
+fn compiled_pack_halfword_matches_interpreter_and_preserves_flags() {
+    // pkhbt r0,r1,r2,lsl #16; pkhtb r3,r4,r5,asr #8; pkhbt r6,r7,r8; svc
+    let bytes = arm(&[
+        0xe681_0812,
+        0xe684_3455,
+        0xe687_6018,
+        0xef00_0000,
+    ]);
+    for (r2, r5, r8) in [
+        (0x9abc_def0, 0xdead_beef, 0x5566_7788),
+        (0, 0xffff_ffff, 0x8000_0001),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[1] = 0x1234_5678;
+            cpu.st.r[2] = r2;
+            cpu.st.r[4] = 0x0bad_f00d;
+            cpu.st.r[5] = r5;
+            cpu.st.r[7] = 0x1122_3344;
+            cpu.st.r[8] = r8;
+            cpu.st.n = true;
+            cpu.st.c = true;
+            cpu.st.v = true;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}

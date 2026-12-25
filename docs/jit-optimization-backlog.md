@@ -115,6 +115,10 @@ reason rules it out.
   no-ops, so blocks containing these no longer stop before them. Dedicated
   tests compare the TLS write and barrier path with the interpreter; 83 JIT
   unit tests pass.
+- JIT coverage adds ARM/Thumb `pkh` (`pkhbt`/`pkhtb`), composing the shifted
+  upper operand with BFI and preserving flags. Shift kinds/amounts are
+  validated, including alias-safe `RESULT` handling; a dedicated interpreter
+  comparison test passes and 84 JIT unit tests pass.
 - Selective callee-saved JIT stack frames: non-loop blocks that use only
   host caller-saved cached registers (r0-r5) now have no stack frame at all;
   blocks using r6+ save only the pairs actually needed, and loop blocks skip
@@ -133,7 +137,7 @@ reason rules it out.
   (7245-7246 to 7262-7265 M/s), and `interpreter-speed` stayed flat; 83 JIT
   unit tests pass.
 - Random differential test: 200 conditional/unconditional forward-branch
-Thumb programs; 83 JIT unit tests pass.
+Thumb programs; 84 JIT unit tests pass.
 
 ## High-priority, high-confidence opportunities
 

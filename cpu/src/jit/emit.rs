@@ -149,6 +149,13 @@ pub(super) fn supports(i: &Inst) -> bool {
                     && i.b != 0
                     && u16::from(i.a) + u16::from(i.b) <= 32
             }
+            Op::Pkh => {
+                i.rd < 15
+                    && i.rn < 15
+                    && i.rm < 15
+                    && matches!(i.rs, SH_LSL | SH_ASR)
+                    && (if i.rs == SH_LSL { i.b < 32 } else { i.b <= 32 })
+            }
             Op::Dp => pc_arithmetic(i) || supports_data_processing(i),
             Op::Load | Op::Store => loads_pc(i) || memory_access(i).is_some(),
             Op::Ldrd | Op::Strd => supports_dual(i),
@@ -587,6 +594,29 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
             }
             Op::Extend => {
                 emit_extend(&mut code, &i, recent);
+                recent = Some(i.rd);
+            }
+            Op::Pkh => {
+                let lower = operand(&mut code, LEFT, i.rn, recent);
+                let upper = operand(&mut code, RIGHT, i.rm, recent);
+                let shifted = if i.b == 0 {
+                    upper
+                } else {
+                    shift_immediate(&mut code, upper, i.rs, u32::from(i.b));
+                    SHIFTED
+                };
+                let (mut inserted, kept) = if i.a != 0 {
+                    (shifted, lower)
+                } else {
+                    (lower, shifted)
+                };
+                if inserted == RESULT {
+                    code.push(reg3(0x2a00_0000, SHIFT_AMOUNT, ZERO, RESULT));
+                    inserted = SHIFT_AMOUNT;
+                }
+                code.push(reg3(0x2a00_0000, RESULT, ZERO, kept));
+                code.push(0x3300_0000 | 15 << 10 | inserted << 5 | RESULT); // bfi result, inserted, #0, #16
+                store_reg(&mut code, RESULT, i.rd);
                 recent = Some(i.rd);
             }
             Op::MovImm | Op::MovImmFlags | Op::Movw => {
@@ -1820,6 +1850,11 @@ fn cached_register_mask(ops: &[(u32, Inst)]) -> u16 {
                 add(i.rm);
             }
             Op::Extend => {
+                add(i.rd);
+                add(i.rn);
+                add(i.rm);
+            }
+            Op::Pkh => {
                 add(i.rd);
                 add(i.rn);
                 add(i.rm);
