@@ -32,17 +32,23 @@ fn main() -> io::Result<()> {
     // a cache that has PhotoVideosSupported but no asset-format specifications.
     // Opening Settings must regenerate it before About asks PhotoLibraryServices
     // for its format table.
-    let checkpoint = scratch_path
-        .join("data/mobile/Library/Caches/Checkpoint.plist");
-    fs::create_dir_all(checkpoint.parent().unwrap())?;
-    let mut incomplete = plist::Dictionary::new();
-    incomplete.insert(
-        "PhotoVideosSupported".into(),
-        plist::Value::Boolean(true),
-    );
-    plist::Value::Dictionary(incomplete)
-        .to_file_binary(&checkpoint)
-        .map_err(io::Error::other)?;
+    let checkpoint = scratch_path.join("data/mobile/Library/Caches/Checkpoint.plist");
+    if std::env::var_os("PQ_SETTINGS_BAD_MTIME").is_some() {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&checkpoint)?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))?;
+    } else {
+        fs::create_dir_all(checkpoint.parent().unwrap())?;
+        let mut incomplete = plist::Dictionary::new();
+        incomplete.insert(
+            "PhotoVideosSupported".into(),
+            plist::Value::Boolean(true),
+        );
+        plist::Value::Dictionary(incomplete)
+            .to_file_binary(&checkpoint)
+            .map_err(io::Error::other)?;
+    }
 
     device.tap(SETTINGS)?;
     device.wait("Settings", 30, |frame| !shows_home(frame))?;
