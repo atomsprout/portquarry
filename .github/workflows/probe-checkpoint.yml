@@ -65,7 +65,31 @@ jobs:
                   print(path, "missing", error)
           PY
 
+      - name: Build camera and Settings smoke examples
+        run: |
+          cargo build --locked --release --manifest-path runtime/Cargo.toml --example camera-smoke
+          cargo build --locked --release --manifest-path mobile/Cargo.toml --example settings-smoke
+
+      - name: Open Settings About with a real photo in the library
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/camera-out" "$RUNNER_TEMP/about-photo" "$RUNNER_TEMP/about-out"
+          PQ_KEEP_CAMERA_DATA=1 runtime/target/release/examples/camera-smoke "$RUNNER_TEMP/ios6" "$RUNNER_TEMP/camera-out" 2>&1 | tee "$RUNNER_TEMP/camera.log"
+          device=$(find "$RUNNER_TEMP/camera-out" -type d -name device -print -quit)
+          test -n "$device"
+          echo "camera data: $device"
+          cp -R "$device" "$RUNNER_TEMP/about-photo/data"
+          PQ_SETTINGS_SCRATCH="$RUNNER_TEMP/about-photo" PQ_GUEST_LOG="$RUNNER_TEMP/about-guest.log" \
+            mobile/target/release/examples/settings-smoke "$RUNNER_TEMP/ios6" "$RUNNER_TEMP/about-out" 2>&1 | tee "$RUNNER_TEMP/about.log"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
           name: checkpoint-libraries
-          path: ${{ runner.temp }}/dylibs
+          path: |
+            ${{ runner.temp }}/dylibs
+            ${{ runner.temp }}/camera.log
+            ${{ runner.temp }}/about.log
+            ${{ runner.temp }}/about-out
+            ${{ runner.temp }}/about-guest.log
+          if-no-files-found: ignore

@@ -65,7 +65,12 @@ fn main() -> io::Result<()> {
         photo.len(),
     );
 
-    reopen_photos(root, output, &data)
+    let result = reopen_photos(root, output, &data);
+    if result.is_ok() && std::env::var_os("PQ_KEEP_CAMERA_DATA").is_some() {
+        let kept = scratch.keep();
+        println!("KEPT {}", kept.display());
+    }
+    result
 }
 
 fn reopen_photos(root: &Path, output: &Path, data: &Path) -> io::Result<()> {

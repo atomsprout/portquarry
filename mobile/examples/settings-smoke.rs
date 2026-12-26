@@ -8,7 +8,7 @@ use portquarry_mobile::ScreenFrame;
 use portquarry_runtime::TouchPhase;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn main() -> io::Result<()> {
@@ -23,14 +23,16 @@ fn main() -> io::Result<()> {
     let scratch = tempfile::Builder::new()
         .prefix("device-")
         .tempdir_in(output)?;
-    let mut device = Device::unlocked(Path::new(root), output, scratch.path())?;
+    let scratch_path = std::env::var_os("PQ_SETTINGS_SCRATCH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| scratch.path().to_path_buf());
+    let mut device = Device::unlocked(Path::new(root), output, &scratch_path)?;
 
     // Reproduce the state an interrupted or older checkpointd write leaves behind:
     // a cache that has PhotoVideosSupported but no asset-format specifications.
     // Opening Settings must regenerate it before About asks PhotoLibraryServices
     // for its format table.
-    let checkpoint = scratch
-        .path()
+    let checkpoint = scratch_path
         .join("data/mobile/Library/Caches/Checkpoint.plist");
     fs::create_dir_all(checkpoint.parent().unwrap())?;
     let mut incomplete = plist::Dictionary::new();
@@ -93,7 +95,7 @@ fn main() -> io::Result<()> {
     tap(&mut device, (160.0, 141.0))?;
     device.save("date-before")?;
     tap(&mut device, (260.0, 329.0))?; // One year earlier.
-    let offset_file = scratch.path().join("data/.portquarry-clock-offset");
+    let offset_file = scratch_path.join("data/.portquarry-clock-offset");
     let offset = || -> io::Result<i64> {
         fs::read_to_string(&offset_file)?
             .split_whitespace()
