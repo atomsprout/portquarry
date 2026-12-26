@@ -43,6 +43,28 @@ jobs:
           done
           find "$RUNNER_TEMP/dylibs" -type f -maxdepth 3 -ls
 
+      - name: Compare checkpoint cache and source timestamps
+        run: |
+          ls -l "$RUNNER_TEMP/ios6/System/Library/CoreServices/Checkpoint.xml" \
+                "$RUNNER_TEMP/ios6/System/Library/Lockdown/Checkpoint.xml" || true
+          cargo build --locked --release --manifest-path runtime/Cargo.toml --example photo-device-smoke
+          mkdir -p "$RUNNER_TEMP/photo-data"
+          runtime/target/release/examples/photo-device-smoke "$RUNNER_TEMP/ios6" "$RUNNER_TEMP/photo-data" || true
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          for path in [
+              root + "/ios6/System/Library/CoreServices/Checkpoint.xml",
+              root + "/ios6/System/Library/Lockdown/Checkpoint.xml",
+              root + "/photo-data/mobile/Library/Caches/Checkpoint.plist",
+          ]:
+              try:
+                  info = os.stat(path)
+                  print(path, "mtime", info.st_mtime_ns, "ctime", info.st_ctime_ns, "size", info.st_size)
+              except OSError as error:
+                  print(path, "missing", error)
+          PY
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: checkpoint-libraries
