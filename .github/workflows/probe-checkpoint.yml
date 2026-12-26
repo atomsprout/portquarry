@@ -1,0 +1,49 @@
+name: Probe MobileCheckpoint
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download and install firmware
+        run: |
+          curl -fL --retry 4 --retry-delay 3 --max-time 1200 \
+            -o "$RUNNER_TEMP/iphone.ipsw" \
+            'https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw'
+          python3 - <<'PY' > "$RUNNER_TEMP/firmware-key"
+          import json, urllib.request
+          data = json.load(urllib.request.urlopen('https://api.ipsw.me/v4/keys/ipsw/iPhone3,1/10A403'))
+          print(next(k['key'] for k in data['keys'] if k['image'] == 'RootFileSystem'))
+          PY
+          echo "PQ_FIRMWARE_KEY=$(cat "$RUNNER_TEMP/firmware-key")" >> "$GITHUB_ENV"
+          cargo build --locked --release --manifest-path mobile/Cargo.toml --bin install-ios-firmware
+          PQ_FIRMWARE_KEY="$(cat "$RUNNER_TEMP/firmware-key")" \
+            mobile/target/release/install-ios-firmware "$RUNNER_TEMP/iphone.ipsw" "$RUNNER_TEMP/ios6"
+
+      - name: Extract checkpoint libraries from the shared cache
+        run: |
+          cache="$RUNNER_TEMP/ios6/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7"
+          mkdir -p "$RUNNER_TEMP/ipsw-tool" "$RUNNER_TEMP/dylibs"
+          curl -fL --retry 3 --max-time 300 -o "$RUNNER_TEMP/ipsw.tar.gz" \
+            'https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz'
+          tar -xf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/ipsw-tool"
+          IPSW=$(find "$RUNNER_TEMP/ipsw-tool" -type f -name ipsw | head -1)
+          for image in libMobileCheckpoint.dylib PhotoLibraryServices liblockdown.dylib; do
+            "$IPSW" dyld macho "$cache" "$image" --extract --output "$RUNNER_TEMP/dylibs" || true
+          done
+          find "$RUNNER_TEMP/dylibs" -type f -maxdepth 3 -ls
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checkpoint-libraries
+          path: ${{ runner.temp }}/dylibs
