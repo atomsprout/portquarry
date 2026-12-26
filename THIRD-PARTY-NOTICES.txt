@@ -12,6 +12,20 @@ See https://openal-soft.org/ or android/build-openal.sh for the build options.
 The iOS 6 firmware is Apple software. It is not part of PortQuarry and is not
 distributed with it; the app downloads it from Apple on the user's device.
 
+The glossy Apple artwork on the boot screen is the apple_logo imageset from
+v15a1's pull request #2, "Changing the Launch screen to the old iOS boot
+screen", for The OldOS Project by Zane Kleinberg
+(https://github.com/zzanehip/The-OldOS-Project/pull/2). It is used under the
+project's Creative Commons Attribution 4.0 license
+(https://creativecommons.org/licenses/by/4.0/). The original silver PNGs are
+in tools/assets/oldos-boot-logo/. tools/make_boot_logo.py recolours that
+artwork to produce the black-on-white logo; it does not redraw the Apple mark.
+The Home button's glossy disc, grey ring, rounded square, pressed state and
+heavy-then-medium haptic pairing are adapted from OldOS's SwiftUI home_bar view
+(the same source and license); the white-mode finish and release intensity are
+PortQuarry's light counterpart to it.
+The Apple name and logo are trademarks of Apple Inc.
+
 ==============================================================================
 texture2ddecoder 0.1.2
 ==============================================================================

@@ -183,7 +183,7 @@ final class RustGuest {
         switch source {
         case .home(let applications, let documents, let network):
             guard let list = try? PropertyListSerialization.data(fromPropertyList: applications.map(\.path), format: .binary, options: 0) else {
-                return "Could not prepare the list of imported apps."
+                return L("Could not prepare the list of imported apps.")
             }
             opened = list.withUnsafeBytes { bytes in
                 pq_guest_open_home(firmware.path, data.path, NSTemporaryDirectory(), documents.path,
@@ -347,7 +347,7 @@ final class RustGuest {
             if firstFrame {
                 firstFrame = result == 0
                 firstFrameTimeRemaining -= ProcessInfo.processInfo.systemUptime - started
-                if firstFrame && firstFrameTimeRemaining <= 0 { return "Timed out waiting for the first iOS frame" }
+                if firstFrame && firstFrameTimeRemaining <= 0 { return L("Timed out waiting for the first iOS frame") }
             }
             if !continuous && result > 0 {
                 // Pace over consecutive frames. A short render after a slow

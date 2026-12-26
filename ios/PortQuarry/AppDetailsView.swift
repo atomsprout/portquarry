@@ -7,9 +7,9 @@ enum AppDataAction: UInt32, Identifiable {
     var id: UInt32 { rawValue }
     var title: String {
         switch self {
-        case .export: return "Export Data"
-        case .import: return "Import Data"
-        case .clear: return "Clear Data"
+        case .export: return L("Export Data")
+        case .import: return L("Import Data")
+        case .clear: return L("Clear Data")
         }
     }
 }
@@ -39,7 +39,7 @@ private struct AppDetails {
         }
         guard success else { throw AppDataError(String(cString: error)) }
         let fields = try PropertyListDecoder().decode([String].self, from: payload)
-        guard fields.count == 6 else { throw AppDataError("Could not read app details") }
+        guard fields.count == 6 else { throw AppDataError(L("Could not read app details")) }
         return Self(name: fields[0], identifier: fields[1], version: fields[2], minimumOS: fields[3],
                     dataSize: Int64(fields[4]), canImport: fields[5] == "true")
     }
@@ -63,38 +63,44 @@ struct AppDetailsView: View {
         List {
             if let details {
                 Section {
-                    CompatibleLabeledContent("Name", value: details.name)
-                    CompatibleLabeledContent("Bundle Identifier", value: details.identifier)
-                    CompatibleLabeledContent("Version", value: details.version.isEmpty ? "Unknown" : details.version)
-                    CompatibleLabeledContent("Minimum iOS", value: details.minimumOS.isEmpty ? "Unknown" : details.minimumOS)
-                    CompatibleLabeledContent("App Data", value: details.dataSize.map {
+                    CompatibleLabeledContent(L("Name"), value: details.name)
+                    CompatibleLabeledContent(L("Bundle Identifier"), value: details.identifier)
+                    CompatibleLabeledContent(L("Version"), value: details.version.isEmpty ? L("Unknown") : details.version)
+                    CompatibleLabeledContent(L("Minimum iOS"), value: details.minimumOS.isEmpty ? L("Unknown") : details.minimumOS)
+                    CompatibleLabeledContent(L("App Data"), value: details.dataSize.map {
                         ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
-                    } ?? "No data yet")
+                    } ?? L("No data yet"))
                 }
             } else if loading {
                 ProgressView()
             }
             Section {
-                Button("Open", action: open).disabled(!canOpen)
+                Button(L("Open"), action: open).disabled(!canOpen)
                 if let details {
-                    NavigationLink("Compatibility") {
+                    NavigationLink {
                         CompatibilityView(identifier: details.identifier, version: details.version)
+                    } label: {
+                        Text(L("Compatibility"))
                     }.disabled(details.dataSize == nil)
-                    NavigationLink("App Files") {
+                    NavigationLink {
                         GuestFilesView(identifier: details.identifier, backups: false)
+                    } label: {
+                        Text(L("App Files"))
                     }.disabled(details.dataSize == nil)
-                    NavigationLink("Backups") {
+                    NavigationLink {
                         GuestFilesView(identifier: details.identifier, backups: true)
+                    } label: {
+                        Text(L("Backups"))
                     }.disabled(details.dataSize == nil)
-                    Button("Export Data") { change(.export, details: details) }
+                    Button(L("Export Data")) { change(.export, details: details) }
                         .disabled(details.dataSize == nil)
-                    Button("Import Data") { confirmation = .import }
+                    Button(L("Import Data")) { confirmation = .import }
                         .disabled(details.dataSize == nil || !details.canImport)
-                    Button("Clear Data", role: .destructive) { confirmation = .clear }
+                    Button(L("Clear Data"), role: .destructive) { confirmation = .clear }
                         .disabled(details.dataSize == nil)
                 }
                 if session.isRemovableApplication(application) {
-                    Button("Remove", role: .destructive) {
+                    Button(L("Remove"), role: .destructive) {
                         do {
                             try session.removeApplication(application, network: network, sound: sound)
                             dismiss()
@@ -105,7 +111,7 @@ struct AppDetailsView: View {
                 }
             } footer: {
                 if let details, details.dataSize != nil, !details.canImport {
-                    Text("To import, place the backup in Files → On My iPhone or iPad → PortQuarry → App Data → \(details.identifier).")
+                    Text(LF("To import, place the backup in Files → On My iPhone or iPad → PortQuarry → App Data → %@.", details.identifier))
                 }
             }
             if let message {
@@ -126,14 +132,14 @@ struct AppDetailsView: View {
             get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { action in
-            Button("Cancel", role: .cancel) {}
+            Button(L("Cancel"), role: .cancel) {}
             Button(action.title, role: .destructive) {
                 if let details { change(action, details: details) }
             }
         } message: { action in
             Text(action == .import
-                ? "This replaces the app’s current data for each folder included in the backup."
-                : "This deletes the app’s Documents and Library data. The app stays installed.")
+                ? L("This replaces the app’s current data for each folder included in the backup.")
+                : L("This deletes the app’s Documents and Library data. The app stays installed."))
         }
     }
 
@@ -158,9 +164,9 @@ struct AppDetailsView: View {
             switch result {
             case .success:
                 switch action {
-                case .export: message = "Exported to Files → On My iPhone or iPad → PortQuarry → App Data → \(details.identifier)."
-                case .import: message = "App data imported."
-                case .clear: message = "App data cleared."
+                case .export: message = LF("Exported to Files → On My iPhone or iPad → PortQuarry → App Data → %@.", details.identifier)
+                case .import: message = L("App data imported.")
+                case .clear: message = L("App data cleared.")
                 }
             case .failure(let error): message = error.localizedDescription
             }

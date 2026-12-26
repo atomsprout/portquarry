@@ -29,6 +29,12 @@ final class NativeRuntime {
     static native String[] nativeAppDetails(String application, String volume, String storage) throws IOException;
     static native String nativeAppDataChange(int action, String volume, String storage, String identifier)
         throws IOException;
+    /** Writes every guest record and imported app archive to output. Stop the guest first. */
+    static native String nativeExportAll(String volume, String documents, String output, String version)
+        throws IOException;
+    /** Replaces every guest record and imported app archive with a backup. Stop the guest first. */
+    static native String nativeImportAll(String volume, String documents, String archive)
+        throws IOException;
 
     /** The imported app SpringBoard was asked to delete, or null. */
     static native String nativeTakeApplicationRemoval();

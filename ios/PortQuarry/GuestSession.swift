@@ -807,7 +807,7 @@ final class GuestSession: ObservableObject {
         if handle.readData(ofLength: 4) == Data([0x50, 0x4B, 0x03, 0x04]) {
             return "\(fileExtension == "zip" ? stem : file.lastPathComponent).ipa"
         }
-        throw ApplicationFileError(errorDescription: "\(file.lastPathComponent) is not an .ipa file.")
+        throw ApplicationFileError(errorDescription: LF("%@ is not an .ipa file.", file.lastPathComponent))
     }
 
     /// Shows an added or removed app on the running Home screen at once, as iOS does.
@@ -865,7 +865,7 @@ final class GuestSession: ObservableObject {
     /// Verifies, decrypts and unpacks an IPSW into a new firmware generation.
     func installFirmware(package: URL, key: String, removeWhenDone: Bool) {
         if package.startAccessingSecurityScopedResource() { scopedArchive = package }
-        phase = .installing("Checking the download", 0)
+        phase = .installing(L("Checking the download"), 0)
         installGeneration { [weak self] destination in
             let failure = RustFirmwareImport.installIpsw(package, key: key, into: destination) { [weak self] label, fraction in
                 DispatchQueue.main.async { self?.phase = .installing(label, fraction) }
@@ -927,6 +927,8 @@ final class GuestSession: ObservableObject {
     }
 
     @Published private(set) var isChangingAppData = false
+    /// What whole-device transfer is running, shown next to the backup controls in Settings.
+    @Published private(set) var backupStatus: String?
 
     func readAppData(_ read: @escaping () -> Void) {
         if rustGuest?.readAppData(read) != true {
@@ -937,7 +939,7 @@ final class GuestSession: ObservableObject {
     func fileOperation(writing: Bool, network: Bool, sound: Bool,
                        work: @escaping () throws -> [String], finished: @escaping (Result<[String], Error>) -> Void) {
         guard !isChangingAppData, !hasPendingStart else {
-            finished(.failure(AppDataError("iOS 6 is busy")))
+            finished(.failure(AppDataError(L("iOS 6 is busy"))))
             return
         }
         let restart = writing && rustGuest != nil
@@ -960,7 +962,7 @@ final class GuestSession: ObservableObject {
     func changeAppData(_ action: AppDataAction, identifier: String, network: Bool, sound: Bool,
                        finished: @escaping (Result<String, AppDataError>) -> Void) {
         guard !isChangingAppData, !hasPendingStart else {
-            finished(.failure(AppDataError("iOS 6 is busy")))
+            finished(.failure(AppDataError(L("iOS 6 is busy"))))
             return
         }
         let restart = action != .export && rustGuest != nil
@@ -982,6 +984,107 @@ final class GuestSession: ObservableObject {
         } else {
             // Wait for RustGuest to close both Home and any suspended application.
             afterGuestStops { DispatchQueue.global(qos: .userInitiated).async { work() } }
+        }
+    }
+
+    /// Writes every iOS 6 record and imported app archive into one file in the temporary
+    /// directory. The running guest is stopped first and started again when the backup is done.
+    func exportEverything(network: Bool, sound: Bool,
+                          finished: @escaping (Result<URL, AppDataError>) -> Void) {
+        guard !isChangingAppData, !hasPendingStart else {
+            finished(.failure(AppDataError(L("iOS 6 is busy"))))
+            return
+        }
+        let restart = rustGuest != nil
+        let volume = rustDataDirectory.path
+        let documents = self.documents.path
+        let version = Report.version
+        isChangingAppData = true
+        backupStatus = L("Exporting all records…")
+        afterGuestStops {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let directory = FileManager.default.temporaryDirectory
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.dateFormat = "yyyyMMdd-HHmmss"
+                let output = directory.appendingPathComponent(
+                    "PortQuarry-backup-\(formatter.string(from: Date())).pqbackup")
+                if let previous = try? FileManager.default.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: nil) {
+                    for url in previous where url.lastPathComponent.hasPrefix("PortQuarry-backup-")
+                        && url.pathExtension == "pqbackup" {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
+                try? FileManager.default.removeItem(at: output)
+                var message = [CChar](repeating: 0, count: 4096)
+                let success = output.path.withCString { destination in
+                    volume.withCString { volume in
+                        documents.withCString { documents in
+                            version.withCString { version in
+                                pq_guest_backup_export(volume, documents, destination, version,
+                                                       &message, message.count)
+                            }
+                        }
+                    }
+                }
+                if !success { try? FileManager.default.removeItem(at: output) }
+                let detail = String(cString: message)
+                DispatchQueue.main.async {
+                    self.isChangingAppData = false
+                    self.backupStatus = nil
+                    if restart { self.runHome(network: network, sound: sound) }
+                    if success {
+                        finished(.success(output))
+                    } else {
+                        finished(.failure(AppDataError(detail.isEmpty
+                            ? L("The backup could not be written") : detail)))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Replaces every iOS 6 record and imported app with `archive`. The complete archive is
+    /// checked before anything is replaced, and the running guest is started again afterwards.
+    func importEverything(from archive: URL, network: Bool, sound: Bool,
+                          finished: @escaping (Result<String, AppDataError>) -> Void) {
+        guard !isChangingAppData, !hasPendingStart else {
+            finished(.failure(AppDataError(L("iOS 6 is busy"))))
+            return
+        }
+        let restart = rustGuest != nil
+        let volume = rustDataDirectory.path
+        let documents = self.documents.path
+        isChangingAppData = true
+        backupStatus = L("Importing all records…")
+        afterGuestStops {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let scoped = archive.startAccessingSecurityScopedResource()
+                defer { if scoped { archive.stopAccessingSecurityScopedResource() } }
+                var message = [CChar](repeating: 0, count: 4096)
+                let success = archive.path.withCString { source in
+                    volume.withCString { volume in
+                        documents.withCString { documents in
+                            pq_guest_backup_import(volume, documents, source, &message, message.count)
+                        }
+                    }
+                }
+                let detail = String(cString: message)
+                DispatchQueue.main.async {
+                    self.isChangingAppData = false
+                    self.backupStatus = nil
+                    self.requestedRemoval = nil
+                    self.objectWillChange.send()
+                    if restart { self.runHome(network: network, sound: sound) }
+                    if success {
+                        finished(.success(detail))
+                    } else {
+                        finished(.failure(AppDataError(detail.isEmpty
+                            ? L("The backup could not be read") : detail)))
+                    }
+                }
+            }
         }
     }
 

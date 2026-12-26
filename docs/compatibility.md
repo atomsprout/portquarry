@@ -1,5 +1,9 @@
 # Compatibility
 
+## PortQuarry 0.9.6
+
+**Settings > General > About no longer crashes with an existing photo library.** The original PhotoLibraryServices builds its format table from `ImageSpecifications` in the checkpoint photo cache. When About needed that table before the original checkpointd had written the cache, `__formatInfoForFormat` dereferenced a null table and took Settings down. Settings now prepares the cache while launching, without starting assetsd early. A cache is accepted only when it has `PhotoVideosSupported` and a non-empty `ImageSpecifications` list, so an incomplete or old cache is generated again by checkpointd. The Settings smoke test now seeds an incomplete cache and checks that About opens and that the cache was repaired; a checkpoint unit test verifies the stricter cache validation.
+
 ## PortQuarry 0.8.2
 
 **Minecraft PE 0.7.2 ([#100](https://github.com/atomsprout/portquarry/issues/100)).** Moving the direction pad no longer starts a frame wait for the camera finger. Each finger keeps its own deadline until a frame appears or 33 ms elapse. This addresses a delay when walking and turning together. Slow pans can still stutter.

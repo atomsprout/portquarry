@@ -16,6 +16,7 @@ case "$FIRMWARE" in
 esac
 cd "$REPO/ios"
 DERIVED=../build/ios-derived-device-native
+mkdir -p ../build
 xcodegen generate >/dev/null
 if [ -n "$IOS_MARKETING_VERSION" ]; then
     set -- "MARKETING_VERSION=$IOS_MARKETING_VERSION"

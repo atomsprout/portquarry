@@ -1,6 +1,6 @@
 # Managing apps and guest files
 
-Open Settings, then choose an installed app under **Your apps**. Launch it once to create its private data before editing. Older apps that share the guest home do not have separate folders and cannot use these controls. Save your game first. Writing data or changing compatibility settings restarts the guest and closes suspended apps.
+Open Settings, choose **Your apps**, then choose an installed app. Launch it once to create its private data before editing. Older apps that share the guest home do not have separate folders and cannot use these controls. Save your game first. Writing data or changing compatibility settings restarts the guest and closes suspended apps.
 
 ## App files
 
@@ -13,6 +13,21 @@ To install offline resources, open the destination first, then import a file or 
 Give each snapshot a different name. Each one includes Documents and Library, including the game’s saved preferences. Temporary files, device preference links and PortQuarry compatibility options stay separate. Restoring replaces the two directories, including files added since that backup. Keep a separate copy before restoring. The existing App Data export remains available.
 
 Snapshots live under Backups in PortQuarry's document storage. They can contain private data. Copy important backups out of the app before uninstalling PortQuarry.
+
+## Moving all records to another device
+
+The gear menu has **Export All Records…** and **Import All Records…**. A whole-device backup is one `.pqbackup` file containing:
+
+- The complete iOS 6 guest data volume: Notes, Contacts, Calendar, Photos, Messages, call history, Safari bookmarks and history, keyboard and system preferences, and every app's Documents, Library and other saved data under `/var`.
+- The imported apps that live directly in Documents or in Documents/Apps, including `.ipa` files and `.app` bundles, so the Home screen looks the same after the move.
+
+The iOS 6 firmware is not included. Install firmware on the new device first, then import the backup. Backups use the same format on Android and on iPhone and iPad, so guest records and `.ipa` apps can move between them; unpacked `.app` bundles in Documents are only listed by the iOS host.
+
+**Export All Records…** stops the guest, writes the complete backup to a temporary staging file, and then hands the finished file to the system destination picker (Android) or share sheet (iPhone and iPad). A failed export never leaves a partial backup at the destination. On Android the system file picker chooses where to save it; on iPhone and iPad the share sheet can save it to Files, AirDrop it, or send it to another device. Home starts again when the export finishes. Keep the file somewhere safe; it contains private data. Media such as photos and music are stored uncompressed and the rest uses fast compression.
+
+**Import All Records…** asks for confirmation, then replaces every guest record and all imported apps on this device with the backup. Other files in Documents (single-app exports, snapshots, diagnostics, logs) are left alone. The whole archive is extracted into a staging folder and checked against its manifest before anything is replaced. A damaged, truncated, unsupported or incomplete backup is refused and leaves the current records unchanged. If publishing the new volume or apps fails, the previous volume and apps are moved back; an unrecoverable error names the folder that kept them. The guest is stopped during import and Home starts again when it finishes. Export the current records first if you may need them.
+
+The transfer needs temporary storage about the size of the backup while exporting, and roughly the size of the records it extracts while importing. Keep PortQuarry open while it runs.
 
 ## Compatibility
 

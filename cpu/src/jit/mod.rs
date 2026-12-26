@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 pub(crate) const HOT_VISITS: u32 = 32;
 pub(crate) const EXTRA_DECLINED: u32 = HOT_VISITS + 1;
 pub(crate) const FIRST_BLOCK: u32 = EXTRA_DECLINED + 1;
-const BLOCK_LIMIT: usize = 16;
+const BLOCK_LIMIT: usize = 128;
 const MIN_BLOCK: usize = 3;
 const CODE_CAPACITY: usize = 8 * 1024 * 1024;
 const EXTRA_CAPACITY: usize = 4 * 1024 * 1024;
@@ -33,7 +33,7 @@ pub(crate) fn restart_after(inst: &crate::inst::Inst, thumb: bool) -> bool {
         || (thumb && inst.cond != 14)
 }
 
-type BlockCode = unsafe extern "C" fn(*mut State, *const usize) -> u64;
+type BlockCode = unsafe extern "C" fn(*mut State, *const usize, u64) -> u64;
 
 #[derive(Clone, Copy)]
 struct Block {
@@ -194,6 +194,12 @@ impl Jit {
         self.profile.restored
     }
 
+    #[cfg(test)]
+    pub(crate) fn disable_for_test(&mut self) {
+        self.disabled = true;
+    }
+
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn execute(
         &mut self,
@@ -204,11 +210,26 @@ impl Jit {
         epoch: u64,
         handle: u32,
     ) -> Option<(u32, u64)> {
-        if PROFILE {
-            self.profile.probes += 1;
-        }
         if self.epoch != epoch {
             return None;
+        }
+        self.execute_cached(mem, state, until, budget, handle)
+    }
+
+    /// Execute a block whose handle was validated against the current code epoch
+    /// by the CPU cache lookup. `run_cached_jit` only passes handles that passed
+    /// that check; ordinary callers should use `execute`.
+    #[inline(always)]
+    pub(crate) fn execute_cached(
+        &mut self,
+        mem: &Memory,
+        state: &mut State,
+        until: u32,
+        budget: u64,
+        handle: u32,
+    ) -> Option<(u32, u64)> {
+        if PROFILE {
+            self.profile.probes += 1;
         }
         let block = *self.blocks.get((handle - FIRST_BLOCK) as usize)?;
         if budget < block.instructions || (state.r[15]..block.end).contains(&until) {
@@ -217,7 +238,12 @@ impl Jit {
 
         // The dispatch call owns the sole active CPU for this memory. The host code takes only
         // that CPU's state and page table and can access guest memory only through checked entries.
-        let result = unsafe { (block.code)(state, mem.jit_table()) };
+        let loop_limit = if budget >= emit::LOOP_BATCH_MIN {
+            budget.min(emit::LOOP_BATCH_MAX)
+        } else {
+            block.instructions
+        };
+        let result = unsafe { (block.code)(state, mem.jit_table(), loop_limit) };
         let retired = u64::from(result as u32);
         if PROFILE {
             self.profile.calls += 1;
@@ -274,11 +300,37 @@ impl Jit {
             let Some(next) = pc.checked_add(u32::from(inst.len)) else {
                 break;
             };
-            ops.push((pc, inst));
+            let at = pc;
+            let branch_target = emit::branch_target(at, &inst, thumb);
+            ops.push((at, inst));
             pc = next;
             if emit::terminates(&inst) {
-                break;
+                let can_continue = branch_target.is_some_and(|target| {
+                    target >= next
+                        && target > at
+                        && target >> PAGE_SHIFT == page
+                        && target - next <= 4 * (BLOCK_LIMIT - ops.len()) as u32
+                });
+                if !can_continue {
+                    break;
+                }
             }
+        }
+        // A forward conditional branch can continue only when its target was decoded too.
+        // Otherwise it stays the block's terminating instruction; everything decoded after it
+        // is dropped.
+        // Dropping a suffix can also remove the target of an earlier forward branch. Walk
+        // backwards in that case until every local branch still has its label.
+        while let Some(index) = ops.iter().enumerate().find_map(|(index, &(at, ref inst))| {
+            let target = emit::branch_target(at, inst, thumb)?;
+            (target > at
+                && index + 1 < ops.len()
+                && !ops[index + 1..].iter().any(|&(address, _)| address == target))
+            .then_some(index)
+        }) {
+            let (at, inst) = ops[index];
+            pc = at.wrapping_add(u32::from(inst.len));
+            ops.truncate(index + 1);
         }
         if ops.len() < MIN_BLOCK {
             return None;

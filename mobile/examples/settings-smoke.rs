@@ -25,10 +25,28 @@ fn main() -> io::Result<()> {
         .tempdir_in(output)?;
     let mut device = Device::unlocked(Path::new(root), output, scratch.path())?;
 
+    // Reproduce the state an interrupted or older checkpointd write leaves behind:
+    // a cache that has PhotoVideosSupported but no asset-format specifications.
+    // Opening Settings must regenerate it before About asks PhotoLibraryServices
+    // for its format table.
+    let checkpoint = scratch
+        .path()
+        .join("data/mobile/Library/Caches/Checkpoint.plist");
+    fs::create_dir_all(checkpoint.parent().unwrap())?;
+    let mut incomplete = plist::Dictionary::new();
+    incomplete.insert(
+        "PhotoVideosSupported".into(),
+        plist::Value::Boolean(true),
+    );
+    plist::Value::Dictionary(incomplete)
+        .to_file_binary(&checkpoint)
+        .map_err(io::Error::other)?;
+
     device.tap(SETTINGS)?;
     device.wait("Settings", 30, |frame| !shows_home(frame))?;
     device.run(Duration::from_secs(4))?;
     tap(&mut device, (160.0, 360.0))?;
+    device.run(Duration::from_secs(3))?;
     tap(&mut device, (160.0, 97.0))?;
     // About draws light cells in both places. On the frozen General page the first
     // point is in the blue selection, and the second is in the gap between groups.
@@ -38,7 +56,20 @@ fn main() -> io::Result<()> {
             .all(|(x, y)| frame.rgb_pixel(x, y).iter().all(|&channel| channel > 235))
     })?;
     device.save("about")?;
-    println!("PASS: About opened");
+    let repaired = plist::Value::from_file(&checkpoint)
+        .map_err(io::Error::other)?
+        .into_dictionary()
+        .ok_or_else(|| io::Error::other("the checkpoint cache is not a dictionary"))?;
+    if !repaired
+        .get("ImageSpecifications")
+        .and_then(plist::Value::as_array)
+        .is_some_and(|specifications| !specifications.is_empty())
+    {
+        return Err(io::Error::other(
+            "the incomplete checkpoint cache was not repaired",
+        ));
+    }
+    println!("PASS: About opened after the incomplete checkpoint cache was repaired");
 
     tap(&mut device, (44.0, 40.0))?;
     device.drag((160.0, 420.0), (160.0, 100.0), 20)?;

@@ -8,7 +8,7 @@ struct NetworkHint: View {
     var body: some View {
         VStack {
             if session.showsNetworkHint {
-                Text("iOS 6 tried to use the network. Turn on Guest network access in Settings to allow it.")
+                Text(L("iOS 6 tried to use the network. Turn on Guest network access in Settings to allow it."))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)

@@ -34,9 +34,52 @@ pub(crate) fn cache_ready(path: &Path) -> bool {
         .ok()
         .and_then(plist::Value::into_dictionary)
         .and_then(|cache| {
-            cache
+            let photo_videos = cache
                 .get("PhotoVideosSupported")
                 .and_then(plist::Value::as_boolean)
+                .unwrap_or(false);
+            // PhotoLibraryServices builds its asset-format table from this list.
+            // Without it Settings crashes in __formatInfoForFormat while opening
+            // General > About, so an incomplete cache must be generated again.
+            let image_specifications = cache
+                .get("ImageSpecifications")
+                .and_then(plist::Value::as_array)
+                .is_some_and(|specifications| !specifications.is_empty());
+            Some(photo_videos && image_specifications)
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_ready;
+    use std::io;
+    use std::path::Path;
+
+    fn write_cache(path: &Path, image_specifications: bool) -> io::Result<()> {
+        let mut cache = plist::Dictionary::new();
+        cache.insert("PhotoVideosSupported".into(), plist::Value::Boolean(true));
+        if image_specifications {
+            cache.insert(
+                "ImageSpecifications".into(),
+                plist::Value::Array(vec![plist::Value::Dictionary(plist::Dictionary::new())]),
+            );
+        }
+        plist::Value::Dictionary(cache)
+            .to_file_binary(path)
+            .map_err(io::Error::other)
+    }
+
+    #[test]
+    fn cache_requires_photo_format_specifications() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Checkpoint.plist");
+
+        write_cache(&path, false)?;
+        assert!(!cache_ready(&path));
+
+        write_cache(&path, true)?;
+        assert!(cache_ready(&path));
+        Ok(())
+    }
 }

@@ -685,6 +685,69 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAppDataChange
     }
 }
 
+/// Writes every guest record and imported app archive to `output`. The caller has stopped
+/// the guest. Returns a short description of the backup.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeExportAll<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass,
+    volume: JString,
+    documents: JString,
+    output: JString,
+    version: JString,
+) -> JString<'local> {
+    let result = (|| {
+        let volume = string(&mut env, &volume)?;
+        let documents = string(&mut env, &documents)?;
+        let output = string(&mut env, &output)?;
+        let version = string(&mut env, &version)?;
+        let summary = crate::guest_backup::export(
+            Path::new(&volume),
+            Path::new(&documents),
+            Path::new(&output),
+            &version,
+        )?;
+        env.new_string(summary).map_err(io::Error::other)
+    })();
+    match result {
+        Ok(output) => output,
+        Err(error) => {
+            report(&mut env, error);
+            JString::from(JObject::null())
+        }
+    }
+}
+
+/// Replaces every guest record and imported app archive with a backup. The caller has
+/// stopped the guest. Returns a short description of what was restored.
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeImportAll<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass,
+    volume: JString,
+    documents: JString,
+    archive: JString,
+) -> JString<'local> {
+    let result = (|| {
+        let volume = string(&mut env, &volume)?;
+        let documents = string(&mut env, &documents)?;
+        let archive = string(&mut env, &archive)?;
+        let summary = crate::guest_backup::import(
+            Path::new(&volume),
+            Path::new(&documents),
+            Path::new(&archive),
+        )?;
+        env.new_string(summary).map_err(io::Error::other)
+    })();
+    match result {
+        Ok(output) => output,
+        Err(error) => {
+            report(&mut env, error);
+            JString::from(JObject::null())
+        }
+    }
+}
+
 /// The imported app the user asked SpringBoard to delete, or null.
 #[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTakeApplicationRemoval<'local>(

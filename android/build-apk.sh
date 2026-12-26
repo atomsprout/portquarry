@@ -43,6 +43,7 @@ trap 'rm -r -- "$stage"' EXIT
 mkdir -p "$stage/classes" "$stage/package/lib/arm64-v8a" "$stage/package/assets"
 mkdir -p "$stage/res/mipmap-nodpi"
 cp sites/assets/icon.png "$stage/res/mipmap-nodpi/ic_launcher.png"
+cp android/assets/boot_apple_white.png android/assets/boot_apple_black.png "$stage/package/assets/"
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/resources.zip"
 
 set -- --locked --release --lib --target aarch64-linux-android --manifest-path mobile/Cargo.toml
@@ -80,7 +81,8 @@ if [[ "$release" == false ]]; then
 fi
 "$tools/aapt2" link "$@" "$stage/resources.zip"
 cp LICENSE THIRD-PARTY-NOTICES.txt "$stage/package/assets/"
-(cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/*.so assets/*.ipa assets/*.tar.bz2 \
+(cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/*.so assets/boot_apple_*.png \
+    assets/*.ipa assets/*.tar.bz2 \
     && zip -q "$stage/base.apk" assets/LICENSE assets/*NOTICES.txt)
 "$tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 

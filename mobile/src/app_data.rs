@@ -25,12 +25,8 @@ pub(crate) fn details(
             .and_then(plist::Value::as_string)
             .filter(|value| !value.is_empty())
     };
-    let name = value("CFBundleDisplayName")
-        .or_else(|| value("CFBundleName"))
-        .or_else(|| application.file_stem().and_then(|name| name.to_str()))
-        .unwrap_or("App");
-    let identifier = value("CFBundleIdentifier")
-        .ok_or_else(|| io::Error::other("The app has no bundle identifier"))?;
+    let name = bundle::display_name(&info, application);
+    let identifier = bundle::identifier(&info)?;
     let version = value("CFBundleShortVersionString").or_else(|| value("CFBundleVersion"));
     let minimum = value("MinimumOSVersion");
     let size = match application_data_home(volume, identifier)? {
@@ -55,7 +51,7 @@ pub(crate) fn details(
         .and_then(|folder| directory(&folder))
         .unwrap_or(false);
     Ok([
-        name.to_owned(),
+        name,
         identifier.to_owned(),
         version.unwrap_or("").to_owned(),
         minimum.unwrap_or("").to_owned(),

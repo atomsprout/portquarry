@@ -677,6 +677,36 @@ unsafe extern "C" fn pq_app_details(
 }
 
 #[no_mangle]
+unsafe extern "C" fn pq_app_summary(
+    application: *const c_char,
+    callback: AppDetailsHandler,
+    context: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        let summary = crate::bundle::summary(&path_from_c(application)?)?;
+        let mut fields = plist::Dictionary::new();
+        fields.insert("name".to_owned(), plist::Value::String(summary.name));
+        fields.insert("identifier".to_owned(), plist::Value::String(summary.identifier));
+        if let Some(icon) = summary.icon {
+            fields.insert("icon".to_owned(), plist::Value::Data(icon));
+        }
+        let mut bytes = Vec::new();
+        plist::Value::Dictionary(fields)
+            .to_writer_binary(&mut bytes)
+            .map_err(io::Error::other)?;
+        callback(context, bytes.as_ptr(), bytes.len());
+        Ok(())
+    })();
+    if let Err(reason) = result {
+        write_error(error, capacity, reason);
+        return false;
+    }
+    true
+}
+
+#[no_mangle]
 unsafe extern "C" fn pq_app_data_change(
     action: u32,
     volume: *const c_char,
@@ -698,6 +728,66 @@ unsafe extern "C" fn pq_app_data_change(
         }
         Err(error) => {
             write_error(output, capacity, error);
+            false
+        }
+    }
+}
+
+/// Writes every guest record and imported app archive to `destination`. The host has stopped
+/// the guest. Writes a short description of the backup to `result` on success.
+#[no_mangle]
+unsafe extern "C" fn pq_guest_backup_export(
+    volume: *const c_char,
+    documents: *const c_char,
+    destination: *const c_char,
+    version: *const c_char,
+    result: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let outcome = (|| {
+        crate::guest_backup::export(
+            &path_from_c(volume)?,
+            &path_from_c(documents)?,
+            &path_from_c(destination)?,
+            &text_from_c(version),
+        )
+    })();
+    match outcome {
+        Ok(summary) => {
+            write_text(result, capacity, &summary);
+            true
+        }
+        Err(error) => {
+            write_error(result, capacity, error);
+            false
+        }
+    }
+}
+
+/// Replaces every guest record and imported app archive with `archive`. The host has stopped
+/// the guest. A failed restore leaves the previous records in place and describes the error.
+#[no_mangle]
+unsafe extern "C" fn pq_guest_backup_import(
+    volume: *const c_char,
+    documents: *const c_char,
+    archive: *const c_char,
+    result: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let outcome = (|| {
+        crate::guest_backup::import(
+            &path_from_c(volume)?,
+            &path_from_c(documents)?,
+            &path_from_c(archive)?,
+        )
+    })();
+    match outcome {
+        Ok(summary) => {
+            write_text(result, capacity, &summary);
+            true
+        }
+        Err(error) => {
+            write_error(result, capacity, error);
             false
         }
     }

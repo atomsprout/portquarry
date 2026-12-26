@@ -101,3 +101,158 @@ The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps,
 | Stage 1b | about 9.5 ms |
 | Stages 2 and 3 | about 6 to 7 ms |
 | Stage 4 | unchanged, with 20 to 30 ms less delay |
+
+## JIT: keep forward branches in the block
+
+When JIT is active, the old compiler ended a block at every conditional branch. A forward
+`b<cond>`, `b`, or `cbz`/`cbnz` whose target was already decoded now becomes a label in the
+same generated block; only backward branches, calls and unsupported instructions return to the
+Rust dispatcher. The machine code keeps track of the instructions skipped on the taken path,
+so a block still reports its exact retired count to the budget on every exit, including memory
+guard exits. Flag and cached-register state are flushed at the join. The per-block instruction
+limit rises from 16 to 32.
+
+On an ARM64 Linux host, alternating the baseline and optimized builds on the same runner gave:
+
+| JIT loop | Baseline | Forward branches | + r0-r7 cache, batching and direct destinations |
+| --- | ---: | ---: | ---: |
+| `interpreter-speed` (10-instruction loop with a forward `beq`) | 860.1 M instructions/s | 1069.6 M instructions/s | 3881 M instructions/s |
+| `jit-wide-speed` (22 straight-line instructions per iteration) | 1198.3 M instructions/s | 1227.2 M instructions/s | 6040 M instructions/s |
+
+The last column comes from later ARM64 runner runs and is not an alternating same-run A/B against
+the earlier columns; it shows the relative magnitude, not a controlled percentage for a phone.
+Guest r0-r7 stay in host registers for a whole generated block (r6/r7 use saved callee-saved
+registers), and a backward conditional loop branch re-enters the generated loop for a bounded batch
+(up to 16,384 instructions) instead of returning to the Rust dispatcher every iteration. Exact
+retired counts include skipped instructions, earlier loop iterations and memory-guard exits; the
+budget is checked at loop headers so a batch never overshoots. Cached destinations are written
+directly by most arithmetic, move, extend, bitfield and load emitters, eliminating a result MOV per
+guest write.
+
+A same-runner A/B of the build just before and after the direct-destination change measured
+3823-3824 to 3881-3883 M instructions/s for `interpreter-speed` (+1.5%) and 4101-4102 to 6040 M
+instructions/s for `jit-wide-speed` (+47%). A separate A/B of the six- and eight-register caches
+showed no measurable difference on these two loops, which do not use r6/r7; the larger cache
+targets general code.
+
+The 40-instruction `jit-long-speed` example is beyond the old 32-instruction block limit. Raising
+the limit to 64 lets its backward branch batch as one loop block: same-runner A/B measured
+3408-3411 to 6493-6506 M instructions/s (+90.6%), while the two older shorter-loop benchmarks
+stayed unchanged.
+
+The 80-instruction `jit-longer-speed` example is likewise beyond the 64-instruction limit. Raising
+the limit to 128 measured 3612-3617 to 6911-6912 M instructions/s (+91.2%) on a same-runner A/B,
+with the existing benchmarks unchanged. Limits above 128 are left open only after solving the
+short-range memory-guard exit stub distance and code-size/i-cache costs.
+
+The call-heavy `jit-call-speed` benchmark runs three three-instruction blocks per iteration
+(`BL`/`BX` and a return block). Selective callee-saved frame slots (no frame for r0-r5-only
+non-loop blocks, only used pairs for r6+) raised it from 711-751 to 816-817 M instructions/s
+(+11.6% mean) in a same-runner A/B, while the loop benchmarks stayed unchanged.
+
+The CPU cache lookup already proves a block handle's epoch before `run_cached_jit` dispatches
+it. Splitting the cached executor from the checked test entry removed the duplicate per-block
+epoch branch: `jit-call-speed` measured 564.8-565.0 to 597.7-598.1 M instructions/s (+5.8%
+mean), `jit-wide-speed` 7245-7246 to 7262-7265 (+0.2%), and `interpreter-speed` stayed flat.
+
+The new `jit-readonly-speed` benchmark uses read-only cached r6/r7/r8 operands across three
+blocks per iteration. Flushing only registers that a conservative ops whitelist proves are
+written raised it from 732.5-733.0 to 752.9-753.1 M instructions/s (+2.8% mean); the other four
+loop/call benchmarks stayed unchanged. Writeback/vector/rare opcodes still flush the full mask.
+
+Prologue loads now use a sequential read-before-first-definition mask on the same whitelist.
+This drops over-claimed operands such as a compare's unused destination and definitions that
+overwrite a register before it is read, while predicated writes keep the old value for the exit
+flush. Same-runner A/B: `jit-readonly-speed` 1030.8-1032.3 to 1152.6-1155.4 M instructions/s
+(+11.9% mean); the loop/call benchmarks and the noisy new `jit-writeonly-speed` stayed within
+noise.
+
+Extending the read/write masks to generic `Op::Dp` shifted-operand instructions made a new
+call-heavy `jit-dp-speed` benchmark (three blocks per iteration, read-only r6/r7/r8 sources)
+go from 529.9-530.4 to 568.1-568.5 M instructions/s (+7.2% mean), with the other four
+benchmarks unchanged.
+
+Extending them further to generic byte/word loads/stores, block transfers, writeback and
+`VfpMemory` required loading every not-yet-defined cached destination up front before the first
+possible memory-guard fault. The new three-block `jit-byte-speed` benchmark measured 498.9-499.3
+to 514.8-515.0 M instructions/s (+3.2% mean), with the other five benchmarks unchanged.
+
+The same masks now cover contiguous SIMD structure base/index/writeback operands and treat
+NEON/VFP logical/flag operations as GPR-cache-neutral (with SIMD and VFP memory treated as
+fault points). The existing benchmarks do not contain SIMD, so their timings stayed unchanged.
+
+The loop batch budget was raised from 16,384 to 65,536 retired instructions per host return.
+Same-runner A/B: `interpreter-speed` 4023.0-4024.0 to 4031.3-4031.7 M/s (+0.2%) and
+`jit-wide-speed` 7262.8-7265.9 to 7288.1-7290.4 M/s (+0.35%); call-heavy stayed flat.
+
+Raising that budget again to 262,144 gave another small positive: `interpreter-speed`
+4029.8-4033.2 to 4033.5-4035.0 M/s (+0.08%) and `jit-wide-speed` 7288.2-7290.2 to
+7296.9-7298.9 M/s (+0.12%), with call-heavy flat.
+
+Raising it once more to 1,048,576 gave about +0.03% on `interpreter-speed` and +0.14% on
+`jit-wide-speed`. This is strongly diminishing; future increases need interrupt-latency
+measurements rather than throughput alone.
+
+`umaal` is now JIT-compiled for cached, distinct high/low destinations (64-bit add plus
+`umaddl`); existing benchmarks do not use it and stayed unchanged.
+
+These are ARM64 host measurements, not iPhone 13 Pro measurements. The 94 JIT unit tests on that
+host pass, including the taken/skipped branch budget cases, a memory-guard exit after a taken
+local branch, batched-loop skip accounting, and a batched loop faulting after many completed
+iterations, plus an unconditional forward branch reaching its label in the same block.
+`cpu/tests/jit_random.rs` also compares 200 generated conditional/unconditional forward-branch
+Thumb programs run by the JIT with the reference interpreter, including nested branches whose
+targets were not decoded into the block. The changes affect all JIT-compiled guest code; there are
+no app-specific or Settings-specific cases.
+
+## Direct dispatch and fused branches
+
+The block interpreter used to call every decoded handler through a function pointer. The
+interpreter now stores a one-byte `Action` in each decoded instruction, and the
+run loop executes it through one switch. The decoded record fell from 40 to 28 bytes and an
+indirect call per interpreted instruction disappeared. Flag-setting immediate and register forms
+of `movs`, `adds` and `subs` also fuse with the conditional branch after them. Their dedicated
+handlers stay out of line so that the common loop does not grow. Plain register forms of `ands`,
+`eors`, `orrs`, `bics`, `mvns`, `tst` and `teq`, and moves shifted by an immediate or register, go
+through dedicated `Data` dispatch instead of the general data-processing path. They fuse with a
+following branch in the same way.
+
+On a Windows x86-64 host (Rust 1.101, release build, median of five processes, each the best of
+five runs), the CPU crate's synthetic loops changed as follows. These are interpreter microbenchmark
+results, not phone measurements:
+
+| Loop | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `interpreter-speed`: loads, arithmetic, compare and branch | 568.4 M instructions/s | 613.7 M instructions/s | +8.0% |
+| `interpreter-speed-flags`: flag-setting register arithmetic and moves | 465.6 M instructions/s | 565.9 M instructions/s | +21.5% |
+| `interpreter-speed-logic`: flag-setting logic and immediate shifts | 311.4 M instructions/s | 378.8 M instructions/s | +21.6% |
+
+A same-runner A/B build of `drag-benchmark` on an Intel Mac with JIT off gave these second-round
+(warm) times, in host CPU time per guest frame:
+
+| Drag | Before | After | Time reduction |
+| --- | ---: | ---: | ---: |
+| Home | 18.14 ms | 17.97 ms | +0.9% |
+| Settings | 29.16 ms | 26.11 ms | +10.5% |
+
+Each run started from a fresh guest data volume; the first (cold) round was left out because
+the host's first run was clearly slower for both builds. The warm round ran the baseline first,
+so the Settings gain may include a small order effect. The A/B was on Intel macOS, not on an
+iPhone. In the Settings profile, `LoadWord` (12.8%), `Generic` (8.4%), `Data` (8.0%) and `MovReg`
+(7.9%) remain the largest individual actions; the action counts also show that the new
+flag-register handlers only run for about 0.4% of the Settings instructions.
+
+The CPU tests pass, including 999 generated Thumb programs comparing whole runs with single
+steps, and the crate checks for `aarch64-apple-ios` with and without the JIT feature. There is no
+iPhone measurement of this change yet.
+
+The next steps, in order:
+
+1. On the iPhone 13 Pro, first check whether the fps badge says `JIT`. The JIT remains several
+   times faster than the interpreter; Gnoix's built-in JIT and StikDebug's `universal.js` are the
+   two ways to get it on iOS. The interpreter results above only matter when JIT is unavailable.
+2. Use the profile build's action counts to pick the remaining `Dp` forms worth specializing, such
+   as register-shifted operands and the carry-taking arithmetic modes that still use `Data`.
+3. Recheck the on-device frame time before considering a second guest core or GPU compositing.
+   The guest still runs at 60 Hz; raising the host pacing above 60 Hz would not speed its
+   animations.

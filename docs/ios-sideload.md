@@ -103,7 +103,7 @@ To update, download the new IPA, sign it, and install it as before. The firmware
 
 ## Optional JIT
 
-To use JIT with an independently installed app, sign PortQuarry for development with the `get-task-allow` debug permission. See the [JIT setup and diagnostics](interpreter.md#arm64-jit) for StikDebug, LocalDevVPN, and Xcode/LLDB.
+To use JIT with an independently installed app, sign PortQuarry for development with the `get-task-allow` debug permission. See the [JIT setup and diagnostics](interpreter.md#arm64-jit) for StikDebug, LocalDevVPN, and Xcode/LLDB. When PortQuarry runs in [Gnoix](https://github.com/oilycn/Gnoix)’s multitasking container, turn on JIT for it in Gnoix’s app details; Gnoix’s built-in JIT and automatic developer disk image mount replace that StikDebug setup.
 
 ## Troubleshooting
 

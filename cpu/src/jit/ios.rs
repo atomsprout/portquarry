@@ -1,4 +1,7 @@
-//! Executable code storage prepared by a StikDebug session on physical iOS devices.
+//! Executable code storage prepared by a JIT debugger on physical iOS devices.
+//!
+//! StikDebug's universal.js and Gnoix's built-in TXM debugger both serve the same
+//! `brk #0xf00d` requests, so the same preparation works with either host.
 
 use super::{
     flush_icache, log_ios_text, log_status, CODE_CAPACITY, EXTRA_CAPACITY, READ_EXECUTE, READ_WRITE,
@@ -94,26 +97,27 @@ pub(super) unsafe fn check_legacy_executable(address: *mut c_void, length: usize
     true
 }
 
-/// The caller must have requested universal.js and observed an active debug session.
+/// The caller must have observed an active debug session that services the JIT script's
+/// `brk #0xf00d` requests (StikDebug's universal.js or Gnoix's built-in debugger).
 #[no_mangle]
 pub unsafe extern "C" fn pq_ios_jit_prepare() -> bool {
     if POOL.get().is_some() {
-        log_status(c"StikDebug executable memory was already prepared");
+        log_status(c"Executable JIT memory was already prepared");
         return true;
     }
-    log_status(c"Allocating executable memory for universal.js");
+    log_status(c"Allocating executable memory for the JIT debugger script");
     let executable = allocate_script_mapping();
     let prepared = executable.and_then(|address| {
-        log_status(c"Asking universal.js to prepare the executable mapping");
+        log_status(c"Asking the JIT debugger script to prepare the executable mapping");
         if prepare_region(address, POOL_BYTES) == address {
-            log_status(c"universal.js returned the requested mapping; checking its pages");
+            log_status(c"The JIT debugger script returned the requested mapping; checking its pages");
             writable_alias(address).map(|alias| (address, alias))
         } else {
-            log_status(c"universal.js did not return the requested mapping");
+            log_status(c"The JIT debugger script did not return the requested mapping");
             None
         }
     });
-    log_status(c"Asking universal.js to detach the debugger");
+    log_status(c"Asking the JIT debugger script to detach");
     detach();
     log_status(c"Returned from the debugger detach request");
 
@@ -121,7 +125,7 @@ pub unsafe extern "C" fn pq_ios_jit_prepare() -> bool {
         if let Some(address) = executable {
             vm_deallocate(mach_task_self_, address, POOL_BYTES);
         }
-        log_status(c"StikDebug could not prepare executable memory. Using the interpreter.");
+        log_status(c"The JIT debugger could not prepare executable memory. Using the interpreter.");
         return false;
     };
     if POOL
@@ -135,7 +139,7 @@ pub unsafe extern "C" fn pq_ios_jit_prepare() -> bool {
         vm_deallocate(mach_task_self_, writable, POOL_BYTES);
         vm_deallocate(mach_task_self_, executable, POOL_BYTES);
     }
-    log_status(c"StikDebug prepared executable memory");
+    log_status(c"The JIT debugger prepared executable memory");
     true
 }
 
@@ -161,11 +165,12 @@ unsafe fn allocate_script_mapping() -> Option<usize> {
         }
         return Some(address);
     }
-    log_status(c"No JIT memory slot is available within the universal.js address range");
+    log_status(c"No JIT memory slot is available within the JIT debugger script's address range");
     None
 }
 
-// StikDebug's universal.js services these requests while attached to this process.
+// universal.js (StikDebug) and Gnoix's built-in TXM debugger both service these
+// requests while attached to this process.
 #[unsafe(naked)]
 unsafe extern "C" fn prepare_region(_address: usize, _size: usize) -> usize {
     naked_asm!("mov x16, #1", "brk #0xf00d", "ret");
@@ -203,13 +208,13 @@ unsafe fn writable_alias(executable: usize) -> Option<usize> {
         vm_deallocate(task, address, POOL_BYTES);
         return None;
     }
-    // StikDebug's prepare_memory_region writes to each page. Its script can return an
-    // address even if those writes failed. Verify the marks before letting the guest use it.
+    // The script's prepare_memory_region writes to each page. It can return an address
+    // even if those writes failed. Verify the marks before letting the guest use it.
     if !(0..POOL_BYTES)
         .step_by(crate::mem::host_page())
         .all(|offset| (address as *const u8).add(offset).read_volatile() == 0x69)
     {
-        log_status(c"The JIT mapping is missing the page markers written by universal.js");
+        log_status(c"The JIT mapping is missing the page markers written by the JIT debugger script");
         vm_deallocate(task, address, POOL_BYTES);
         return None;
     }

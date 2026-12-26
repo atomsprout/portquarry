@@ -826,6 +826,138 @@ fn compiled_thumb_branches_use_the_condition_or_register() {
 }
 
 #[test]
+fn a_forward_conditional_branch_stays_inside_its_jit_block() {
+    // mov r0,r0; cmp r0,#0; beq over the next instruction; add r0,r0,#4; add r0,r0,#8; svc 0
+    let mut cpu = machine(
+        &arm(&[0xe1a0_0000, 0xe350_0000, 0x0a00_0000, 0xe280_0004, 0xe280_0008, 0xef00_0080]),
+        false,
+    );
+    for _ in 0..WARM_RUNS {
+        cpu.st.r[0] = 0;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, 5)
+        );
+        assert_eq!(cpu.st.r[0], 8);
+        assert!(cpu.st.z);
+    }
+    assert!(cpu.jit_active());
+
+    // The taken path skips one instruction in the block. Its four retirements leave one
+    // instruction of the budget for SVC; the fall-through path retires all five.
+    cpu.st.r[0] = 0;
+    assert_eq!(
+        run_from_entry(&mut cpu, 5, NO_STOP_ADDRESS),
+        (Stop::Svc, 5)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[15], cpu.st.z), (8, CODE + 24, true));
+    cpu.st.r[0] = 1;
+    assert_eq!(
+        run_from_entry(&mut cpu, 5, NO_STOP_ADDRESS),
+        (Stop::Count, 5)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[15], cpu.st.z), (13, CODE + 20, false));
+}
+
+#[test]
+fn a_forward_branch_exit_keeps_the_retired_prefix_precise() {
+    // cmp r0,#0; beq over the next instruction; add r0,r0,#4; ldr r1,[r2]; svc 0
+    let mut cpu = machine(
+        &arm(&[0xe350_0000, 0x0a00_0000, 0xe280_0004, 0xe592_1000, 0xef00_0080]),
+        false,
+    );
+    assert!(cpu.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    cpu.mem.write32(DATA, 123).unwrap();
+    for _ in 0..WARM_RUNS {
+        cpu.st.r[0] = 0;
+        cpu.st.r[2] = DATA;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, 4)
+        );
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (0, 123));
+    }
+    assert!(cpu.jit_active());
+
+    // The taken branch skipped one instruction before the memory guard exited. The
+    // interpreter resumes at the load with only cmp and beq retired.
+    cpu.st.r[0] = 0;
+    cpu.st.r[1] = 77;
+    cpu.st.r[2] = 0;
+    assert_eq!(
+        run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+        (Stop::Fault, 2)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1], cpu.st.r[15]), (0, 77, CODE + 12));
+    assert_eq!(cpu.last_fault.address, 0);
+}
+
+#[test]
+fn forward_thumb_cbz_branches_stay_in_the_jit_block() {
+    for (encoding, cbz) in [(0xb100, true), (0xb900, false)] {
+        // cbz/cbnz r0, over the next instruction; adds r2,#1; adds r2,#2; svc 0
+        let mut cpu = machine(&thumb(&[encoding, 0x3201, 0x3202, 0xdf00]), true);
+        for _ in 0..WARM_RUNS {
+            cpu.st.r[0] = 0;
+            cpu.st.r[2] = 10;
+            assert_eq!(
+                run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+                (Stop::Svc, if cbz { 3 } else { 4 })
+            );
+            assert_eq!(cpu.st.r[2], if cbz { 12 } else { 13 });
+        }
+        assert!(cpu.jit_active());
+
+        cpu.st.r[0] = 1;
+        cpu.st.r[2] = 10;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, if cbz { 4 } else { 3 })
+        );
+        assert_eq!(cpu.st.r[2], if cbz { 13 } else { 12 });
+    }
+}
+
+#[test]
+fn dropping_an_undecoded_forward_target_also_drops_earlier_branches() {
+    // add r1,#1; cmp r0,#0; beq A; add r0,#1; bne B; add r0,#2; A: add r0,#4;
+    // svc 0; B: add r0,#8; svc 0
+    let mut cpu = machine(
+        &arm(&[
+            0xe281_1001,
+            0xe350_0000,
+            0x0a00_0002,
+            0xe280_0001,
+            0x1a00_0002,
+            0xe280_0002,
+            0xe280_0004,
+            0xef00_0000,
+            0xe280_0008,
+            0xef00_0000,
+        ]),
+        false,
+    );
+    for _ in 0..WARM_RUNS {
+        cpu.st.r[0] = 1;
+        cpu.st.r[1] = 0;
+        assert_eq!(
+            run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+            (Stop::Svc, 7)
+        );
+        assert_eq!((cpu.st.r[0], cpu.st.r[1]), (10, 1));
+    }
+    assert!(cpu.jit_active());
+
+    cpu.st.r[0] = 0;
+    cpu.st.r[1] = 0;
+    assert_eq!(
+        run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS),
+        (Stop::Svc, 5)
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1]), (4, 1));
+}
+
+#[test]
 fn compiled_link_and_exchange_preserve_pc_alignment_and_old_lr() {
     for (encoding, link) in [(0xe12f_ff1e, false), (0xe12f_ff3e, true)] {
         // mov r0,#1; add r0,r0,#2; bx/blx lr; svc 0; [pad; thumb svc 0].
@@ -1888,4 +2020,644 @@ fn muls_in_thumb_it_keeps_the_interpreter_flags() {
         assert_eq!(cpu.st.r[0], 0xffff_fffe);
         assert!(cpu.st.z && cpu.st.c && !cpu.st.n && !cpu.st.v);
     }
+}
+
+#[test]
+fn batched_backward_loop_keeps_skips_and_retired_counts_precise() {
+    // loop: adds r1,#1; cmp r1,#3; beq skip; adds r2,#1; skip: subs r0,#1;
+    //       bne loop; svc 0
+    // Only the r1==3 iteration skips the r2 increment.
+    let code = thumb(&[0x3101, 0x2903, 0xd000, 0x3201, 0x3801, 0xd1f9, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    cpu.st.r[0] = 100;
+    let initial = cpu.st;
+    let mut reference = machine(&code, true);
+    reference.st = initial;
+    reference.disable_jit_for_test();
+    reference.st.r[15] = CODE;
+    assert_eq!(reference.run(u64::MAX, CODE + 12), Stop::Until);
+    assert_eq!(reference.executed, 599);
+    assert_eq!((reference.st.r[0], reference.st.r[1], reference.st.r[2]), (0, 100, 99));
+
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    let result = jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id);
+    assert_eq!(result, Some((CODE + 12, 599)));
+    cpu.st.r[15] = CODE + 12;
+    assert_eq!(cpu.st.r[..15], reference.st.r[..15]);
+    assert_eq!(cpu.st.cpsr(), reference.st.cpsr());
+    assert_eq!(cpu.st.thumb, reference.st.thumb);
+
+    // A shorter budget stops at a loop boundary rather than overshooting it.
+    let mut limited = machine(&code, true);
+    limited.st.r[0] = 1000;
+    let (mut jit, epoch, id) = compile_test_block(&mut limited);
+    assert_eq!(
+        jit.execute(&limited.mem, &mut limited.st, NO_STOP_ADDRESS, 256, epoch, id),
+        Some((CODE, 251))
+    );
+    assert_eq!((limited.st.r[0], limited.st.r[1], limited.st.r[2]), (958, 42, 41));
+}
+
+#[test]
+fn batched_loop_memory_exit_reports_all_completed_iterations() {
+    // loop: ldr r2,[r1]; adds r1,#4; subs r0,#1; bne loop; svc 0
+    let code = thumb(&[0x680a, 0x3104, 0x3801, 0xd1fb, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    assert!(cpu.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    cpu.mem.write32(DATA + PAGE as u32 - 4, 0xaabb_ccdd).unwrap();
+    cpu.st.r[0] = 100;
+    cpu.st.r[1] = DATA + PAGE as u32 - 4;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE, 4))
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]), (99, DATA + PAGE as u32, 0xaabb_ccdd));
+
+    // A fresh full run warms the block and then batches it; compare with an
+    // interpreter-only reference.
+    let mut fresh = machine(&code, true);
+    assert!(fresh.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    fresh.mem.write32(DATA + PAGE as u32 - 4, 0xaabb_ccdd).unwrap();
+    fresh.st.r[0] = 2000;
+    fresh.st.r[1] = DATA;
+    fresh.st.r[15] = CODE;
+    let mut reference = machine(&code, true);
+    assert!(reference.mem.map(DATA, PAGE, (PROT_R | PROT_W) as u32));
+    reference.mem.write32(DATA + PAGE as u32 - 4, 0xaabb_ccdd).unwrap();
+    reference.st = fresh.st;
+    reference.disable_jit_for_test();
+    let candidate_stop = fresh.run(u64::MAX, NO_STOP_ADDRESS);
+    let reference_stop = reference.run(u64::MAX, NO_STOP_ADDRESS);
+    assert_eq!(candidate_stop, Stop::Fault);
+    assert_eq!(candidate_stop, reference_stop);
+    assert_eq!(fresh.executed, reference.executed);
+    assert_eq!(fresh.st.r[..15], reference.st.r[..15]);
+    assert_eq!(fresh.st.cpsr(), reference.st.cpsr());
+}
+
+#[test]
+fn unconditional_forward_branch_reaches_its_label_in_the_same_block() {
+    // adds r0,#1; b skip; adds r0,#100; skip: adds r1,#1; svc 0
+    let code = thumb(&[0x3001, 0xe000, 0x3064, 0x3101, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 8, 3))
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[1]), (1, 1));
+}
+
+#[test]
+fn batched_loop_can_start_after_a_block_prefix() {
+    // movs r3,#0; loop: adds r2,#1; subs r0,#1; bne loop; adds r3,#1; svc 0
+    let code = thumb(&[0x2300, 0x3201, 0x3801, 0xd1fc, 0x3301, 0xdf00]);
+    let mut cpu = machine(&code, true);
+    cpu.st.r[0] = 100;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE + 8, 301))
+    );
+    assert_eq!((cpu.st.r[0], cpu.st.r[2], cpu.st.r[3]), (0, 100, 0));
+
+    let mut limited = machine(&code, true);
+    limited.st.r[0] = 1000;
+    let (mut jit, epoch, id) = compile_test_block(&mut limited);
+    assert_eq!(
+        jit.execute(&limited.mem, &mut limited.st, NO_STOP_ADDRESS, 256, epoch, id),
+        Some((CODE + 2, 256))
+    );
+    assert_eq!((limited.st.r[0], limited.st.r[2]), (915, 85));
+}
+
+#[test]
+fn cached_high_registers_roundtrip_and_flush() {
+    // add r8,r0,#1; add r9,r8,#2; ...; add r14,r13,#64; svc 0
+    let code = arm(&[
+        0xe280_8001,
+        0xe288_9002,
+        0xe289_a004,
+        0xe28a_b008,
+        0xe28b_c010,
+        0xe28c_d020,
+        0xe28d_e040,
+        0xef00_0000,
+    ]);
+    let mut cpu = machine(&code, false);
+    cpu.st.r[0] = 10;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 28, 7))
+    );
+    assert_eq!(
+        [cpu.st.r[8], cpu.st.r[9], cpu.st.r[10], cpu.st.r[11], cpu.st.r[12], cpu.st.r[13], cpu.st.r[14]],
+        [11, 13, 17, 25, 41, 73, 137]
+    );
+}
+
+#[test]
+fn extended_loop_frame_batches_host_r8_counter() {
+    // mov r8,r0; loop: subs r8,r8,#1; bne loop; svc 0
+    let code = arm(&[0xe1a0_8000, 0xe258_8001, 0x1aff_fffd, 0xef00_0000]);
+    let mut cpu = machine(&code, false);
+    cpu.st.r[0] = 100;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE + 12, 201))
+    );
+    assert_eq!(cpu.st.r[8], 0);
+}
+
+#[test]
+fn loop_head_partial_flag_writer_preserves_carry_and_overflow() {
+    // loop: sub r0,r0,#1 (no flags); tst r0,r0 (writes NZ only); bne loop; svc
+    let code = arm(&[0xe240_0001, 0xe110_0000, 0x1aff_fffc, 0xef00_0000]);
+    let mut cpu = machine(&code, false);
+    cpu.st.r[0] = 100;
+    cpu.st.n = true;
+    cpu.st.z = true;
+    cpu.st.c = true;
+    cpu.st.v = true;
+    cpu.st.r[15] = CODE;
+    let (mut jit, epoch, id) = compile_test_block(&mut cpu);
+    assert_eq!(
+        jit.execute(&cpu.mem, &mut cpu.st, NO_STOP_ADDRESS, 1024, epoch, id),
+        Some((CODE + 12, 300))
+    );
+    assert_eq!(cpu.st.r[0], 0);
+    assert!(cpu.st.c && cpu.st.v && cpu.st.z && !cpu.st.n);
+}
+
+#[test]
+fn compiled_count_bits_reverse_bits_extract_and_multiply_subtract() {
+    // clz r1,r0; rev r2,r0; rev16 r3,r0; rbit r4,r0; revsh r5,r0;
+    // sbfx r6,r0,#4,#8; mls r7,r8,r9,r10; svc
+    let bytes = arm(&[
+        0xe16f_1f10,
+        0xe6bf_2f30,
+        0xe6bf_3fb0,
+        0xe6ff_4f30,
+        0xe6ff_5fb0,
+        0xe7a7_6250,
+        0xe067_a998,
+        0xef00_0000,
+    ]);
+    for input in [0, 1, 0x1234_5678, 0x8000_0007, u32::MAX] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = input;
+            cpu.st.r[8] = 7;
+            cpu.st.r[9] = 11;
+            cpu.st.r[10] = 100;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 28, 7))
+        );
+        assert_eq!(reference.run(64, CODE + 28), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+        assert_eq!(candidate.st.r[7], 100u32.wrapping_sub(7 * 11));
+    }
+}
+
+#[test]
+fn compiled_long_multiplies_match_interpreter_and_preserve_flags() {
+    // umull r2,r3,r0,r1; umlal r2,r3,r0,r1; smull r4,r5,r0,r1; smlal r4,r5,r0,r1; svc
+    let bytes = arm(&[
+        0xe082_3190,
+        0xe0a2_3190,
+        0xe0c4_5190,
+        0xe0e4_5190,
+        0xef00_0000,
+    ]);
+    for (a, b) in [(1u32, 2u32), (u32::MAX, 2), (0x8000_0000, 3), (0, 0), (0x7fff_ffff, u32::MAX)] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = a;
+            cpu.st.r[1] = b;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 16, 4))
+        );
+        assert_eq!(reference.run(64, CODE + 16), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+
+    // umulls r2,r3,r0,r1; smulls r4,r5,r0,r1; mov r6,r0; svc (N/Z from the 64-bit result)
+    let flags = arm(&[0xe092_3190, 0xe0d4_5190, 0xe1a0_6000, 0xef00_0000]);
+    let mut candidate = machine(&flags, false);
+    candidate.st.c = true;
+    candidate.st.v = true;
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&flags, false);
+    reference.st = candidate.st;
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.r[0] = 0xffff_ffff;
+        cpu.st.r[1] = 2;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+}
+
+#[test]
+fn compiled_mcr_tls_write_and_cp15_barriers_match_interpreter() {
+    // mcr p15,0,r1,c13,c0,2; mcr p15,0,r0,c7,c10,4; mcr p15,0,r0,c7,c10,4; svc
+    let bytes = arm(&[
+        0xee0d_1f50,
+        0xee07_0f9a,
+        0xee07_0f9a,
+        0xef00_0000,
+    ]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.r[0] = u32::MAX;
+        cpu.st.r[1] = 0x1234_5678;
+        cpu.st.tls_rw = 0xdead_beef;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    assert_eq!(candidate.st.tls_rw, 0x1234_5678);
+    assert_eq!(candidate.st.tls_rw, reference.st.tls_rw);
+}
+
+#[test]
+fn compiled_pack_halfword_matches_interpreter_and_preserves_flags() {
+    // pkhbt r0,r1,r2,lsl #16; pkhtb r3,r4,r5,asr #8; pkhbt r6,r7,r8; svc
+    let bytes = arm(&[
+        0xe681_0812,
+        0xe684_3455,
+        0xe687_6018,
+        0xef00_0000,
+    ]);
+    for (r2, r5, r8) in [
+        (0x9abc_def0, 0xdead_beef, 0x5566_7788),
+        (0, 0xffff_ffff, 0x8000_0001),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[1] = 0x1234_5678;
+            cpu.st.r[2] = r2;
+            cpu.st.r[4] = 0x0bad_f00d;
+            cpu.st.r[5] = r5;
+            cpu.st.r[7] = 0x1122_3344;
+            cpu.st.r[8] = r8;
+            cpu.st.n = true;
+            cpu.st.c = true;
+            cpu.st.v = true;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_umaal_matches_interpreter() {
+    // umaal r2,r3,r0,r1; umaal r5,r6,r0,r1; mov r7,r2; svc
+    let bytes = arm(&[0xe043_2190, 0xe046_5190, 0xe1a0_7002, 0xef00_0000]);
+    for (a, b, high) in [
+        (u32::MAX, 2, 5u32),
+        (0x8000_0000, 3, 0x1234_5678),
+        (0, 0, 0xffff_fffe),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = a;
+            cpu.st.r[1] = b;
+            cpu.st.r[2] = high;
+            cpu.st.r[3] = 0x89ab_cdef;
+            cpu.st.r[5] = !high;
+            cpu.st.r[6] = 0x1357_9bdf;
+            cpu.st.n = true;
+            cpu.st.v = true;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_sxtb16_matches_interpreter() {
+    // sxtb16 r2,r0; sxtb16 r3,r0,ror #8; mov r7,r2; svc
+    let bytes = arm(&[0xe68f_2070, 0xe68f_3470, 0xe1a0_7002, 0xef00_0000]);
+    for input in [0x80ff_7f01u32, 0x8080_8080, 0xffff_ffff, 0] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = input;
+            cpu.st.c = true;
+            cpu.st.v = true;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_clrex_clears_the_exclusive_monitor() {
+    // clrex; mov r1,#5; mov r2,r1; svc
+    let bytes = arm(&[0xf57f_f01f, 0xe3a0_1005, 0xe1a0_2001, 0xef00_0000]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.excl_valid = true;
+        cpu.st.excl_addr = 0x1234;
+        cpu.st.excl_value = 0xfeed_face;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    assert!(!candidate.st.excl_valid);
+}
+
+#[test]
+fn compiled_extend_byte16_addend_matches_interpreter() {
+    // sxtb16 r2,r0,r3,ror #8; uxtb16 r4,r1,r5,ror #16; mov r7,r2; svc
+    let bytes = arm(&[0xe683_2470, 0xe6c5_4870, 0xe1a0_7002, 0xef00_0000]);
+    for (value, addend) in [
+        (0x80ff_7f01u32, 0x1234_abcd),
+        (0x8080_8080, 0xffff_ffff),
+        (0x0000_0000, 0x0001_ffff),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = value;
+            cpu.st.r[1] = value;
+            cpu.st.r[3] = addend;
+            cpu.st.r[5] = addend;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_mrs_msr_roundtrip_apsr_flags() {
+    // mrs r2,apsr; msr apsr_nzcvq,r3; mrs r4,apsr; mov r7,r2; svc
+    let bytes = arm(&[
+        0xe10f_2000,
+        0xe128_f003,
+        0xe10f_4000,
+        0xe1a0_7002,
+        0xef00_0000,
+    ]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.n = true;
+        cpu.st.z = false;
+        cpu.st.c = true;
+        cpu.st.v = true;
+        cpu.st.q = true;
+        cpu.st.ge = 0xb;
+        cpu.st.r[3] = 0x9000_0000;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 16, 4))
+    );
+    assert_eq!(reference.run(64, CODE + 16), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+}
+
+#[test]
+fn compiled_ssat_usat_saturate_and_set_q() {
+    // ssat r2,#8,r0,lsl #2; usat r3,#8,r1,asr #4; ssat r4,#1,r0; svc
+    let bytes = arm(&[
+        0xe6a7_2110,
+        0xe6e8_3251,
+        0xe6a0_4010,
+        0xef00_0000,
+    ]);
+    for (r0, r1) in [
+        (0x1234_5678u32, 0xffff_ffffu32),
+        (0xffff_ffff, 0x0000_1234),
+        (0, 0),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = r0;
+            cpu.st.r[1] = r1;
+            cpu.st.r[2] = 0;
+            cpu.st.r[3] = 0;
+            cpu.st.r[4] = 0;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_qadd_family_saturates_and_sets_q() {
+    // qadd r2,r0,r1; qsub r3,r0,r1; qdadd r4,r0,r1; qdsub r5,r0,r1; svc
+    let bytes = arm(&[
+        0xe101_2050,
+        0xe121_3050,
+        0xe141_4050,
+        0xe161_5050,
+        0xef00_0000,
+    ]);
+    for (r0, r1) in [
+        (0x7fff_ffffu32, 1u32),
+        (0x8000_0000, 1),
+        (0x4000_0000, 0x4000_0000),
+        (0xffff_ffff, 1),
+        (0x1234_5678, 0),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = r0;
+            cpu.st.r[1] = r1;
+            cpu.st.r[2] = 0;
+            cpu.st.r[3] = 0;
+            cpu.st.r[4] = 0;
+            cpu.st.r[5] = 0;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 16, 4))
+        );
+        assert_eq!(reference.run(64, CODE + 16), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_sel_uses_ge_byte_masks() {
+    // sel r2,r0,r1; sel r3,r0,r1; mov r7,r2; svc
+    let bytes = arm(&[0xe680_2fb1, 0xe680_3fb1, 0xe1a0_7002, 0xef00_0000]);
+    for (x, y) in [
+        (0x1122_3344u32, 0x5566_7788u32),
+        (0xffff_ffff, 0),
+        (0, 0xffff_ffff),
+    ] {
+        for ge in [0u8, 1, 2, 4, 8, 0xa, 0xf] {
+            let mut candidate = machine(&bytes, false);
+            let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+            let mut reference = machine(&bytes, false);
+            reference.disable_jit_for_test();
+            for cpu in [&mut candidate, &mut reference] {
+                cpu.st.r[0] = x;
+                cpu.st.r[1] = y;
+                cpu.st.ge = ge;
+                cpu.st.n = true;
+                cpu.st.c = true;
+                cpu.st.r[15] = CODE;
+            }
+            assert_eq!(
+                jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+                Some((CODE + 12, 3))
+            );
+            assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+            assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+            assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+        }
+    }
+}
+
+#[test]
+fn compiled_ssat16_usat16_saturate_both_lanes() {
+    // ssat16 r2,#8,r0; usat16 r3,#8,r1; mov r7,r2; svc
+    let bytes = arm(&[0xe6a7_2f30, 0xe6e8_3f31, 0xe1a0_7002, 0xef00_0000]);
+    for (r0, r1) in [
+        (0x807f_1234u32, 0xffff_7fffu32),
+        (0x0102_0304, 0x0000_0000),
+        (0xff80_7f7f, 0x8000_0001),
+    ] {
+        let mut candidate = machine(&bytes, false);
+        let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+        let mut reference = machine(&bytes, false);
+        reference.disable_jit_for_test();
+        for cpu in [&mut candidate, &mut reference] {
+            cpu.st.r[0] = r0;
+            cpu.st.r[1] = r1;
+            cpu.st.r[2] = 0;
+            cpu.st.r[3] = 0;
+            cpu.st.r[7] = 0;
+            cpu.st.r[15] = CODE;
+        }
+        assert_eq!(
+            jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+            Some((CODE + 12, 3))
+        );
+        assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+        assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+        assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
+    }
+}
+
+#[test]
+fn compiled_movt_preserves_low_half_at_block_start() {
+    // movt r2,#0x1234; movt r3,#0x5678; mov r7,r2; svc
+    let bytes = arm(&[0xe341_2234, 0xe345_3678, 0xe1a0_7002, 0xef00_0000]);
+    let mut candidate = machine(&bytes, false);
+    let (mut jit, epoch, id) = compile_test_block(&mut candidate);
+    let mut reference = machine(&bytes, false);
+    reference.disable_jit_for_test();
+    for cpu in [&mut candidate, &mut reference] {
+        cpu.st.r[2] = 0x0000_beef;
+        cpu.st.r[3] = 0x0000_cafe;
+        cpu.st.r[15] = CODE;
+    }
+    assert_eq!(
+        jit.execute(&candidate.mem, &mut candidate.st, NO_STOP_ADDRESS, 64, epoch, id),
+        Some((CODE + 12, 3))
+    );
+    assert_eq!(reference.run(64, CODE + 12), Stop::Until);
+    assert_eq!(candidate.st.r[..15], reference.st.r[..15]);
+    assert_eq!(candidate.st.cpsr(), reference.st.cpsr());
 }

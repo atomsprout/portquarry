@@ -44,9 +44,9 @@ enum RustFirmwareImport {
             guard let context else { return }
             let label: String
             switch stage {
-            case 0: label = "Checking the download"
-            case 1: label = "Decrypting the system image"
-            default: label = "Unpacking iOS 6"
+            case 0: label = L("Checking the download")
+            case 1: label = L("Decrypting the system image")
+            default: label = L("Unpacking iOS 6")
             }
             Unmanaged<IpswProgress>.fromOpaque(context).takeUnretainedValue().update(label, fraction)
         }

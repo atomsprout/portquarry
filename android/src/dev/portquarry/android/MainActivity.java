@@ -35,6 +35,7 @@ import android.provider.DocumentsContract;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.ContextThemeWrapper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
@@ -51,6 +52,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -65,22 +67,34 @@ public final class MainActivity extends Activity {
     private static final int OPEN_IPA = 2;
     private static final int ADD_IPA = 3;
     private static final int EXPORT_LOG = 4;
+    private static final int EXPORT_ALL = 9;
+    private static final int IMPORT_ALL = 10;
     private static final String FIRMWARE_KEY = "firmware";
     private static final String NETWORK_KEY = "guestNetwork";
     private static final String WINDOW_SERVER_KEY = "uikitWindowServer";
     private static final String SAFARI_ADDRESS = "safariAddress";
+    private static final String APPEARANCE_KEY = "appearance";
+    private static final String APPEARANCE_SYSTEM = "system";
+    private static final String APPEARANCE_LIGHT = "light";
+    private static final String APPEARANCE_DARK = "dark";
     private static final int PIXEL_WIDTH = 640;
     private static final int PIXEL_HEIGHT = 960;
-    private static final int GUEST_WIDTH = 320;
-    private static final int GUEST_HEIGHT = 480;
-    private static final int BACKGROUND = 0xff08090c;
-    private static final int SURFACE = 0xff1c1f25;
-    private static final int SCREEN = 0xff07080a;
-    private static final int EDGE = 0xff41454e;
-    private static final int TEXT = 0xffeff4fb;
-    private static final int MUTED = 0xffa6b5c7;
-    private static final int ACCENT = 0xffb1cbff;
-    private static final int ERROR = 0xffffb7b0;
+    static final int GUEST_WIDTH = 320;
+    static final int GUEST_HEIGHT = 480;
+    // The palette for the chosen appearance. applyPalette() sets these before any view uses them.
+    private boolean darkAppearance;
+    private int BACKGROUND;
+    private int SURFACE;
+    private int SCREEN;
+    private int EDGE;
+    private int TEXT;
+    private int MUTED;
+    private int ACCENT;
+    private int ERROR;
+    private int RIPPLE;
+    private int ICON_RIPPLE;
+    private int ICON;
+    private int WARNING;
     private static final int TOP_BEZEL = 48;
     private static final int BOTTOM_BEZEL = 70;
     private static final long FRAME_INTERVAL_NS = 1_000_000_000L / 60;
@@ -117,6 +131,11 @@ public final class MainActivity extends Activity {
     private SharedPreferences preferences;
     private FirmwareDownload firmwareDownload;
     private ScreenView screen;
+    private BootView bootView;
+    /** The logo replaces the placeholder while the VM starts. */
+    private boolean booting;
+    /** The logo is growing and fading into the first frame. */
+    private boolean bootRevealing;
     private LinearLayout placeholder;
     private TextView placeholderTitle;
     private TextView placeholderDetails;
@@ -142,11 +161,15 @@ public final class MainActivity extends Activity {
     /** Why the screen stays on, read and written on the UI thread. */
     private boolean screenOnForDownload;
     private boolean screenOnForGuest;
+    private boolean screenOnForTransfer;
 
     @Override
     public void onCreate(Bundle state) {
-        super.onCreate(state);
         preferences = getSharedPreferences("portquarry", MODE_PRIVATE);
+        boolean dark = resolveDarkAppearance(appearancePreference());
+        applyPalette(dark);
+        setTheme(themeFor(dark));
+        super.onCreate(state);
         NativeRuntime.nativeSetWindowServer(preferences.getBoolean(WINDOW_SERVER_KEY, true));
         File crashReport = DiagnosticLog.startCrashRecord(this, diagnosticDetails());
         if (preferences.getBoolean(DiagnosticLog.ENABLED_KEY, false)) DiagnosticLog.start(this, diagnosticDetails());
@@ -167,6 +190,15 @@ public final class MainActivity extends Activity {
         } else {
             registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), null, worker);
         }
+        buildMainLayout();
+        updateControls("");
+        worker.post(this::pruneUnusedFirmware);
+        if (firmwareDownload.active()) checkFirmwareDownload();
+        else if (firmwareRoot() != null) openHome();
+    }
+
+    /** Builds the phone and display for the current palette. Also used after changing the appearance. */
+    private void buildMainLayout() {
         FrameLayout layout = new FrameLayout(this);
         layout.setBackgroundColor(BACKGROUND);
         layout.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -186,19 +218,17 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
             getWindow().getInsetsController().hide(WindowInsets.Type.statusBars());
         }
-        updateControls("");
-        worker.post(this::pruneUnusedFirmware);
-        if (firmwareDownload.active()) checkFirmwareDownload();
-        else if (firmwareRoot() != null) openHome();
     }
 
     private LinearLayout makePhone() {
         LinearLayout phone = new PhoneLayout();
         phone.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable rim = gradient(GradientDrawable.Orientation.TL_BR, 25,
-            0xffcbd0d8, 0xff4c5059, 0xff8e959e);
-        GradientDrawable glass = gradient(GradientDrawable.Orientation.TOP_BOTTOM, 23,
-            0xff222329, 0xff090a0d, 0xff16171b);
+        GradientDrawable rim = darkAppearance
+            ? gradient(GradientDrawable.Orientation.TL_BR, 25, 0xffcbd0d8, 0xff4c5059, 0xff8e959e)
+            : gradient(GradientDrawable.Orientation.TL_BR, 25, 0xfff7f8fa, 0xff989ea9, 0xffd7dbe2);
+        GradientDrawable glass = darkAppearance
+            ? gradient(GradientDrawable.Orientation.TOP_BOTTOM, 23, 0xff222329, 0xff090a0d, 0xff16171b)
+            : gradient(GradientDrawable.Orientation.TOP_BOTTOM, 23, 0xfffbfcfd, 0xffe0e2e8, 0xfff4f5f7);
         LayerDrawable shell = new LayerDrawable(new Drawable[] {rim, glass});
         shell.setLayerInset(1, dp(2), dp(2), dp(2), dp(2));
         phone.setBackground(shell);
@@ -207,14 +237,17 @@ public final class MainActivity extends Activity {
 
         FrameLayout bezel = new FrameLayout(this);
         View speaker = new View(this);
-        speaker.setBackground(surface(0xff08090b, 3, 0xff373940));
+        speaker.setBackground(darkAppearance
+            ? surface(0xff08090b, 3, 0xff373940) : surface(0xffd4d7de, 3, 0xffa9aeba));
         bezel.addView(speaker, new FrameLayout.LayoutParams(dp(46), dp(5), Gravity.CENTER));
         View camera = new View(this);
-        camera.setBackground(surface(0xff202933, 4, 0xff363c46));
+        camera.setBackground(darkAppearance
+            ? surface(0xff202933, 4, 0xff363c46) : surface(0xff1e2732, 4, 0xffc2c7d0));
         camera.setTranslationX(-dp(41));
         bezel.addView(camera, new FrameLayout.LayoutParams(dp(6), dp(6), Gravity.CENTER));
         settingsButton = iconButton("PortQuarry settings", QuarryIcon.Shape.SETTINGS, 11,
-            surface(0xff24262c, 10, 0xff34363f), view -> showSettings());
+            darkAppearance ? surface(0xff24262c, 10, 0xff34363f) : surface(0xffffffff, 10, 0xffc3c8d2),
+            ICON, view -> showSettings());
         bezel.addView(settingsButton, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.CENTER_VERTICAL));
         phone.addView(bezel, new LinearLayout.LayoutParams(-1, dp(TOP_BEZEL)));
 
@@ -223,13 +256,17 @@ public final class MainActivity extends Activity {
         screen = new ScreenView();
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(makePlaceholder(), new FrameLayout.LayoutParams(-1, -1));
+        bootView = new BootView(this);
+        stage.addView(bootView, new FrameLayout.LayoutParams(-1, -1));
         phone.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
 
         FrameLayout chin = new FrameLayout(this);
-        GradientDrawable round = gradient(GradientDrawable.Orientation.TOP_BOTTOM, 28,
-            0xff07080a, 0xff252831);
-        round.setStroke(dp(1), 0xff474b55);
-        homeButton = iconButton("Home", QuarryIcon.Shape.HOME, 15, round, view -> returnHome());
+        GradientDrawable round = darkAppearance
+            ? gradient(GradientDrawable.Orientation.TOP_BOTTOM, 28, 0xff07080a, 0xff252831)
+            : gradient(GradientDrawable.Orientation.TOP_BOTTOM, 28, 0xfffcfcfd, 0xffcfd3da);
+        round.setStroke(dp(1), darkAppearance ? 0xff474b55 : 0xffa8aeba);
+        homeButton = iconButton("Home", QuarryIcon.Shape.HOME, 15, round,
+            darkAppearance ? 0xffd1d5dd : 0xff4b505b, view -> returnHome());
         chin.addView(homeButton, new FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER));
         phone.addView(chin, new LinearLayout.LayoutParams(-1, dp(BOTTOM_BEZEL)));
         return phone;
@@ -313,7 +350,7 @@ public final class MainActivity extends Activity {
         button.setPadding(dp(12), 0, dp(12), 0);
         button.setStateListAnimator(null);
         button.setTextColor(TEXT);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3fb4c8e7), surface(SURFACE, 10, EDGE), null));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), surface(SURFACE, 10, EDGE), null));
         if (shape != null) {
             button.setCompoundDrawablePadding(dp(8));
             button.setCompoundDrawablesRelative(icon(shape, ACCENT, 16), null, null, null);
@@ -323,12 +360,12 @@ public final class MainActivity extends Activity {
     }
 
     private ImageButton iconButton(String description, QuarryIcon.Shape shape, int padding,
-            Drawable background, View.OnClickListener click) {
+            Drawable background, int iconColor, View.OnClickListener click) {
         ImageButton button = new ImageButton(this);
         button.setContentDescription(description);
-        button.setImageDrawable(new QuarryIcon(shape, 0xffd1d5dd));
+        button.setImageDrawable(new QuarryIcon(shape, iconColor));
         button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x448d99ae), background, null));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ICON_RIPPLE), background, null));
         button.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
         button.setOnClickListener(click);
         return button;
@@ -376,7 +413,7 @@ public final class MainActivity extends Activity {
             // Firmware installed before 0.5.34 left out the keyboards for languages other than
             // English and Chinese (and before 0.5.33 Chinese too, which iOS 6 needs to type at all
             // once its language is Chinese). The Japanese keyboard is one of those newly kept.
-            TextView keyboards = text(13, 0xFFFFA726, false);
+            TextView keyboards = text(13, WARNING, false);
             keyboards.setText("Installed by an older PortQuarry without the keyboards for other languages. "
                 + "They type English instead, and installs from before 0.5.33 can't type at all with iOS 6 "
                 + "set to Chinese. Tap Reinstall iOS 6.0 below to add them; your data and apps stay.");
@@ -387,11 +424,18 @@ public final class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = dialogBuilder()
             .setTitle("PortQuarry Settings")
             .setView(scroll)
             .setPositiveButton("Done", null)
             .create();
+        addHeading(panel, "Appearance");
+        addAction(panel, "Appearance · " + appearanceLabel(), null, view -> chooseAppearance(dialog));
+        TextView appearanceDetails = text(13, MUTED, false);
+        appearanceDetails.setText("Follow System uses this device's appearance. White mode shows a white boot "
+            + "screen with a black Apple logo and a light Home button; Black mode shows a black boot screen with "
+            + "a white Apple logo.");
+        panel.addView(appearanceDetails, new LinearLayout.LayoutParams(-1, -2));
         if (!ready) {
             addAction(panel, "Download iOS 6.0", null, view -> {
                 dialog.dismiss();
@@ -441,7 +485,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 openSystemApp("Photos", "com.apple.mobileslideshow", null);
             });
-            android.widget.Switch network = new android.widget.Switch(this);
+            android.widget.Switch network = new android.widget.Switch(themedContext());
             network.setText("Guest network access");
             network.setTextColor(TEXT);
             network.setMinHeight(dp(48));
@@ -452,7 +496,7 @@ public final class MainActivity extends Activity {
                 worker.post(() -> NativeRuntime.nativeSetNetwork(checked));
             });
             panel.addView(network, new LinearLayout.LayoutParams(-1, -2));
-            android.widget.Switch windowServer = new android.widget.Switch(this);
+            android.widget.Switch windowServer = new android.widget.Switch(themedContext());
             windowServer.setText("Window server rendering");
             windowServer.setTextColor(TEXT);
             windowServer.setMinHeight(dp(48));
@@ -467,6 +511,21 @@ public final class MainActivity extends Activity {
             addHeading(panel, "Guest files");
             addAction(panel, "Firmware (Read Only)", null, v -> new GuestFiles("/firmware", false));
             addAction(panel, "Guest Data", null, v -> new GuestFiles("/data", false));
+            addHeading(panel, "Move to another device");
+            addAction(panel, "Export All Records…", QuarryIcon.Shape.FOLDER, view -> {
+                dialog.dismiss();
+                chooseBackupDestination();
+            });
+            addAction(panel, "Import All Records…", QuarryIcon.Shape.FOLDER, view -> {
+                dialog.dismiss();
+                confirmImportAll();
+            });
+            TextView transferDetails = text(13, MUTED, false);
+            transferDetails.setText("One file with every iOS 6 record — notes, contacts, photos, messages, "
+                + "Safari and app data — plus your imported apps. Firmware is not included. Importing "
+                + "replaces all current records and imported apps on this device. Keep the backup file "
+                + "somewhere safe; it may contain personal data.");
+            panel.addView(transferDetails, new LinearLayout.LayoutParams(-1, -2));
         }
         addHeading(panel, "Your apps");
         for (File application : importedApplications()) {
@@ -475,7 +534,7 @@ public final class MainActivity extends Activity {
         }
         addAction(panel, "BuzzBee", null, view -> showAppDetails(dialog, null, "BuzzBee"));
         addHeading(panel, "Diagnostic log");
-        android.widget.Switch record = new android.widget.Switch(this);
+        android.widget.Switch record = new android.widget.Switch(themedContext());
         record.setText("Record diagnostic log");
         record.setTextColor(TEXT);
         record.setMinHeight(dp(48));
@@ -503,12 +562,7 @@ public final class MainActivity extends Activity {
         addHeading(panel, "About");
         addAction(panel, "Source Code on GitHub", null, view -> openLink("https://github.com/atomsprout/portquarry"));
         addAction(panel, "Releases", null, view -> openLink("https://github.com/atomsprout/portquarry/releases"));
-        String appVersion;
-        try {
-            appVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
-            appVersion = "";
-        }
+        String appVersion = appVersionName();
         if (!appVersion.isEmpty()) {
             addHeading(panel, "Version " + appVersion);
         }
@@ -519,6 +573,118 @@ public final class MainActivity extends Activity {
         Button done = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         done.setAllCaps(false);
         done.setTextColor(ACCENT);
+    }
+
+    /** The stored appearance choice, defaulting to following the device. */
+    private String appearancePreference() {
+        String value = preferences.getString(APPEARANCE_KEY, APPEARANCE_SYSTEM);
+        return APPEARANCE_LIGHT.equals(value) || APPEARANCE_DARK.equals(value) ? value : APPEARANCE_SYSTEM;
+    }
+
+    private String appearanceLabel() {
+        switch (appearancePreference()) {
+            case APPEARANCE_LIGHT: return "White mode";
+            case APPEARANCE_DARK: return "Black mode";
+            default: return "Follow system";
+        }
+    }
+
+    private int themeFor(boolean dark) {
+        return dark ? android.R.style.Theme_Material_NoActionBar
+            : android.R.style.Theme_Material_Light_NoActionBar;
+    }
+
+    /** A context for dialogs and themed widgets, so light mode stays light after an in-place switch. */
+    private Context themedContext() {
+        return new ContextThemeWrapper(this, themeFor(darkAppearance));
+    }
+
+    private AlertDialog.Builder dialogBuilder() {
+        return new AlertDialog.Builder(themedContext());
+    }
+
+    private boolean resolveDarkAppearance(String mode) {
+        if (APPEARANCE_LIGHT.equals(mode)) return false;
+        if (APPEARANCE_DARK.equals(mode)) return true;
+        int night = getResources().getConfiguration().uiMode
+            & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return night == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** Sets every colour the hand-built UI draws. Views are rebuilt by buildMainLayout(). */
+    private void applyPalette(boolean dark) {
+        darkAppearance = dark;
+        if (dark) {
+            BACKGROUND = 0xff08090c;
+            SURFACE = 0xff1c1f25;
+            SCREEN = 0xff07080a;
+            EDGE = 0xff41454e;
+            TEXT = 0xffeff4fb;
+            MUTED = 0xffa6b5c7;
+            ACCENT = 0xffb1cbff;
+            ERROR = 0xffffb7b0;
+            RIPPLE = 0x3fb4c8e7;
+            ICON_RIPPLE = 0x448d99ae;
+            ICON = 0xffd1d5dd;
+            WARNING = 0xffffa726;
+        } else {
+            BACKGROUND = 0xfff1f2f5;
+            SURFACE = 0xffffffff;
+            SCREEN = 0xfff8f8fa;
+            EDGE = 0xffcdd2dc;
+            TEXT = 0xff181b21;
+            MUTED = 0xff5d6878;
+            ACCENT = 0xff1e5fcf;
+            ERROR = 0xffc0392b;
+            RIPPLE = 0x332f6edb;
+            ICON_RIPPLE = 0x334f5d70;
+            ICON = 0xff4d5563;
+            WARNING = 0xffa95400;
+        }
+    }
+
+    private void chooseAppearance(AlertDialog settings) {
+        final String[] modes = { APPEARANCE_SYSTEM, APPEARANCE_LIGHT, APPEARANCE_DARK };
+        String current = appearancePreference();
+        int checked = 0;
+        for (int index = 0; index < modes.length; index++) {
+            if (modes[index].equals(current)) checked = index;
+        }
+        dialogBuilder()
+            .setTitle("Appearance")
+            .setSingleChoiceItems(new String[] { "Follow system", "White mode", "Black mode" }, checked,
+                (chooser, which) -> {
+                    chooser.dismiss();
+                    settings.dismiss();
+                    setAppearance(modes[which]);
+                })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    /**
+     * Applies a new appearance to the running activity without recreating it: the
+     * iOS 6 process and its open apps keep running. A new palette rebuilds the phone
+     * (including the Home button) and setTheme gives later dialogs the matching style.
+     */
+    private void setAppearance(String mode) {
+        preferences.edit().putString(APPEARANCE_KEY, mode).apply();
+        boolean dark = resolveDarkAppearance(mode);
+        if (dark == darkAppearance) return;
+        boolean wasBooting = booting;
+        booting = false;
+        bootRevealing = false;
+        // Stop the old BootView's animator before the layout (and that view) is replaced.
+        bootView.hideBoot();
+        applyPalette(dark);
+        setTheme(themeFor(dark));
+        buildMainLayout();
+        if (running && !busy) screen.show(presentPixels);
+        if (wasBooting) {
+            booting = true;
+            bootView.showBoot(dark);
+        }
+        updateControls("");
     }
 
     private Button addAction(LinearLayout panel, String label, QuarryIcon.Shape shape, View.OnClickListener click) {
@@ -627,7 +793,7 @@ public final class MainActivity extends Activity {
 
     /** Downloads iOS 6.0 from Apple again and installs it over the current copy, as Replace Firmware does. */
     private void confirmReinstall() {
-        new AlertDialog.Builder(this)
+        dialogBuilder()
             .setTitle("Reinstall iOS 6.0?")
             .setMessage("PortQuarry downloads iOS 6.0 from Apple again (930 MB; use Wi-Fi) and installs it in place "
                 + "of the current copy. Your iOS 6 data, settings and added apps stay. iOS 6 stops while it installs "
@@ -663,7 +829,7 @@ public final class MainActivity extends Activity {
 
     private void updateKeepScreenOn() {
         int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
-        int desired = screenOnForDownload || screenOnForGuest ? flag : 0;
+        int desired = screenOnForDownload || screenOnForGuest || screenOnForTransfer ? flag : 0;
         if ((getWindow().getAttributes().flags & flag) != desired) {
             getWindow().setFlags(desired, flag);
         }
@@ -697,6 +863,14 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == EXPORT_ALL && result == RESULT_OK && data != null && data.getData() != null) {
+            exportAllRecords(data.getData());
+            return;
+        }
+        if (request == IMPORT_ALL && result == RESULT_OK && data != null && data.getData() != null) {
+            importAllRecords(data.getData());
+            return;
+        }
         if (request == IMPORT_FILE || request == EXPORT_FILE || request == IMPORT_ZIP || request == IMPORT_TREE) {
             GuestFiles owner = picker;
             picker = null;
@@ -746,10 +920,10 @@ public final class MainActivity extends Activity {
     }
 
     private void requestRootKey(Uri uri, boolean downloaded, String reason) {
-        EditText key = new EditText(this);
+        EditText key = new EditText(themedContext());
         key.setSingleLine(true);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = dialogBuilder()
             .setTitle("iOS 6 root file system key")
             .setMessage(reason + "\n\nEnter the 72-character root file system key for iPhone3,1 build 10A403.")
             .setView(key)
@@ -827,7 +1001,8 @@ public final class MainActivity extends Activity {
         long staleSince = System.currentTimeMillis() - 24 * 60 * 60 * 1000;
         pruneStaging(getFilesDir(), staleSince, "\\.firmware-[A-Za-z0-9]+|\\.portquarry-ipsw-[A-Za-z0-9]+");
         pruneStaging(getCacheDir(), staleSince,
-            "portquarry-app-[A-Za-z0-9]+|portquarry-buzzbee-[0-9]+\\.ipa|BuzzBee\\.ipa");
+            "portquarry-app-[A-Za-z0-9]+|portquarry-buzzbee-[0-9]+\\.ipa|BuzzBee\\.ipa"
+                + "|portquarry-backup-[A-Za-z0-9]+\\.pqbackup|portquarry-import-[A-Za-z0-9]+\\.pqbackup");
     }
 
     private static void pruneStaging(File root, long staleSince, String names) {
@@ -921,7 +1096,7 @@ public final class MainActivity extends Activity {
 
     /** Shown at launch when the previous launch crashed. */
     private void offerCrashReport() {
-        new android.app.AlertDialog.Builder(this)
+        dialogBuilder()
             .setTitle("PortQuarry closed unexpectedly last time")
             .setMessage("A crash report was saved on this device. To help us find the cause, save the file and "
                 + "send it to us on Discord or Telegram, or attach it to a GitHub issue, with a few words about "
@@ -941,6 +1116,165 @@ public final class MainActivity extends Activity {
             } catch (IOException | SecurityException error) {
                 onUi(() -> Toast.makeText(this, "Export failed: " + error.getMessage(), Toast.LENGTH_LONG).show());
             }
+        });
+    }
+
+    private String appVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            return "";
+        }
+    }
+
+    /** Asks the system file picker where to put the single backup file. */
+    private void chooseBackupDestination() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new java.util.Date());
+        intent.putExtra(Intent.EXTRA_TITLE, "PortQuarry-backup-" + stamp + ".pqbackup");
+        startActivityForResult(intent, EXPORT_ALL);
+    }
+
+    private void confirmImportAll() {
+        dialogBuilder()
+            .setTitle("Import All Records?")
+            .setMessage("This replaces every iOS 6 record and all imported apps on this device with the "
+                + "backup you choose. The firmware is not changed. Export your current records first if "
+                + "you may need them.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Choose Backup…", (dialog, which) -> chooseBackupSource())
+            .show();
+    }
+
+    private void chooseBackupSource() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, IMPORT_ALL);
+    }
+
+    /** Marks the UI busy while a whole-guest transfer runs on the worker thread. */
+    private void beginTransfer(String message) {
+        busy = true;
+        running = false;
+        booting = false;
+        bootRevealing = false;
+        if (bootView != null) bootView.hideBoot();
+        screenOnForTransfer = true;
+        updateKeepScreenOn();
+        screen.clear();
+        updateControls(message);
+        DiagnosticLog.setState(message.toLowerCase(Locale.ROOT));
+    }
+
+    private void showTransferResult(String title, String message) {
+        DiagnosticLog.setState("stopped");
+        AlertDialog dialog = dialogBuilder()
+            .setTitle(title)
+            .setMessage(message == null || message.isEmpty() ? "Unknown error" : message)
+            .setPositiveButton("OK", null)
+            .setCancelable(false)
+            .create();
+        dialog.setOnDismissListener(ignored -> openHome());
+        dialog.show();
+    }
+
+    private static void copyStream(InputStream input, OutputStream output) throws IOException {
+        if (input == null) throw new IOException("Cannot read the selected file");
+        byte[] buffer = new byte[65536];
+        for (int length; (length = input.read(buffer)) != -1; ) output.write(buffer, 0, length);
+    }
+
+    /**
+     * Stops the guest, snapshots every record and imported app to a staged file, then copies it
+     * to the destination chosen with the system file picker. The guest starts again afterwards.
+     */
+    private void exportAllRecords(Uri destination) {
+        if (busy || firmwareRoot() == null) return;
+        beginTransfer("Exporting all records…");
+        worker.post(() -> {
+            closeGuest();
+            homeRunning = false;
+            File staged = null;
+            String message = null;
+            Exception failure = null;
+            try {
+                staged = File.createTempFile("portquarry-backup-", ".pqbackup", getCacheDir());
+                String summary = NativeRuntime.nativeExportAll(deviceDataPath(),
+                    documentsDirectory().getAbsolutePath(), staged.getAbsolutePath(), appVersionName());
+                try (InputStream input = new FileInputStream(staged);
+                     OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                    if (output == null) throw new IOException("Cannot write the selected file");
+                    copyStream(input, output);
+                }
+                message = "Backup exported: " + summary;
+            } catch (Exception error) {
+                Log.e(TAG, "Export all records", error);
+                DiagnosticLog.write("Export all records failed: " + error);
+                failure = error;
+                // Do not leave a partial backup under a name the user may trust later.
+                try { DocumentsContract.deleteDocument(getContentResolver(), destination); } catch (Exception ignored) { }
+            } finally {
+                if (staged != null && staged.exists() && !staged.delete()) {
+                    Log.w(TAG, "Unable to remove the temporary backup");
+                }
+            }
+            String result = message;
+            Exception problem = failure;
+            onUi(() -> {
+                screenOnForTransfer = false;
+                updateKeepScreenOn();
+                busy = false;
+                updateControls("");
+                showTransferResult(problem == null ? "Backup exported" : "Export failed",
+                    problem == null ? result : problem.getMessage());
+            });
+        });
+    }
+
+    /**
+     * Opens the selected backup, checks it completely and only then replaces the guest records
+     * and imported apps. The worker thread stops the guest first; the UI starts it again after.
+     */
+    private void importAllRecords(Uri source) {
+        if (busy || firmwareRoot() == null) return;
+        beginTransfer("Importing all records…");
+        worker.post(() -> {
+            closeGuest();
+            homeRunning = false;
+            File staged = null;
+            String message = null;
+            Exception failure = null;
+            try {
+                staged = File.createTempFile("portquarry-import-", ".pqbackup", getCacheDir());
+                try (InputStream input = getContentResolver().openInputStream(source);
+                     FileOutputStream output = new FileOutputStream(staged)) {
+                    copyStream(input, output);
+                }
+                String summary = NativeRuntime.nativeImportAll(deviceDataPath(),
+                    documentsDirectory().getAbsolutePath(), staged.getAbsolutePath());
+                message = "Backup imported: " + summary;
+            } catch (Exception error) {
+                Log.e(TAG, "Import all records", error);
+                DiagnosticLog.write("Import all records failed: " + error);
+                failure = error;
+            } finally {
+                if (staged != null && staged.exists() && !staged.delete()) {
+                    Log.w(TAG, "Unable to remove the temporary import");
+                }
+            }
+            String result = message;
+            Exception problem = failure;
+            onUi(() -> {
+                screenOnForTransfer = false;
+                updateKeepScreenOn();
+                busy = false;
+                updateControls("");
+                showTransferResult(problem == null ? "Backup imported" : "Import failed",
+                    problem == null ? result : problem.getMessage());
+            });
         });
     }
 
@@ -1036,7 +1370,7 @@ public final class MainActivity extends Activity {
             panel.setPadding(dp(20), dp(8), dp(20), dp(6));
             ScrollView scroll = new ScrollView(MainActivity.this);
             scroll.addView(panel);
-            dialog = new AlertDialog.Builder(MainActivity.this)
+            dialog = dialogBuilder()
                 .setTitle(id.equals("/firmware") ? "Firmware" : id.equals("/data") ? "Guest Data" : version != null ? "Compatibility" : backups ? "Backups" : "App Files").setView(scroll)
                 .setPositiveButton("Done", null).show();
             read();
@@ -1047,11 +1381,11 @@ public final class MainActivity extends Activity {
         private String child(String name) { return path.isEmpty() ? name : path + "/" + name; }
 
         private void prompt(String title, String initial, String action) {
-            EditText input = new EditText(MainActivity.this);
+            EditText input = new EditText(themedContext());
             input.setSingleLine(true);
             input.setText(initial);
             input.selectAll();
-            new AlertDialog.Builder(MainActivity.this).setTitle(title).setView(input)
+            dialogBuilder().setTitle(title).setView(input)
                 .setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
                     String name = input.getText().toString().trim();
                     if (name.isEmpty() || name.contains("/") || name.equals(".") || name.equals("..")) {
@@ -1063,7 +1397,7 @@ public final class MainActivity extends Activity {
         }
 
         private void confirm(String title, Runnable task) {
-            new AlertDialog.Builder(MainActivity.this).setTitle(title)
+            dialogBuilder().setTitle(title)
                 .setMessage("Changes restart iOS 6.").setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue", (d, w) -> task.run()).show();
         }
@@ -1153,7 +1487,7 @@ public final class MainActivity extends Activity {
         private void choices(String title, String[] labels, String[] values, int index, String[] settings) {
             int current = java.util.Arrays.asList(values).indexOf(settings[index]);
             String label = current >= 0 ? labels[current] : settings[index];
-            addAction(panel, title + " · " + label, null, v -> new AlertDialog.Builder(MainActivity.this)
+            addAction(panel, title + " · " + label, null, v -> dialogBuilder()
                 .setTitle(title).setSingleChoiceItems(labels, current, (d, selected) -> {
                     d.dismiss();
                     settings[index] = values[selected];
@@ -1230,7 +1564,7 @@ public final class MainActivity extends Activity {
                         if ((path.isEmpty() || !writable) && folder) { path = key; read(); return; }
                         if (!writable) return;
                         String[] options = {folder ? "Open" : "Export", "Copy", "Move", "Delete"};
-                        new AlertDialog.Builder(MainActivity.this).setTitle(name).setItems(options, (d, index) -> {
+                        dialogBuilder().setTitle(name).setItems(options, (d, index) -> {
                             if (index == 0) {
                                 if (folder) { path = key; read(); } else pick(EXPORT_FILE, name);
                             } else if (index == 3) {
@@ -1297,7 +1631,7 @@ public final class MainActivity extends Activity {
         panel.setPadding(dp(22), dp(8), dp(22), dp(6));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(name).setView(scroll)
+        AlertDialog dialog = dialogBuilder().setTitle(name).setView(scroll)
             .setPositiveButton("Back", null).show();
         refreshAppDetails(settings, dialog, panel, application, null);
     }
@@ -1391,7 +1725,7 @@ public final class MainActivity extends Activity {
                                       File application, String identifier, int action) {
         boolean importing = action == IMPORT_DATA;
         String title = importing ? "Import Data" : "Clear Data";
-        new AlertDialog.Builder(this)
+        dialogBuilder()
             .setTitle(title)
             .setMessage(importing ? "This replaces the app’s current data for each folder included in the backup."
                 : "This deletes the app’s Documents and Library data. The app stays installed.")
@@ -1466,7 +1800,7 @@ public final class MainActivity extends Activity {
             return;
         }
         String title = application.getName().replaceFirst("(?i)\\.ipa$", "");
-        new AlertDialog.Builder(this)
+        dialogBuilder()
             .setTitle("Remove “" + title + "”?")
             .setMessage("The app is deleted from PortQuarry.")
             .setNegativeButton("Cancel", null)
@@ -1523,11 +1857,11 @@ public final class MainActivity extends Activity {
     }
 
     private void openSafari() {
-        EditText address = new EditText(this);
+        EditText address = new EditText(themedContext());
         address.setSingleLine(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(preferences.getString(SAFARI_ADDRESS, "http://info.cern.ch/"));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Open Safari")
+        AlertDialog dialog = dialogBuilder().setTitle("Open Safari")
             .setMessage("Open an address in iOS 6 Safari using your device’s internet connection.")
             .setView(address).setNegativeButton("Cancel", null).setPositiveButton("Open", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -1573,7 +1907,10 @@ public final class MainActivity extends Activity {
     private void startGuest(String title, GuestStart start) {
         busy = true;
         running = false;
+        booting = true;
+        bootRevealing = false;
         screen.clear();
+        bootView.showBoot(darkAppearance);
         updateControls("Starting " + title + "…");
         DiagnosticLog.setState("starting " + title);
         worker.post(() -> {
@@ -1679,6 +2016,11 @@ public final class MainActivity extends Activity {
                 busy = false;
                 running = true;
                 updateControls("");
+                if (booting) {
+                    booting = false;
+                    bootRevealing = true;
+                    bootView.startReveal(() -> bootRevealing = false);
+                }
             }
         });
     }
@@ -1705,12 +2047,15 @@ public final class MainActivity extends Activity {
         if (guest) DiagnosticLog.setState("stopped");
         onUi(() -> {
             busy = false;
+            booting = false;
+            bootRevealing = false;
+            bootView.hideBoot();
             String message = operation + " failed. " + error.getMessage();
             if (guest) {
                 running = false;
                 screen.clear();
             } else if (running) {
-                new AlertDialog.Builder(this).setTitle(operation).setMessage(error.getMessage())
+                dialogBuilder().setTitle(operation).setMessage(error.getMessage())
                     .setPositiveButton("OK", null).show();
             }
             updateControls(message, true);
@@ -1731,14 +2076,14 @@ public final class MainActivity extends Activity {
         settingsButton.setAlpha(busy ? 0.45f : 1f);
         homeButton.setEnabled(!busy && ready);
         homeButton.setAlpha(!busy && ready ? 1f : 0.55f);
-        placeholder.setVisibility(!running || busy ? View.VISIBLE : View.GONE);
+        placeholder.setVisibility((!running || busy) && !booting && !bootRevealing ? View.VISIBLE : View.GONE);
         placeholderTitle.setText(ready ? "iOS 6" : "Set up iOS 6");
         placeholderDetails.setTextColor(failed ? ERROR : MUTED);
         placeholderDetails.setText(busy || failed ? message
             : ready ? "iPhone 4" : "Download iOS 6 from Apple or choose a firmware file already on this device.");
         placeholderAction.setVisibility(!busy && ready ? View.VISIBLE : View.GONE);
         firmwareChoices.setVisibility(!busy && !ready ? View.VISIBLE : View.GONE);
-        progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        progress.setVisibility(busy && !booting && !bootRevealing ? View.VISIBLE : View.GONE);
         cancelDownload.setVisibility(waitingForDownload ? View.VISIBLE : View.GONE);
     }
 
@@ -1831,7 +2176,8 @@ public final class MainActivity extends Activity {
             int action = event.getActionMasked();
             int index = event.getActionIndex();
             if (action == MotionEvent.ACTION_DOWN) {
-                if (!running || busy || !bounds.contains(event.getX(), event.getY())) return false;
+                if (!running || busy || booting || bootRevealing
+                        || !bounds.contains(event.getX(), event.getY())) return false;
             } else if (pointers.size() == 0 && action != MotionEvent.ACTION_POINTER_DOWN) {
                 return false;
             }

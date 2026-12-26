@@ -4,6 +4,8 @@ mod app_data;
 mod apple;
 mod archive;
 mod bundle;
+#[cfg(any(test, target_os = "ios", target_os = "android"))]
+mod guest_backup;
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 mod crash;
 #[cfg(any(test, target_os = "android", target_os = "ios"))]

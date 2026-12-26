@@ -525,6 +525,16 @@ impl Process {
             .as_ref()
             .filter(|firmware| firmware.commpage == 0xffff1000 && firmware.file_mappings().is_some())
             .and_then(|_| photos::client(args[0], image.bytes()));
+        if matches!(photo_client, Some(photos::Client::Settings)) {
+            // Settings reads PLAssetFormats while building General > About. That
+            // framework reads ImageSpecifications from the checkpoint photo cache;
+            // start the original checkpointd to create it before the first photo
+            // request, while leaving assetsd itself lazy for the root Settings page.
+            let _ = checkpoint::prepare_photo_device(
+                firmware.as_ref().unwrap().clone(),
+                std::env::var_os("PQ_TRACE").is_some(),
+            )?;
+        }
         let mut vm = Vm::default();
         let identifier = firmware.as_ref().and_then(|firmware| {
             firmware.main_executable_identifier(Path::new(OsStr::from_bytes(args[0])))

@@ -1,22 +1,26 @@
 use crate::Firmware;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use plist::{Dictionary, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 const CACHE: &str = "/var/mobile/Library/Caches/com.apple.IconsCache";
+const CACHE_VERSION_FILE: &str = "__portquarry_icon_cache_version__";
+const CACHE_VERSION: &[u8] = b"2";
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const WIDTH: usize = 118;
 const HEIGHT: usize = 120;
+const ICON: usize = 114;
 const STRIDE: usize = 512;
 const OFFSET: usize = 64;
 const PIXEL_SIZE: usize = 4;
 const ROW_BYTES: usize = WIDTH * PIXEL_SIZE;
 const FORMAT: u32 = 0x2002; // 32-bit little-endian, premultiplied alpha first.
-const MAX_IMAGE: u64 = 1024 * 1024;
+const MAX_IMAGE: u64 = 4 * 1024 * 1024;
+const MAX_ICON_SIDE: usize = 1024;
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// UIKit's Retina variants: 15 and 25 are the Home screen icon, 16 the small icon Spotlight shows.
 const LARGE_VARIANTS: [u32; 2] = [15, 25];
@@ -29,6 +33,12 @@ pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
     fs::create_dir_all(firmware.writable(cache, true)?)?;
     let version = fs::read(firmware.resolve(Path::new(SYSTEM_VERSION))?)?;
     write_missing(firmware, &cache.join("__system_version_info__"), &version)?;
+    let refresh = firmware
+        .resolve(&cache.join(CACHE_VERSION_FILE))
+        .and_then(fs::read)
+        .ok()
+        .as_deref()
+        != Some(CACHE_VERSION);
 
     for (id, info) in firmware.application_inventory()? {
         if Path::new(&id).file_name() != Some(OsStr::new(&id)) || id.contains('\0') {
@@ -37,18 +47,29 @@ pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
         let Some(info) = info.as_dictionary() else {
             continue;
         };
-        if !cached(firmware, cache, &id, "defaultRole") {
+        let alternate = alternate_icons(firmware, info);
+        if refresh {
+            // Icons made by an older PortQuarry may be point-sampled from a small source.
+            remove_role(firmware, cache, &id, "defaultRole")?;
+            for (role, _) in &alternate {
+                remove_role(firmware, cache, &id, role)?;
+            }
+        }
+        if refresh || !cached(firmware, cache, &id, "defaultRole") {
             if let Some(bitmap) = application_bitmap(firmware, info) {
                 write_role(firmware, cache, &id, "defaultRole", &bitmap)?;
             }
         }
-        for (role, name) in alternate_icons(firmware, info) {
-            if !cached(firmware, cache, &id, &role) {
-                if let Some(bitmap) = read_bitmap(firmware, info, &name) {
-                    write_role(firmware, cache, &id, &role, &bitmap)?;
+        for (role, name) in &alternate {
+            if refresh || !cached(firmware, cache, &id, role) {
+                if let Some(bitmap) = read_bitmap(firmware, info, name) {
+                    write_role(firmware, cache, &id, role, &bitmap)?;
                 }
             }
         }
+    }
+    if refresh {
+        write_replacing(firmware, &cache.join(CACHE_VERSION_FILE), CACHE_VERSION)?;
     }
     Ok(())
 }
@@ -73,6 +94,19 @@ fn write_role(firmware: &Firmware, cache: &Path, id: &str, role: &str, bitmap: &
         write_missing(firmware, target, bitmap)?;
     }
     write_missing(firmware, &small, &small_bitmap(bitmap))
+}
+
+fn remove_role(firmware: &Firmware, cache: &Path, id: &str, role: &str) -> io::Result<()> {
+    let (large, small) = role_targets(cache, id, role);
+    for path in large.iter().chain(std::iter::once(&small)) {
+        let target = firmware.writable(path, false)?;
+        match fs::remove_file(target) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Icons a stock app draws in another role, named after the role: Weather shows
@@ -137,6 +171,31 @@ fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>>
             Some((name.to_ascii_lowercase(), name))
         })
         .collect();
+    let candidates = icon_candidates(info, imported, assets.keys().cloned());
+    let read = |name: &str| -> Option<Vec<u8>> {
+        let name = assets.get(name)?;
+        let path = firmware.resolve(&path.join(name)).ok()?;
+        let file = File::open(path).ok()?;
+        let mut image = Vec::new();
+        file.take(MAX_IMAGE + 1).read_to_end(&mut image).ok()?;
+        (image.len() as u64 <= MAX_IMAGE).then_some(image)
+    };
+    if imported {
+        return best_imported_icon(&candidates, read);
+    }
+    candidates
+        .into_iter()
+        .filter_map(|name| read(&name))
+        .find_map(|image| bitmap(&image, false))
+}
+
+/// File names to try for an app's Home icon. Imported apps are tried by resolution, since a
+/// plist often lists small legacy files before the Retina artwork.
+fn icon_candidates(
+    info: &Dictionary,
+    imported: bool,
+    available: impl IntoIterator<Item = String>,
+) -> Vec<String> {
     let mut candidates = [
         "icon@2x~iphone.png",
         "icon@2x.png",
@@ -163,10 +222,10 @@ fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>>
         }
     }
     if imported {
-        let mut names: Vec<_> = info
-            .get("CFBundleIconFiles")
-            .and_then(Value::as_array)
-            .into_iter()
+        let mut names: Vec<_> = ["CFBundleIconFiles", "CFBundleIconFiles~iphone", "CFBundleIconFiles~ipad"]
+            .iter()
+            .filter_map(|key| info.get(key))
+            .filter_map(Value::as_array)
             .flatten()
             .filter_map(Value::as_string)
             .collect();
@@ -177,6 +236,19 @@ fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>>
             .flatten()
             .filter_map(Value::as_string)
             .collect();
+        // iPhone-only and iPad-only declarations also name artwork in the same bundle.
+        for key in ["CFBundleIcons~iphone", "CFBundleIcons~ipad"] {
+            let files = info
+                .get(key)
+                .and_then(Value::as_dictionary)
+                .and_then(|icons| icons.get("CFBundlePrimaryIcon"))
+                .and_then(Value::as_dictionary)
+                .and_then(|icon| icon.get("CFBundleIconFiles"))
+                .and_then(Value::as_array);
+            if let Some(files) = files {
+                primary.extend(files.iter().filter_map(Value::as_string));
+            }
+        }
         primary.sort_by_key(|name| {
             if name.contains("57") {
                 0
@@ -194,20 +266,65 @@ fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>>
                 candidates.extend([format!("{stem}@2x.png"), format!("{stem}.png")]);
             }
         }
+        // Some legacy bundles ship the Retina artwork without naming it in Info.plist.
+        for name in available {
+            let stem = name.strip_suffix(".png").unwrap_or(&name);
+            if stem.starts_with("icon") || stem.starts_with("appicon") {
+                candidates.push(name);
+            }
+        }
+        // The plist and file names are not in resolution order. Try the largest first,
+        // and keep looking if the best-looking name does not decode.
+        let mut seen = HashSet::new();
+        candidates.retain(|name| seen.insert(name.clone()));
+        candidates.sort_by(|a, b| icon_rank(b).cmp(&icon_rank(a)));
     }
     candidates
-        .iter()
-        .filter_map(|name| assets.get(name))
-        .find_map(|name| {
-            let path = firmware.resolve(&path.join(name)).ok()?;
-            let file = File::open(path).ok()?;
-            let mut image = Vec::new();
-            file.take(MAX_IMAGE + 1).read_to_end(&mut image).ok()?;
-            if image.len() as u64 > MAX_IMAGE {
-                return None;
-            }
-            bitmap(&image, imported)
-        })
+}
+
+/// Decodes the candidates in order and keeps the largest square icon found. The filename
+/// ordering is only a hint: the PNG header decides the real size. Once a source reaches
+/// the 114-pixel icon size no smaller fallback can improve the result.
+fn best_imported_icon(
+    candidates: &[String],
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let mut best: Option<(usize, Vec<u8>)> = None;
+    for name in candidates {
+        let Some(image) = read(name) else { continue };
+        let Some((resolution, bitmap)) = bitmap_with_size(&image, true) else { continue };
+        if best.as_ref().is_none_or(|(best_resolution, _)| resolution > *best_resolution) {
+            best = Some((resolution, bitmap));
+        }
+        // An icon this large is sharp at the 114-pixel Home icon size.
+        if resolution >= ICON {
+            break;
+        }
+    }
+    best.map(|(_, bitmap)| bitmap)
+}
+
+/// Roughly the pixel edge the file name describes: Icon-72@2x is 144 pixels, Icon@2x is 114.
+fn icon_rank(name: &str) -> u32 {
+    let stem = name.strip_suffix(".png").unwrap_or(name);
+    let scale = if stem.contains("@3x") {
+        3
+    } else if stem.contains("@2x") {
+        2
+    } else {
+        1
+    };
+    let base = stem.split('@').next().unwrap_or(stem);
+    let mut digits = String::new();
+    for character in base.chars() {
+        if character.is_ascii_digit() {
+            digits.push(character);
+        } else if !digits.is_empty() {
+            break;
+        }
+    }
+    let points = digits.parse().unwrap_or(if base.contains("small") { 29 } else { 57 });
+    (points * scale).min(256)
 }
 
 fn write_missing(firmware: &Firmware, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -224,7 +341,21 @@ fn write_missing(firmware: &Firmware, path: &Path, bytes: &[u8]) -> io::Result<(
     }
 }
 
+fn write_replacing(firmware: &Firmware, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = firmware.writable(path, false)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+    temporary.write_all(bytes)?;
+    temporary.persist(target).map_err(|failure| failure.error)?;
+    Ok(())
+}
+
 fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
+    bitmap_with_size(image, imported).map(|(_, bitmap)| bitmap)
+}
+
+/// Decodes an icon into the cache bitmap and the source icon's edge in pixels. Stock
+/// artwork in the cache's own 118 × 120 layout reports a resolution of zero.
+fn bitmap_with_size(image: &[u8], imported: bool) -> Option<(usize, Vec<u8>)> {
     let mut chunks = image.strip_prefix(SIGNATURE)?;
     let mut cgbi = false;
     let mut dimensions = None;
@@ -307,10 +438,11 @@ fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
             square_icon,
         );
     }
-    Some(pixels)
+    let resolution = if square_icon { width } else { 0 };
+    Some((resolution, pixels))
 }
 
-fn decoded_bitmap(image: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+fn decoded_bitmap(image: &[u8], width: usize, height: usize) -> Option<(usize, Vec<u8>)> {
     let square = is_square_icon(width, height);
     if !square && (width, height) != (WIDTH, HEIGHT) {
         return None;
@@ -318,7 +450,7 @@ fn decoded_bitmap(image: &[u8], width: usize, height: usize) -> Option<Vec<u8>> 
     let mut decoder = png::Decoder::new(io::Cursor::new(image));
     decoder.set_transformations(png::Transformations::EXPAND);
     decoder.set_limits(png::Limits {
-        bytes: MAX_IMAGE as usize,
+        bytes: width.saturating_mul(height).saturating_mul(4),
     });
     let mut reader = decoder.read_info().ok()?;
     let mut source = vec![0; reader.output_buffer_size()?];
@@ -334,11 +466,11 @@ fn decoded_bitmap(image: &[u8], width: usize, height: usize) -> Option<Vec<u8>> 
     };
     let mut pixels = empty_cache_bitmap();
     draw_icon(&mut pixels, &source, (width, height, channels), false, square);
-    Some(pixels)
+    Some((if square { width } else { 0 }, pixels))
 }
 
 fn is_square_icon(width: usize, height: usize) -> bool {
-    width == height && matches!(width, 57 | 114 | 120)
+    width == height && (1..=MAX_ICON_SIDE).contains(&width)
 }
 
 /// The Home icon's 114-pixel square, reduced by area averaging of its premultiplied pixels.
@@ -397,18 +529,14 @@ fn draw_icon(
     cgbi: bool,
     square: bool,
 ) {
-    let (left, top, drawn_width, drawn_height) = if square {
-        (2, 1, 114, 114)
-    } else {
-        (0, 0, WIDTH, HEIGHT)
-    };
-    for y in 0..drawn_height {
-        for x in 0..drawn_width {
-            if square && outside_corner(x, y, drawn_width) {
-                continue;
-            }
-            let source_x = x * width / drawn_width;
-            let source_y = y * height / drawn_height;
+    if square {
+        draw_square_icon(pixels, image, width, height, channels, cgbi);
+        return;
+    }
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let source_x = x * width / WIDTH;
+            let source_y = y * height / HEIGHT;
             let source = (source_y * width + source_x) * channels;
             let input = &image[source..source + channels];
             let alpha = input.get(3).copied().unwrap_or(255);
@@ -423,8 +551,73 @@ fn draw_icon(
                     alpha,
                 ]
             };
-            let target = OFFSET + (top + y) * STRIDE + (left + x) * PIXEL_SIZE;
+            let target = OFFSET + y * STRIDE + x * PIXEL_SIZE;
             pixels[target..target + PIXEL_SIZE].copy_from_slice(&pixel);
+        }
+    }
+}
+
+/// Draws a square app icon into the 114-pixel Home icon area. Each target pixel averages
+/// every premultiplied source pixel it covers, so a larger icon comes down to SpringBoard's
+/// size without the blur and broken edges of point sampling.
+fn draw_square_icon(
+    pixels: &mut [u8],
+    image: &[u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    cgbi: bool,
+) {
+    let pixel_count = width * height;
+    let mut source = Vec::with_capacity(pixel_count * PIXEL_SIZE);
+    for input in image[..pixel_count * channels].chunks_exact(channels) {
+        let alpha = if channels == 4 { input[3] } else { 255 };
+        if cgbi {
+            source.extend_from_slice(&[input[0], input[1], input[2], alpha]);
+        } else {
+            let premultiply =
+                |value: u8| ((u16::from(value) * u16::from(alpha) + 127) / 255) as u8;
+            source.extend_from_slice(&[
+                premultiply(input[2]),
+                premultiply(input[1]),
+                premultiply(input[0]),
+                alpha,
+            ]);
+        }
+    }
+    let total = pixel_count as u64;
+    for y in 0..ICON {
+        let top = y * height;
+        let bottom = (y + 1) * height;
+        let first_y = top / ICON;
+        let last_y = (bottom + ICON - 1) / ICON;
+        for x in 0..ICON {
+            if outside_corner(x, y, ICON) {
+                continue;
+            }
+            let left = x * width;
+            let right = (x + 1) * width;
+            let first_x = left / ICON;
+            let last_x = (right + ICON - 1) / ICON;
+            let mut sum = [0u64; PIXEL_SIZE];
+            for source_y in first_y..last_y {
+                let overlap_y =
+                    ((source_y + 1) * ICON).min(bottom) - (source_y * ICON).max(top);
+                let row = source_y * width * PIXEL_SIZE;
+                for source_x in first_x..last_x {
+                    let overlap_x = ((source_x + 1) * ICON).min(right)
+                        - (source_x * ICON).max(left);
+                    let weight = (overlap_x * overlap_y) as u64;
+                    let start = row + source_x * PIXEL_SIZE;
+                    for (total, value) in sum.iter_mut().zip(&source[start..start + PIXEL_SIZE]) {
+                        *total += u64::from(*value) * weight;
+                    }
+                }
+            }
+            let target = OFFSET + (1 + y) * STRIDE + (2 + x) * PIXEL_SIZE;
+            for (output, sum) in pixels[target..target + PIXEL_SIZE].iter_mut().zip(sum) {
+                *output = ((sum + total / 2) / total) as u8;
+            }
         }
     }
 }
@@ -594,5 +787,91 @@ mod tests {
         assert!(interlaced == progressive, "the interlaced icon decodes differently");
         // System icons stay on the strict path.
         assert!(bitmap(&rgba_png(&pixels, size, true), false).is_none());
+    }
+
+    fn solid_icon(size: usize, color: [u8; 4]) -> Vec<u8> {
+        color.into_iter().cycle().take(size * size * 4).collect()
+    }
+
+    #[test]
+    fn larger_square_app_icons_are_accepted_and_centered_in_the_home_icon_area() {
+        for size in [72, 120, 144, 152] {
+            let pixels = solid_icon(size, [200, 100, 50, 255]);
+            let (resolution, cache) =
+                bitmap_with_size(&rgba_png(&pixels, size, false), true).unwrap();
+            assert_eq!(resolution, size);
+            let center = OFFSET + 57 * STRIDE + 57 * PIXEL_SIZE;
+            assert_eq!(&cache[center..center + PIXEL_SIZE], &[50, 100, 200, 255], "size {size}");
+        }
+        let pixels = solid_icon(144, [200, 100, 50, 255]);
+        let (resolution, cache) =
+            bitmap_with_size(&rgba_png(&pixels, 144, true), true).unwrap();
+        assert_eq!(resolution, 144);
+        let center = OFFSET + 57 * STRIDE + 57 * PIXEL_SIZE;
+        assert_eq!(&cache[center..center + PIXEL_SIZE], &[50, 100, 200, 255]);
+    }
+
+    #[test]
+    fn a_larger_app_icon_is_downscaled_by_area_averaging() {
+        // Every 2 × 2 block becomes one cache pixel: red, green, blue and white average to gray.
+        let size = 228;
+        let mut pixels = Vec::with_capacity(size * size * 4);
+        for y in 0..size {
+            for x in 0..size {
+                pixels.extend_from_slice(match (x % 2, y % 2) {
+                    (0, 0) => &[255, 0, 0, 255],
+                    (1, 0) => &[0, 255, 0, 255],
+                    (0, 1) => &[0, 0, 255, 255],
+                    _ => &[255, 255, 255, 255],
+                });
+            }
+        }
+        let (resolution, cache) =
+            bitmap_with_size(&rgba_png(&pixels, size, false), true).unwrap();
+        assert_eq!(resolution, size);
+        let center = OFFSET + (1 + 57) * STRIDE + (2 + 57) * PIXEL_SIZE;
+        assert_eq!(&cache[center..center + PIXEL_SIZE], &[128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn imported_icon_candidates_try_retina_icons_first() {
+        let mut info = Dictionary::new();
+        info.insert(
+            "CFBundleIconFiles".to_owned(),
+            Value::Array(
+                ["Icon.png", "Icon-72.png", "Icon-72@2x.png", "Icon-Small@2x.png"]
+                    .into_iter()
+                    .map(|name| Value::String(name.to_owned()))
+                    .collect(),
+            ),
+        );
+        let candidates = icon_candidates(&info, true, Vec::new());
+        let position = |name: &str| candidates.iter().position(|candidate| candidate == name).unwrap();
+        assert_eq!(candidates[0], "icon-72@2x.png");
+        assert!(position("icon-72@2x.png") < position("icon.png"));
+        assert!(position("icon-72@2x.png") < position("icon-small@2x.png"));
+        let candidates = icon_candidates(&info, true, ["icon-128.png".to_owned()]);
+        assert!(candidates.contains(&"icon-128.png".to_owned()));
+    }
+
+    #[test]
+    fn the_largest_decodable_imported_icon_wins_and_bad_files_are_skipped() {
+        let small = rgba_png(&solid_icon(57, [255, 0, 0, 255]), 57, false);
+        let large = rgba_png(&solid_icon(144, [0, 255, 0, 255]), 144, false);
+        let icons = HashMap::from([
+            ("icon.png".to_owned(), small),
+            ("icon-72@2x.png".to_owned(), large),
+        ]);
+        let candidates = ["icon.png".to_owned(), "icon-72@2x.png".to_owned()].to_vec();
+        let center = OFFSET + 57 * STRIDE + 57 * PIXEL_SIZE;
+        let chosen = best_imported_icon(&candidates, |name| icons.get(name).cloned()).unwrap();
+        assert_eq!(&chosen[center..center + PIXEL_SIZE], &[0, 255, 0, 255]);
+
+        let broken = HashMap::from([
+            ("icon.png".to_owned(), rgba_png(&solid_icon(57, [255, 0, 0, 255]), 57, false)),
+            ("icon-72@2x.png".to_owned(), b"not a PNG".to_vec()),
+        ]);
+        let chosen = best_imported_icon(&candidates, |name| broken.get(name).cloned()).unwrap();
+        assert_eq!(&chosen[center..center + PIXEL_SIZE], &[0, 0, 255, 255]);
     }
 }

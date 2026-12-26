@@ -64,43 +64,43 @@ struct GuestFilesView: View {
             if working { ProgressView() }
             if !backups && !folder.isEmpty {
                 Section {
-                    Button("Up One Folder") {
+                    Button(L("Up One Folder")) {
                         folder = folder.split(separator: "/").dropLast().joined(separator: "/")
                         refresh()
                     }
                     if writable {
-                        Button("Import File or Folder") { unzip = false; picking = true }
-                        Button("Extract ZIP Here") { unzip = true; picking = true }
+                        Button(L("Import File or Folder")) { unzip = false; picking = true }
+                        Button(L("Extract ZIP Here")) { unzip = true; picking = true }
                         if let (operation, source) = clipboard {
-                            Button("Paste \((source as NSString).lastPathComponent)") {
+                            Button(LF("Paste %@", (source as NSString).lastPathComponent)) {
                                 let target = child(name.isEmpty ? (source as NSString).lastPathComponent : name)
-                                guard !name.contains("/") else { message = "Invalid name"; return }
+                                guard !name.contains("/") else { message = L("Invalid name"); return }
                                 perform(operation, target, source)
                             }
-                            Button("Cancel Paste") { clipboard = nil; name = "" }
+                            Button(L("Cancel Paste")) { clipboard = nil; name = "" }
                         }
                     }
                 } header: { Text(folder).textCase(nil) }
             }
-            if identifier == "/data" && !writable { Text("Edit files in mobile/Media or tmp.").font(.footnote) }
+            if identifier == "/data" && !writable { Text(L("Edit files in mobile/Media or tmp.")).font(.footnote) }
             if backups || (!folder.isEmpty && writable) {
                 Section {
-                    TextField(backups ? "Backup name" : "Folder or paste name", text: $name)
+                    TextField(backups ? L("Backup name") : L("Folder or paste name"), text: $name)
                         .autocapitalization(.none).disableAutocorrection(true)
-                    Button(backups ? "Create Backup" : "New Folder") {
+                    Button(backups ? L("Create Backup") : L("New Folder")) {
                         perform(backups ? "backup" : "mkdir", backups ? name : child(name))
                     }.disabled(name.isEmpty || name.contains("/"))
                 } footer: {
-                    Text("Changes restart iOS 6. Existing names are never overwritten on import.")
+                    Text(L("Changes restart iOS 6. Existing names are never overwritten on import."))
                 }
             }
             Section {
-                if rows.isEmpty && !working { Text(backups ? "No backups" : "Empty folder").foregroundColor(.secondary) }
+                if rows.isEmpty && !working { Text(backups ? L("No backups") : L("Empty folder")).foregroundColor(.secondary) }
                 ForEach(rows) { row in
                     HStack {
                         if backups {
                             Button {
-                                request = FileRequest(title: "Replace current data with \(row.name)?", destructive: true) {
+                                request = FileRequest(title: LF("Replace current data with %@?", row.name), destructive: true) {
                                     perform("restore", row.name)
                                 }
                             } label: {
@@ -123,11 +123,11 @@ struct GuestFilesView: View {
                         }
                         if !backups && !folder.isEmpty && writable {
                             Menu {
-                                if !row.directory { Button("Export") { save(row.name) } }
-                                Button("Copy") { clipboard = ("copy", child(row.name)); name = "" }
-                                Button("Move") { clipboard = ("move", child(row.name)); name = "" }
-                                Button("Delete", role: .destructive) {
-                                    request = FileRequest(title: "Delete \(row.name) and its contents?", destructive: true) {
+                                if !row.directory { Button(L("Export")) { save(row.name) } }
+                                Button(L("Copy")) { clipboard = ("copy", child(row.name)); name = "" }
+                                Button(L("Move")) { clipboard = ("move", child(row.name)); name = "" }
+                                Button(L("Delete"), role: .destructive) {
+                                    request = FileRequest(title: LF("Delete %@ and its contents?", row.name), destructive: true) {
                                         perform("delete", child(row.name))
                                     }
                                 }
@@ -138,13 +138,13 @@ struct GuestFilesView: View {
             }
         }
         .disabled(working)
-        .navigationTitle(backups ? "Backups" : identifier == "/data" ? "Guest Data" : identifier == "/firmware" ? "Firmware" : "App Files")
+        .navigationTitle(backups ? L("Backups") : identifier == "/data" ? L("Guest Data") : identifier == "/firmware" ? L("Firmware") : L("App Files"))
         .onAppear { refresh() }
         .fileImporter(isPresented: $picking, allowedContentTypes: unzip ? [.zip] : [.item, .folder]) { result in
             do {
                 let url = try result.get()
                 let dest = unzip ? folder : child(url.lastPathComponent)
-                request = FileRequest(title: "Import \(url.lastPathComponent) into \(folder)?", destructive: false) {
+                request = FileRequest(title: LF("Import %@ into %@?", url.lastPathComponent, folder), destructive: false) {
                     let access = url.startAccessingSecurityScopedResource()
                     perform(unzip ? "unzip" : "import", dest, url.path) {
                         if access { url.stopAccessingSecurityScopedResource() }
@@ -154,8 +154,8 @@ struct GuestFilesView: View {
         }
         .alert(request?.title ?? "", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }),
                presenting: request) { item in
-            Button("Cancel", role: .cancel) {}
-            Button("Continue", role: item.destructive ? .destructive : nil, action: item.run)
+            Button(L("Cancel"), role: .cancel) {}
+            Button(L("Continue"), role: item.destructive ? .destructive : nil, action: item.run)
         }
         .sheet(item: $export, onDismiss: cleanUp) { item in ExportPicker(item: item.url) }
     }
@@ -190,10 +190,16 @@ struct GuestFilesView: View {
             do {
                 let fields = try result.get()
                 if listing {
-                    rows = stride(from: 0, to: fields.count, by: 4).map { i in
-                        GuestEntry(directory: fields[i] == "d", name: fields[i+1], size: Int64(fields[i+2]) ?? 0,
-                                   modified: Date(timeIntervalSince1970: Double(fields[i+3]) ?? 0))
+                    var parsed: [GuestEntry] = []
+                    parsed.reserveCapacity(fields.count / 4)
+                    for i in stride(from: 0, to: fields.count, by: 4) {
+                        let directory: Bool = fields[i] == "d"
+                        let name: String = fields[i+1]
+                        let size: Int64 = Int64(fields[i+2]) ?? 0
+                        let modified: Date = Date(timeIntervalSince1970: Double(fields[i+3]) ?? 0)
+                        parsed.append(GuestEntry(directory: directory, name: name, size: size, modified: modified))
                     }
+                    rows = parsed
                 } else if op == "export" {
                     export = GuestExport(url: URL(fileURLWithPath: other))
                 } else {
@@ -237,37 +243,39 @@ struct CompatibilityView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Language", selection: $fields[0]) {
-                    Text("System").tag("")
+                Picker(L("Language"), selection: $fields[0]) {
+                    Text(L("System")).tag("")
                     ForEach(["en","zh-Hans","zh-Hant","ja","ko","fr","de","es","it","pt","ru","nl","pl","tr","sv","ar"], id: \.self) { code in
                         Text(Locale.current.localizedString(forIdentifier: code) ?? code).tag(code)
                     }
                 }
-                Picker("Region", selection: $fields[1]) {
-                    Text("System").tag("")
+                Picker(L("Region"), selection: $fields[1]) {
+                    Text(L("System")).tag("")
                     ForEach(Locale.isoRegionCodes.filter { $0.count == 2 }, id: \.self) { code in
                         Text(Locale.current.localizedString(forRegionCode: code) ?? code).tag(code)
                     }
                 }
-                Picker("Frame-paced Touch", selection: $fields[2]) {
-                    Text("Automatic").tag("")
-                    Text("On").tag("on")
-                    Text("Off").tag("off")
+                Picker(L("Frame-paced Touch"), selection: $fields[2]) {
+                    Text(L("Automatic")).tag("")
+                    Text(L("On")).tag("on")
+                    Text(L("Off")).tag("off")
                 }
                 if identifier == "com.rovio.angrybirdsrio" && version == "2.4.0" {
-                    Toggle("Rio 2.4.0 HD Textures", isOn: Binding(get: { fields[3].isEmpty },
-                                                               set: { fields[3] = $0 ? "" : "off" }))
+                    Toggle(isOn: Binding(get: { fields[3].isEmpty },
+                                         set: { fields[3] = $0 ? "" : "off" })) {
+                        Text(L("Rio 2.4.0 HD Textures"))
+                    }
                 }
             } footer: {
-                Text("System follows iOS 6 settings. Automatic touch pacing is on for Minecraft PE. Saving restarts iOS 6.")
+                Text(L("System follows iOS 6 settings. Automatic touch pacing is on for Minecraft PE. Saving restarts iOS 6."))
             }
             Section {
-                Button("Save") { update(true) }
-                Button("Reset to Defaults") { fields = ["", "", "", ""]; update(true) }
+                Button(L("Save")) { update(true) }
+                Button(L("Reset to Defaults")) { fields = ["", "", "", ""]; update(true) }
             }.disabled(!loaded || session.isChangingAppData)
             if !message.isEmpty { Text(message) }
         }
-        .navigationTitle("Compatibility")
+        .navigationTitle(L("Compatibility"))
         .onAppear { if !loaded { update(false) } }
     }
 
@@ -281,11 +289,11 @@ struct CompatibilityView: View {
             do {
                 let response = try result.get()
                 if !save {
-                    guard response.count == 4 else { throw AppDataError("Invalid compatibility settings") }
+                    guard response.count == 4 else { throw AppDataError(L("Invalid compatibility settings")) }
                     fields = response
                     loaded = true
                 }
-                message = save ? "Settings saved." : ""
+                message = save ? L("Settings saved.") : ""
             } catch { message = error.localizedDescription }
         }
     }
