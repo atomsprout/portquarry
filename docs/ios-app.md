@@ -149,6 +149,8 @@ Settings → Appearance offers **Follow System**, **White Mode** and **Black Mod
 
 While iOS 6 starts, both the iPhone and Android hosts show that boot screen instead of an activity spinner. As soon as the guest presents its first frame, the logo grows and fades away into the lock screen over 0.9 seconds, as the original iOS 6 startup transition does. The boot screen is drawn by the host and is not a guest animation.
 
+The full-bleed PortQuarry artwork is masked as an app icon on the boot screen: a continuous rounded rectangle whose 19/84 corner ratio matches the 84-point icon on the welcome page. The source artwork stays square because iOS applies its own mask when it is shown as the installed app's icon.
+
 The Home button below the screen follows OldOS's `home_bar` SwiftUI view: a 65-point glass disc with a grey ring, a 20-point rounded-square glyph, a gradient and shadow, and a pressed-in scale. Black mode uses OldOS's colours; white mode uses the same construction with white glass. It also answers a press with Taptic Engine feedback, as OldOS's `home_bar` does: a heavy impact on touch-down and a medium impact on release. Both generators are prepared ahead of the press, and the release is softened to 65% intensity so the downstroke dominates like a physical Home button click.
 
 ## Camera

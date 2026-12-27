@@ -239,7 +239,10 @@ struct SetupView: View {
                 VStack(spacing: 22) {
                     VStack(spacing: 8) {
                         Image("Logo").resizable().frame(width: 84, height: 84)
-                            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: 84 * AppIconMask.cornerRadiusRatio,
+                                style: .continuous
+                            ))
                             .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
                             .accessibilityHidden(true)
                         Text(L("Welcome to PortQuarry")).font(.title2.bold())

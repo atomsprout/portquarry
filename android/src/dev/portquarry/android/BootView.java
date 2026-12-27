@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
 import android.view.animation.PathInterpolator;
@@ -25,11 +26,15 @@ final class BootView extends View {
     private static final float ARTWORK_WIDTH = 100f / 414f;
     private static final float ARTWORK_ASPECT = 1f;
     private static final float VERTICAL_CENTER = 0.5f;
+    // Match the welcome page's app-icon mask: a 19-point corner on an 84-point
+    // icon, drawn with Apple's continuous rounded-rectangle proportions.
+    private static final float APP_ICON_CORNER_RATIO = 19f / 84f;
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint backgroundPaint = new Paint();
     private final RectF bounds = new RectF();
     private final RectF artworkBounds = new RectF();
+    private final Path clip = new Path();
     private final Bitmap logo;
     private ValueAnimator reveal;
     private boolean dark = true;
@@ -125,6 +130,10 @@ final class BootView extends View {
         canvas.translate(centerX, centerY);
         canvas.scale(1f + GROWTH * progress, 1f + GROWTH * progress);
         artworkBounds.set(-width / 2f, -height / 2f, width / 2f, height / 2f);
+        clip.reset();
+        clip.addRoundRect(artworkBounds, width * APP_ICON_CORNER_RATIO, width * APP_ICON_CORNER_RATIO,
+            Path.Direction.CW);
+        canvas.clipPath(clip);
         canvas.drawBitmap(logo, null, artworkBounds, bitmapPaint);
         canvas.restore();
     }

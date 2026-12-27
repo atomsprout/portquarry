@@ -20,6 +20,15 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// The PortQuarry artwork is full-bleed because iOS applies its own app-icon
+/// mask. Screens that show the artwork directly supply the same mask.
+enum AppIconMask {
+    /// The welcome page draws its 84-point icon with a 19-point corner. Using
+    /// the same ratio at boot size gives the continuous rounded rectangle used
+    /// by the app icon, rather than a square crop of the artwork.
+    static let cornerRadiusRatio: CGFloat = 19.0 / 84.0
+}
+
 /// PortQuarry startup screen.
 /// `reveal` drives the boot-to-system transition. At 0 the boot screen is at rest;
 /// at 1 the logo has grown and faded away to show the guest's first frame.
@@ -34,13 +43,19 @@ struct BootScreen: View {
     var body: some View {
         GeometryReader { geometry in
             let dark = colorScheme == .dark
+            let side = geometry.size.width * artworkWidth
+            let mask = RoundedRectangle(
+                cornerRadius: side * AppIconMask.cornerRadiusRatio,
+                style: .continuous
+            )
             ZStack {
                 (dark ? Color.black : Color.white)
                 Image("Logo")
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(1, contentMode: .fit)
-                    .frame(width: geometry.size.width * artworkWidth)
+                    .frame(width: side, height: side)
+                    .clipShape(mask)
                     .scaleEffect(1 + growth * reveal)
                     .position(x: geometry.size.width / 2, y: geometry.size.height * verticalCenter)
             }
