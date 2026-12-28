@@ -15,6 +15,27 @@ struct AppsView: View {
         let applications = session.applications
         List {
             Section {
+                if let name = session.addingApplication {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(LF("Adding %@…", name)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    // The picker hands over its own copy, so files in iCloud or other providers work too.
+                    Button {
+                        session.applicationError = nil
+                        FilePicker.present(asCopy: true) { url in
+                            session.addApplicationInBackground(url, moving: true)
+                        }
+                    } label: {
+                        Label(L("Add App…"), systemImage: "plus")
+                    }
+                }
+                if let error = session.applicationError {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            Section {
                 ForEach(applications, id: \.self) { application in
                     NavigationLink {
                         AppDetailsView(application: application, canOpen: canOpen) {
@@ -38,27 +59,6 @@ struct AppsView: View {
                 }
             } footer: {
                 Text(L("BuzzBee comes with PortQuarry. Add a decrypted .ipa built for iOS 6 or earlier; added apps also appear on the second Home page the next time the Home screen starts."))
-            }
-            Section {
-                if let name = session.addingApplication {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text(LF("Adding %@…", name)).foregroundStyle(.secondary)
-                    }
-                } else {
-                    // The picker hands over its own copy, so files in iCloud or other providers work too.
-                    Button {
-                        session.applicationError = nil
-                        FilePicker.present(asCopy: true) { url in
-                            session.addApplicationInBackground(url, moving: true)
-                        }
-                    } label: {
-                        Label(L("Add App…"), systemImage: "plus")
-                    }
-                }
-                if let error = session.applicationError {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                }
             }
         }
         .navigationTitle(L("Your apps"))
